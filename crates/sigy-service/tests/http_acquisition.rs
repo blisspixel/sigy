@@ -387,6 +387,21 @@ async fn public_domain_resolving_to_loopback_cannot_connect() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn acquisition_provider_prefers_hybrid_key_exchange() {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    assert_eq!(
+        provider.kx_groups.first().map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768)
+    );
+    assert!(
+        provider
+            .kx_groups
+            .iter()
+            .any(|group| group.name() == rustls::NamedGroup::X25519)
+    );
+}
+
 #[tokio::test]
 async fn untrusted_tls_certificate_cannot_deliver_an_audio_body() -> TestResult {
     use std::sync::Arc;

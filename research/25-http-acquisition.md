@@ -103,3 +103,15 @@ evidence before completed recordings are exposed.
 The current tests use deterministic local HTTP/TLS fixtures. They spend no
 provider funds and do not establish broad live-radio compatibility, throughput,
 language quality or native Linux/macOS support.
+
+## TLS key exchange preference
+
+Reviewed 2026-12-02 against the locked rustls 0.23.46 source and
+[RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html). Reqwest already uses
+the AWS-LC provider. Explicitly unify its rustls features with
+`prefer-post-quantum` so the default provider offers `X25519MLKEM768` first.
+Classical X25519 remains available. This uses the existing locked provider and
+leaves certificate validation and explicit network authority on the existing
+acquisition path. The hybrid sends a larger key share. Negotiation still
+depends on the peer and the TLS version. The group-order regression checks the
+configured provider and supplies no internet interoperability measurement.

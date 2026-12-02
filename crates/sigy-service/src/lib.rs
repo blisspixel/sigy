@@ -31,3 +31,5 @@ pub mod task;
 pub mod translation;
 
 pub use error::{Error, Result};
+// Unify the acquisition client's rustls features with our key exchange preference.
+use rustls as _;

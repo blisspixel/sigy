@@ -19,6 +19,7 @@ interprocess.workspace = true
 tokio.workspace = true
 getrandom.workspace = true
 reqwest.workspace = true
+rustls.workspace = true
 webpki-root-certs.workspace = true
 hickory-resolver.workspace = true
 sha2.workspace = true
