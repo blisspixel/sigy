@@ -140,7 +140,36 @@ fn verify(root: &Path) -> Result<(), Error> {
             "--locked",
         ],
     )?;
+    audit_dependencies(root)?;
+    Ok(())
+}
+
+fn audit_dependencies(root: &Path) -> Result<(), Error> {
+    // Fetch locked metadata before asking cargo-audit to check yanked packages.
+    // These standalone tools are deliberately outside the product workspace.
+    run_cargo(root, &["fetch", "--locked"])?;
     run_cargo(root, &["audit", "--deny", "warnings"])?;
+    for manifest in [
+        "research/experiments/terminal/Cargo.toml",
+        "research/experiments/native-boundary/Cargo.toml",
+        "research/experiments/language-scorer/Cargo.toml",
+        "research/experiments/local-mt/judge-runner/Cargo.toml",
+        "research/experiments/hosted-eval/Cargo.toml",
+    ] {
+        run_cargo(root, &["fetch", "--manifest-path", manifest, "--locked"])?;
+        let lockfile = manifest.replace("Cargo.toml", "Cargo.lock");
+        run_cargo(
+            root,
+            &[
+                "audit",
+                "--no-fetch",
+                "--file",
+                &lockfile,
+                "--deny",
+                "warnings",
+            ],
+        )?;
+    }
     Ok(())
 }
 

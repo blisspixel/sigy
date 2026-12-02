@@ -78,7 +78,7 @@ After implementation is authorized, derive verification commands from actual man
 
 ### Commands
 
-`cargo verify` from the repository root is the local entry point. It runs `sigy-xtask`: vendor and script checks, the release-tag changelog heading check, formatting, warnings-denied Clippy, workspace tests, build, and `cargo audit --deny warnings`. It requires cargo-audit and fails if a check is unavailable. The commands are in `crates/sigy-xtask`. A tag push also requires a matching `## version` changelog heading. `## Unreleased` is not that heading.
+`cargo verify` from the repository root is the local entry point. It runs `sigy-xtask`: vendor and script checks, the release-tag changelog heading check, formatting, warnings-denied Clippy, workspace tests, build, and dependency audits with warnings denied. Audits cover the root lockfile and the five standalone experiment lockfiles. Locked fetches populate metadata before yanked-package checks; the advisory database is refreshed once. It requires cargo-audit and fails if a check is unavailable. The commands are in `crates/sigy-xtask`. A tag push also requires a matching `## version` changelog heading. `## Unreleased` is not that heading.
 
 `cargo verify-media` stays local. It runs the ignored native-media tests on one thread. It uses `SIGY_TEST_FFMPEG` when set, otherwise `ffmpeg` on `PATH`. It is not part of ordinary hosted verify.
 

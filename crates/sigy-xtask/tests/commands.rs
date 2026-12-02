@@ -56,6 +56,7 @@ fn verification_runs_all_checks_and_stops_on_a_failed_formatter() -> TestResult 
         "test -p sigy-xtask",
         "test --workspace",
         "build --workspace",
+        "fetch --locked",
         "audit --deny warnings",
     ] {
         assert!(commands.contains(required), "missing {required}");
@@ -75,6 +76,62 @@ fn verification_runs_all_checks_and_stops_on_a_failed_formatter() -> TestResult 
         .env("CARGO", root.path().join("missing-cargo.exe"))
         .output()?;
     assert!(!unavailable.status.success());
+    Ok(())
+}
+
+#[test]
+fn every_standalone_lock_is_audited_and_failure_stops_the_gate() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let output = invoke(root.path(), &["verify"], None)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let commands = fs::read_to_string(root.path().join("commands.log"))?;
+    for scope in [
+        "terminal",
+        "native-boundary",
+        "language-scorer",
+        "local-mt/judge-runner",
+        "hosted-eval",
+    ] {
+        assert!(
+            commands.contains(&format!(
+                "fetch --manifest-path research/experiments/{scope}/Cargo.toml --locked"
+            )),
+            "{commands}"
+        );
+        assert!(
+            commands.contains(&format!(
+                "audit --no-fetch --file research/experiments/{scope}/Cargo.lock --deny warnings"
+            )),
+            "{commands}"
+        );
+    }
+    for step in [
+        "fetch --manifest-path research/experiments/native-boundary",
+        "audit --no-fetch --file research/experiments/native-boundary",
+    ] {
+        fs::remove_file(root.path().join("commands.log"))?;
+        assert!(
+            !invoke(root.path(), &["verify"], Some(step))?
+                .status
+                .success()
+        );
+        let failed = fs::read_to_string(root.path().join("commands.log"))?;
+        assert!(
+            failed
+                .lines()
+                .last()
+                .is_some_and(|line| line.starts_with(step)),
+            "{failed}"
+        );
+        assert!(
+            !failed.contains("research/experiments/language-scorer"),
+            "{failed}"
+        );
+    }
     Ok(())
 }
 
