@@ -54,6 +54,8 @@ Freeze expected source identity, ranges and ordered cue text in the parent fixtu
 
 Baseline on this Windows checkout: all 20 settlement actor tests passed. The existing service restart filter passed four tests and skipped one decoder-dependent fixture. Those tests establish the starting behavior, and the commit rendezvous and public observation matrix remain to be implemented.
 
+The first process fixture now writes a synthetic recognition hold through the production store in an owned child. Its marker is created after the write returns. The parent kills and reaps that child, launches the normal IPC server in another child, and reads the job and exact transcript through public IPC. This isolates the recovery half of the committed-hold case. A live settlement-path rendezvous, measured worker invocation counts, translation, the other two boundaries, and separate Unix execution remain open.
+
 ### First acceptance brief: EX-02C
 
 **Reviewed baseline:** `player::poll` and `player::stop` called async control operations through `Runtime::block_on` on the terminal thread. [Decision0091](../decisions/0091-responsive-player-observation.md) implements the first bounded status/stop slice and controlled regression cases. The native timing target below remains unmeasured. The control exchange timeout is five seconds; it does not make that thread responsive. Directory fetch already has a bounded async observer. These are source-review findings, not measured native terminal latency.

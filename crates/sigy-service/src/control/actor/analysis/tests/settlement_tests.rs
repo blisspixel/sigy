@@ -18,6 +18,9 @@ use crate::{
     translation::{TranslationOutcome, TranslationProfile, TranslationRequest},
 };
 
+#[path = "restart_process.rs"]
+mod restart_process;
+
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 fn request() -> LocalAsrRequest {
