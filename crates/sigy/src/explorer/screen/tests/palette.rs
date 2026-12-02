@@ -108,6 +108,9 @@ fn searchable_overlay_preserves_the_workspace_and_cli_commands() {
         assert!(text.contains("Sigy"), "{text}");
         assert!(text.contains("Enter runs"), "{text}");
         assert!(text.contains("sigy radio search"), "{text}");
+        if width == 80 {
+            assert!(text.contains("Selected station:"), "{text}");
+        }
     }
     let text = frame(&model, 59, 20).0;
     assert!(!text.contains("Sigy |"), "{text}");

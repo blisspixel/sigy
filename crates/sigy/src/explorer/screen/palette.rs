@@ -10,7 +10,7 @@ use ratatui::{
 };
 
 pub(super) fn render(frame: &mut Frame<'_>, area: Rect, model: &Explorer, popup: bool) {
-    let host = if popup {
+    let mut host = if popup {
         Rect::new(
             area.x + 2,
             area.y + 2,
@@ -60,10 +60,19 @@ pub(super) fn render(frame: &mut Frame<'_>, area: Rect, model: &Explorer, popup:
         }
     }
     lines.truncate(usize::from(host.height.saturating_sub(border)).saturating_sub(1));
-    lines.push(Line::raw(super::clip(
-        "Esc closes; Enter runs; Up/Down select; type to filter",
-        width,
-    )));
+    let footer = if width < 40 {
+        "Esc close  Enter run"
+    } else {
+        "Esc closes; Enter runs; Up/Down select; type to filter"
+    };
+    lines.push(Line::raw(super::clip(footer, width)));
+    if popup {
+        host.height = host.height.min(
+            u16::try_from(lines.len())
+                .unwrap_or(u16::MAX)
+                .saturating_add(border),
+        );
+    }
     frame.render_widget(Clear, host);
     let mut paragraph = Paragraph::new(lines);
     if bordered {

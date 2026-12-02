@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-26.04, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -100,18 +100,16 @@ jobs:
       - name: Exercise delegated Linux resource and death bounds
         if: runner.os == 'Linux'
         run: cargo test --locked -p sigy-service --test linux_native delegated_native_contracts -- --ignored --nocapture --test-threads=1
-      - name: Build the pinned Linux decoder fixture
+      - name: Build the pinned Linux decoder fixtures
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y ffmpeg
           sh -n scripts/ci-ffmpeg.sh
           sh scripts/ci-ffmpeg.sh
       - name: Refuse incompatible decoder clock conventions
         if: runner.os == 'Linux'
-        env:
-          SIGY_TEST_LEGACY_FFMPEG: /usr/bin/ffmpeg
-        run: cargo test --locked -p sigy-service --lib native_clock_conventions -- --ignored --nocapture --test-threads=1
+        run: |
+          test -x "$SIGY_TEST_LEGACY_FFMPEG"
+          cargo test --locked -p sigy-service --lib native_clock_conventions -- --ignored --nocapture --test-threads=1
       - name: Exercise Linux playback, capture and restart
         if: runner.os == 'Linux'
         run: |

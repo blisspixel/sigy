@@ -1,5 +1,5 @@
 #!/bin/sh
-# A pinned CI-only decoder profile. This does not install a product dependency.
+# Pinned positive and negative CI-only decoder profiles. Neither is installed.
 # Curl's default retry does not cover a DNS failure, so each download is
 # attempted three times. A failed attempt removes its partial file. The
 # checksum and the signature still run once.
@@ -27,20 +27,30 @@ fetch() {
 }
 task_root=$(mktemp -d "${RUNNER_TEMP:-/tmp}/sigy-ffmpeg.XXXXXX")
 cd "$task_root"
-fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz source.tar.xz 120
-printf '%s  %s\n' 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e source.tar.xz | sha256sum --check
-fetch https://ffmpeg.org/releases/ffmpeg-9.0.2.tar.xz.asc source.asc 30
 fetch https://ffmpeg.org/ffmpeg-devel.asc signing-key.asc 30
 mkdir -m 700 keyring
 gpg --batch --homedir "$task_root/keyring" --import signing-key.asc
-gpg --batch --homedir "$task_root/keyring" --status-fd 1 --verify source.asc source.tar.xz > signature.status
-awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $3 == "FCF986EA15E6E293A5644F10B4322F04D67658D8" { valid=1 } END { exit !valid }' signature.status
-tar -xJf source.tar.xz
-cd ffmpeg-9.0.2
+build_decoder() (
+version=$1
+digest=$2
+variable=$3
+archive="ffmpeg-$version.tar.xz"
+fetch "https://ffmpeg.org/releases/$archive" "$archive" 120
+printf '%s  %s\n' "$digest" "$archive" | sha256sum --check
+fetch "https://ffmpeg.org/releases/$archive.asc" "$archive.asc" 30
+gpg --batch --homedir "$task_root/keyring" --status-fd 1 --verify "$archive.asc" "$archive" > "$archive.signature.status"
+awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $3 == "FCF986EA15E6E293A5644F10B4322F04D67658D8" { valid=1 } END { exit !valid }' "$archive.signature.status"
+tar -xJf "$archive"
+cd "ffmpeg-$version"
 ./configure --disable-everything --disable-autodetect --disable-doc --disable-debug \
   --disable-x86asm --disable-network --disable-ffplay --disable-ffprobe \
   --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav \
   --enable-decoder=pcm_u8,pcm_s16le --enable-encoder=pcm_s16le \
   --enable-muxer=null --enable-filter=anull,aresample,atrim,asetpts
 make -j2
-printf 'SIGY_TEST_FFMPEG=%s/ffmpeg\n' "$PWD" >> "$GITHUB_ENV"
+printf '%s=%s/ffmpeg\n' "$variable" "$PWD" >> "$GITHUB_ENV"
+)
+
+build_decoder 9.0.2 8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e SIGY_TEST_FFMPEG
+# This deliberately incompatible clock fixture must not follow the runner's apt version.
+build_decoder 6.1.1 8684f4b00f94b85461884c3719382f1261f0d9eb3d59640a1f4ac0873616f968 SIGY_TEST_LEGACY_FFMPEG

@@ -1,6 +1,8 @@
 # Interface image provenance
 
-Reviewed: 2026-10-21.
+Reviewed: 2026-12-02.
+
+The 2026-12-02 regeneration and review retain the synthetic fixture below and show the current side-by-side globe and station list. The header also names North Coast. Both terminal-palette renders were inspected; this refresh adds no live or acoustic evidence.
 
 ## README hero
 
