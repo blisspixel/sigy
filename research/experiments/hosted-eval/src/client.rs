@@ -276,8 +276,7 @@ mod tests {
         ] {
             let error = Secret::new(bad.into())
                 .err()
-                .map(|error| error.to_string())
-                .unwrap_or_default();
+                .map_or_default(|error| error.to_string());
             assert!(!error.is_empty() && !error.contains(bad));
         }
         Ok(())

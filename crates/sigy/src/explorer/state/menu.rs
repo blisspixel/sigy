@@ -253,6 +253,9 @@ impl Explorer {
     }
 
     fn station_id(&self) -> Option<&str> {
+        if self.workspace == Workspace::Live {
+            return self.listen_selected().map(|row| row.id.as_str());
+        }
         self.context
             .as_ref()
             .map(|context| context.row.id.as_str())
@@ -358,7 +361,7 @@ impl Explorer {
         if matches!(self.link, Link::Disconnected) {
             return Some("Disconnected; the favorite was not submitted. r reconnects.".to_owned());
         }
-        if self.selected().is_none() {
+        if self.station_id().is_none() {
             Some("No station is selected.".to_owned())
         } else {
             None

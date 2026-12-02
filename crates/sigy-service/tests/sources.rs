@@ -10,6 +10,38 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 const PUBLIC: NetworkScope = NetworkScope::PublicInternet {};
 
 #[test]
+fn nested_blob_origins_cannot_exhaust_the_parser_stack_or_enter_a_source() -> TestResult {
+    let observed = std::thread::Builder::new()
+        .name("bounded-url-origin-regression".into())
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let nested = format!("{}https://example.test/", "blob:".repeat(10_000));
+            let hostile =
+                reqwest::Url::parse(&nested).map(|url| url.origin().ascii_serialization());
+            let ordinary = reqwest::Url::parse("blob:https://example.test/id")
+                .map(|url| url.origin().ascii_serialization());
+            (hostile, ordinary)
+        })?
+        .join()
+        .map_err(|_| "origin parser thread panicked")?;
+    assert_eq!(observed.0?, "null");
+    assert_eq!(observed.1?, "https://example.test");
+    for endpoint in [
+        format!("{}https://example.test/", "blob:".repeat(10_000)),
+        "blob:blob:https://example.test/".into(),
+        "BLOB:blob:https://example.test/".into(),
+        "blob:https://example.test/id".into(),
+    ] {
+        assert!(HttpSource::new("untrusted", &endpoint, PUBLIC).is_err());
+    }
+    assert_eq!(
+        HttpSource::new("control", "https://example.test/audio", PUBLIC)?.origin(),
+        "https://example.test"
+    );
+    Ok(())
+}
+
+#[test]
 fn source_policy_messages_reject_implicit_or_ambiguous_permissions() {
     for value in [
         serde_json::json!({"kind": "public_internet", "address": "127.0.0.1"}),

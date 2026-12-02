@@ -23,6 +23,23 @@ fn palette_filters_all_actions_and_replays_the_direct_favorite() {
 }
 
 #[test]
+fn palette_refuses_empty_listen_selection_even_when_find_stations_has_a_row() {
+    let mut model = sample();
+    assert!(model.selected().is_some());
+    model.handle(Key::Char('2'));
+    filter(&mut model, '?', "P play");
+    let rows = model.palette_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].reason.as_deref(),
+        Some("No selected station to play.")
+    );
+    assert_eq!(model.handle(Key::Enter), Effect::None);
+    assert!(model.keys_open());
+    assert!(!model.confirming());
+}
+
+#[test]
 fn palette_typing_is_modal_and_play_keeps_the_confirmation() {
     let mut model = sample();
     filter(&mut model, '?', "P then");

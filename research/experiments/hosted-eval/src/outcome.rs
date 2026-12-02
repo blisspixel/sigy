@@ -107,8 +107,7 @@ fn routing_summary(metadata: Option<&Value>) -> Option<String> {
     let mut summary = metadata
         .get("summary")
         .and_then(Value::as_str)
-        .map(|text| label(text, 200))
-        .unwrap_or_default();
+        .map_or_default(|text| label(text, 200));
     if let Some(attempt) = metadata.get("attempt").and_then(Value::as_u64) {
         summary.push_str("; attempt=");
         summary.push_str(&attempt.to_string());

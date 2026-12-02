@@ -74,10 +74,10 @@ struct Report {
 
 impl Report {
     fn create(path: &Path) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         fs::File::create(path)?;
         Ok(Self {
@@ -527,7 +527,7 @@ fn absorb_startup(session: &mut dyn Session, model: &mut Model) -> MeasureResult
     let until = Instant::now() + Duration::from_millis(80);
     while Instant::now() < until {
         if let Some(event) = session.poll(Duration::from_millis(20))? {
-            let _ = apply_event_quiet(session, model, event)?;
+            apply_event_quiet(session, model, event)?;
         }
     }
     Ok(())
@@ -544,7 +544,7 @@ fn idle_window(session: &mut dyn Session, model: &mut Model) -> MeasureResult<u3
         }
         if let Some(event) = session.poll(timeout)? {
             if matches!(event, InputEvent::Resize(_, _)) {
-                let _ = apply_event_quiet(session, model, event)?;
+                apply_event_quiet(session, model, event)?;
             }
         } else if !model.reduced_motion {
             model.pulse = model.pulse.wrapping_add(1);

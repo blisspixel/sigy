@@ -165,11 +165,7 @@ mod tests {
             vec!["Navajo Voice", "Canyon Navigation"]
         );
         assert_eq!(visible(&rows, "東"), vec![WIDE_NAME]);
-        assert!(
-            visible(&rows, "cafe")
-                .iter()
-                .any(|name| *name == COMBINING_NAME)
-        );
+        assert!(visible(&rows, "cafe").contains(&COMBINING_NAME));
     }
 
     #[test]

@@ -654,20 +654,26 @@ fn explore() -> Vec<Action> {
 
 fn live() -> Vec<Action> {
     vec![
-        fixed(
-            row(PLAY, "P play", Group::Listen, "  P play", Show::Always),
-            PLAY_CLI,
+        slot(
+            fixed(
+                row(PLAY, "P play", Group::Listen, "  P play", Show::Always),
+                PLAY_CLI,
+            ),
+            Slot::Play,
         ),
         fixed(
             row(STOP, "S stop", Group::Listen, "  S stop", Show::Always),
             STOP_CLI,
         ),
-        row(
-            FAVORITE,
-            "f favorite",
-            Group::Keep,
-            "  f favorite",
-            Show::Always,
+        slot(
+            row(
+                FAVORITE,
+                "f favorite",
+                Group::Keep,
+                "  f favorite",
+                Show::Always,
+            ),
+            Slot::Favorite,
         ),
         row(
             EXPLORE_KEY,
@@ -683,12 +689,15 @@ fn live() -> Vec<Action> {
             "  v refreshes this favorites list",
             Show::Always,
         ),
-        row(
-            ENTER,
-            "",
-            Group::Listen,
-            "  Enter confirms play",
-            Show::Always,
+        slot(
+            row(
+                ENTER,
+                "",
+                Group::Listen,
+                "  Enter confirms play",
+                Show::Always,
+            ),
+            Slot::Play,
         ),
         row(HOLD, "H pause", Group::Listen, "  H pause", Show::Retained),
         row(SEEK, "[/] 10s", Group::Listen, "  [ ] seek", Show::Retained),

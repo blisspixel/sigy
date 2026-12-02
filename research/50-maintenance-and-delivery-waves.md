@@ -25,3 +25,21 @@ Issue 14 retains its wider claim-tracking requirements beyond the implemented ma
 - [Rust 1.100.1 CommandExt](https://doc.rust-lang.org/std/os/windows/process/trait.CommandExt.html#tymethod.spawn_with_attributes) still marks creation-time attributes nightly-only. The toolchain update does not close the Decision 0099 suspended assignment window.
 
 No new direct dependency, paid inference, recurring service, or raised CI spending limit is part of these waves. Exact test, coverage, native-source comparison, platform, and release receipts belong in [active work](../docs/development/progress.md).
+
+## Audit findings and selected patches
+
+The full Windows verification reached its dependency audit after passing runtime tests, then failed four vulnerability checks and one unsoundness warning. The clean checkout was `7874a5d`; root `Cargo.lock` SHA-256 was `8c6ff965f7ddb7a218749a6985b47a41d4752c83e40e55028f85f86f4a47d3a5`. Expanding the same scanner to the repository's standalone lockfiles also found the Tokio warning below. This is a dependency-inventory finding, not a claim that every affected function is reachable from Sigy.
+
+| Advisory | Locked copies and parents | Selected patch |
+| --- | --- | --- |
+| [RUSTSEC-2026-0523](https://rustsec.org/advisories/RUSTSEC-2026-0523), [0524](https://rustsec.org/advisories/RUSTSEC-2026-0524) | quinn-proto 0.11.18 through reqwest's optional QUIC graph, in root and hosted-eval | 0.11.19 |
+| [RUSTSEC-2026-0538](https://rustsec.org/advisories/RUSTSEC-2026-0538) | quinn-udp 0.5.15 through that same parent in root and hosted-eval | The compatible 0.5.16 backport, rather than an incompatible 0.6 parent migration |
+| [RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592) | url 2.5.8 through reqwest and root DNS metadata handling, in root and hosted-eval | 2.5.9 |
+| [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486) | rustix 1.1.4 in root and 1.1.5 in terminal tooling; direct Unix process calls and filesystem/terminal/test dependencies | 1.1.6 |
+| [RUSTSEC-2026-0386](https://rustsec.org/advisories/RUSTSEC-2026-0386) | Tokio 1.53.1 in native-boundary and hosted-eval; root was already 1.53.3 | 1.53.3 |
+
+The patch changes existing pins and resolved copies. HTTP/3 remains disabled; no new transport, redirect policy, authority, retry, or audit exception is introduced. Rustix's affected xattr functions are not direct Sigy calls. The source constructor checks size and rejects non-HTTP schemes before computing an origin. Existing playlist comparisons use that typed source. Those observations do not justify retaining an affected shared library.
+
+The new source-boundary regression evaluates 10,000 nested `blob:` prefixes on a bounded 2 MiB thread stack. The patched URL library returns an opaque origin; an ordinary `blob:https:` origin and ordinary HTTPS source remain intact. Nested, mixed-case, and ordinary blob URLs cannot enter `HttpSource`. This focused test passed in 0.01 seconds. The root audit passed with 1,596 advisories and 369 locked dependencies after the patch. All five standalone lockfiles also passed that database's audit after updating the extra Tokio copies and refreshing missing index metadata. Broader compatibility and release acceptance still require the final gates recorded in active work. No provider dispatch or model inference was run.
+
+The root lockfile after these selected patches has SHA-256 `4ec574c22662c8a81a89e6285957ce7581a66ef71ad0f1a8d6bf6a1c6ac5224a`. The modified terminal, hosted-eval, and native-boundary locks have SHA-256 `664c1738a9484e4f9b896be34602a4aa38d3ebb4f94506d03b22fdac05d9dfc2`, `025d389802704c60858d85592d042eb252c0552f9641da5434c89f1b95b5936f`, and `5f6f08d60ec9fe3370917f69ab3cfc20d80eab8fad68bd38523df726a4494d34`, respectively. These are checkout changes; installation is a separate validation step. Historical experiment receipts retain their original scope.
