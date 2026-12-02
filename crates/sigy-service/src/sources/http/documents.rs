@@ -146,7 +146,7 @@ impl HttpAcquirer {
             let lookup = resolver
                 .srv_lookup(name)
                 .await
-                .map_err(|_| Error::Acquisition("directory mirror discovery"))?;
+                .map_err(|_| Error::Acquisition("directory mirror discovery: DNS lookup failed"))?;
             let mut hosts = Vec::new();
             for record in lookup.answers().iter().take(17) {
                 if let hickory_resolver::proto::rr::RData::SRV(srv) = &record.data {

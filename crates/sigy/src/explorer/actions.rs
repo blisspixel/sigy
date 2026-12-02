@@ -5,8 +5,9 @@
 //! a service.
 
 use super::state::{Explorer, Focus, Workspace};
+mod palette;
+pub(crate) use palette::{PaletteItem, items as palette_items};
 
-#[cfg(test)]
 use super::state::Key;
 
 #[cfg(test)]
@@ -33,6 +34,7 @@ enum Group {
 }
 
 impl Group {
+    #[cfg(test)]
     const ALL: [Self; 5] = [Self::Move, Self::Find, Self::Listen, Self::Keep, Self::View];
 
     const fn label(self) -> &'static str {
@@ -180,7 +182,7 @@ const DIGITS: &[Act] = &[
 ];
 const ACROSS: &[Act] = &[Act::Left, Act::Right];
 const BACK_TAB: &[Act] = &[Act::BackTab];
-const QUESTION: &[Act] = &[Act::Char('?')];
+const QUESTION: &[Act] = &[Act::Char('?'), Act::Char(':')];
 const LINKED: &[Act] = &[Act::Char('i')];
 const ZOOM: &[Act] = &[Act::Char('z')];
 const SPACE: &[Act] = &[Act::Char(' ')];
@@ -261,6 +263,7 @@ fn visible_pairs(actions: &[Action], model: &Explorer) -> Vec<&'static str> {
 
 /// Grouped overlay text, including a disabled reason and a copyable command.
 #[must_use]
+#[cfg(test)]
 pub(crate) fn overlay_lines(model: &Explorer) -> Vec<String> {
     let title = if model.at_home() {
         "Home"
@@ -353,6 +356,7 @@ fn shown(model: &Explorer, action: &Action) -> bool {
     }
 }
 
+#[cfg(test)]
 fn render_line(model: &Explorer, action: &Action) -> String {
     let mut line = action.line.to_owned();
     if !shown(model, action) && !action.reason.is_empty() {
@@ -1119,6 +1123,20 @@ fn globe() -> Vec<Action> {
 fn home() -> Vec<Action> {
     vec![
         row(
+            COUNTRY,
+            "",
+            Group::Find,
+            "  C opens Find stations and the country picker",
+            Show::Always,
+        ),
+        fetch(row(
+            FETCH,
+            "",
+            Group::Find,
+            "  R opens Find stations and previews a directory fetch; y confirms",
+            Show::Always,
+        )),
+        row(
             SELECT,
             "",
             Group::Move,
@@ -1152,7 +1170,7 @@ fn home() -> Vec<Action> {
             QUESTION,
             "",
             Group::View,
-            "  ? opens this list",
+            "  ? keys; : all actions; type to filter",
             Show::Always,
         ),
         row(
@@ -1206,7 +1224,7 @@ const COMMON: [Action; 17] = [
         QUESTION,
         "",
         Group::View,
-        "  ? opens this list",
+        "  ? keys; : all actions; type to filter",
         Show::Always,
     ),
     row_const(QUIT, "", Group::View, "  q quits this client", Show::Always),
@@ -1274,7 +1292,6 @@ fn act_of(key: &Key) -> Option<Act> {
     })
 }
 
-#[cfg(test)]
 fn key_of(act: Act) -> Key {
     match act {
         Act::Char(character) => Key::Char(character),

@@ -27,7 +27,7 @@ Explore links one query and selection across list, globe, and flat map. Wide lay
 - Use deliberate spacing, alignment, text emphasis and restrained borders to establish hierarchy within terminal cells. Give the main instrument or content room; advanced measurements expand on demand.
 - Read one semantic role table. Light and dark are the user's palette, not themes Sigy ships. High contrast is the accessibility mode. Stable meanings cover selection, recording, uncertainty and failure. Mode-specific accents must not redefine status colors.
 - Make motion explain interaction: globe rotation follows navigation, a playhead follows retained media, and a meter reflects measured activity. Transitions are brief, interruptible and subject to the existing frame/resource limits. Reduced motion preserves every operation.
-- Keep exploration direct: linked map/list selection, frequency bookmarks and quick comparisons. A discoverable action palette remains proposed. Opening details or changing a view never starts collection implicitly.
+- Keep exploration direct: linked map/list selection, frequency bookmarks and quick comparisons. [Searchable actions](../decisions/0125-discovery-guidance-and-action-search.md) use `:` across workspaces and `?` for the current screen. Opening details or changing a view never starts collection implicitly.
 - Offer explicitly selected local practice material for first-use exploration and signal experiments. Label synthetic or prerecorded observations and simulated time clearly; demos do not need an account, live network or paid provider.
 
 | Presentation | Character and useful visual focus |

@@ -8,6 +8,7 @@ use ratatui::widgets::Paragraph;
 mod context;
 mod countries;
 mod filters;
+mod palette;
 mod popup;
 
 use crate::style::{Tone, tone_for_state};
@@ -36,8 +37,8 @@ pub fn render(frame: &mut Frame<'_>, model: &Explorer) {
         frame.render_widget(Paragraph::new(RECOVERY), area);
         return;
     }
-    if model.keys_open() {
-        frame.render_widget(Paragraph::new(key_lines(model)), area);
+    if model.keys_open() && (area.width < 80 || area.height < 24) {
+        palette::render(frame, area, model, false);
         return;
     }
     if model.context.is_some() {
@@ -54,6 +55,9 @@ pub fn render(frame: &mut Frame<'_>, model: &Explorer) {
         render_sections(frame, area, &sections, model);
     }
     popup::render(frame, area, model);
+    if model.keys_open() {
+        palette::render(frame, area, model, true);
+    }
 }
 
 fn section_rects(area: Rect, sections: &[Section]) -> std::rc::Rc<[Rect]> {
@@ -1157,13 +1161,6 @@ fn quota_line(model: &Explorer) -> Line<'static> {
     ])
 }
 
-fn key_lines(model: &Explorer) -> Vec<Line<'static>> {
-    crate::explorer::actions::overlay_lines(model)
-        .iter()
-        .map(|line| plain(line))
-        .collect()
-}
-
 fn body(model: &Explorer, limit: usize) -> Vec<Line<'static>> {
     if model.at_home() {
         return home_lines(model, limit);
@@ -1386,6 +1383,9 @@ fn empty_explore(model: &Explorer) -> Vec<Line<'static>> {
         .directory()
         .map_or(0, |directory| directory.cached_stations);
     if cached == 0 {
+        if model.welcome_visible() {
+            return welcome_lines();
+        }
         return vec![
             plain(if model.favorites_only() {
                 "No stations are cached. v shows all matches, then R and y fetch explicitly."
@@ -1558,7 +1558,7 @@ fn visible_start(selection: usize, len: usize, window: usize) -> usize {
 }
 
 fn home_lines(model: &Explorer, height: usize) -> Vec<Line<'static>> {
-    let rows: Vec<Line<'static>> = Workspace::ALL
+    let mut rows: Vec<Line<'static>> = Workspace::ALL
         .into_iter()
         .enumerate()
         .map(|(index, workspace)| {
@@ -1584,16 +1584,41 @@ fn home_lines(model: &Explorer, height: usize) -> Vec<Line<'static>> {
             Line::from(spans)
         })
         .collect();
+    if model.welcome_visible() {
+        rows.push(plain(""));
+        rows.extend(welcome_lines());
+    }
     let window = height.max(1);
     let start = visible_start(model.home_index(), rows.len(), window);
     rows.into_iter().skip(start).take(window).collect()
 }
 
+fn welcome_lines() -> Vec<Line<'static>> {
+    vec![
+        plain("Start with Find stations. Your station cache is empty."),
+        plain("C  Pick a country"),
+        plain("R  Fetch a page of stations (contacts the radio directory); y confirms"),
+        plain("e  Surprise me: unavailable until stations are cached"),
+        plain("Scripts and agents: sigy mcp (--data-dir required), or commands with --json"),
+        plain("Esc dismisses this guidance."),
+    ]
+}
+
 fn home_summary(model: &Explorer, workspace: Workspace) -> String {
     match workspace {
         Workspace::Explore => {
-            if model.rows().is_empty() {
-                "No stations cached".to_owned()
+            if model
+                .directory()
+                .is_none_or(|directory| directory.maximum_stations == 0)
+            {
+                "Cache not observed".to_owned()
+            } else if model
+                .directory()
+                .is_some_and(|directory| directory.cached_stations == 0)
+            {
+                "Empty cache; open here first".to_owned()
+            } else if model.rows().is_empty() {
+                "No matches in this page".to_owned()
             } else {
                 model.selected().map_or_else(
                     || "No station selected".to_owned(),
@@ -2010,6 +2035,7 @@ fn budget_lines(model: &Explorer) -> Vec<Line<'static>> {
 mod tests {
     mod linked;
     mod listen;
+    mod palette;
     mod popup;
     mod raster;
     mod recordings;
@@ -2315,6 +2341,53 @@ mod tests {
         sample_desk_from(&sample())
     }
 
+    #[test]
+    fn welcome_is_passive_dismissible_and_stays_gone_after_a_populated_cache() {
+        let mut model = Explorer::new(sample().modes(), 10_000);
+        let mut desk = sample_desk();
+        desk.stations.clear();
+        if let Some(directory) = &mut desk.directory {
+            directory.cached_stations = 0;
+        }
+        model.apply_desk(desk.clone());
+        model.show_home();
+        for (width, height) in [(80, 24), (132, 40)] {
+            let text = frame(&model, width, height).0;
+            assert!(text.contains("Pick a country"), "{text}");
+            assert!(text.contains("Scripts and agents:"), "{text}");
+            assert!(
+                text.contains("unavailable until stations are cached"),
+                "{text}"
+            );
+        }
+        let mut linear = model.clone();
+        linear.modes_for_context_fixture(true);
+        let plain = frame(&linear, 80, 24).0;
+        assert!(
+            plain.contains("Pick a country") && plain.contains("Scripts and agents:"),
+            "{plain}"
+        );
+        assert!(!plain.contains('┌'), "{plain}");
+        assert_eq!(model.handle(Key::Char('e')), Effect::None);
+        assert!(model.at_home());
+        let mut fetch = model.clone();
+        assert_eq!(fetch.handle(Key::Char('R')), Effect::None);
+        assert!(fetch.confirming());
+        assert_eq!(fetch.handle(Key::Escape), Effect::None);
+        assert!(!fetch.confirming());
+        let mut picker = model.clone();
+        assert_eq!(picker.handle(Key::Char('C')), Effect::None);
+        assert!(picker.search.picker.is_some());
+        assert_eq!(model.handle(Key::Escape), Effect::None);
+        assert!(!model.welcome_visible());
+        model.apply_desk(desk.clone());
+        assert!(!model.welcome_visible());
+        let mut loaded = Explorer::new(sample().modes(), 10_000);
+        loaded.apply_desk(sample_desk());
+        loaded.apply_desk(desk);
+        assert!(!loaded.welcome_visible());
+    }
+
     fn sample_desk_from(model: &Explorer) -> Desk {
         Desk {
             link: model.link().clone(),
@@ -2385,8 +2458,7 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
         (0..height)
             .find(|&y| buffer[(0, y)].symbol() == marker)
-            .map(|y| (0..width).map(|x| buffer[(x, y)].clone()).collect())
-            .unwrap_or_default()
+            .map_or_default(|y| (0..width).map(|x| buffer[(x, y)].clone()).collect())
     }
 
     #[test]
@@ -2547,6 +2619,7 @@ mod tests {
     fn question_mark_lists_workspace_keys_and_escape_closes() {
         let mut model = sample();
         model.handle(Key::Char('?'));
+        model.handle(Key::Paste("fetch".into()));
         let (text, _) = frame(&model, 80, 24);
         assert!(text.contains("Keys: Find stations"), "{text}");
         assert!(text.contains("R then y fetch"), "{text}");
@@ -2555,31 +2628,41 @@ mod tests {
         assert!(!closed.contains("Keys: Find stations"), "{closed}");
         model.handle(Key::Char('7'));
         model.handle(Key::Char('?'));
+        model.handle(Key::Paste("turn".into()));
         let (globe, _) = frame(&model, 80, 24);
         assert!(globe.contains("Keys: Globe"), "{globe}");
         assert!(globe.contains("turn"), "{globe}");
         model.handle(Key::Escape);
         model.handle(Key::Char('3'));
         model.handle(Key::Char('?'));
-        let (recordings, _) = frame(&model, 80, 40);
-        assert!(recordings.contains("next H resumes"), "{recordings}");
-        assert!(recordings.contains("seek 10 s"), "{recordings}");
-        assert!(recordings.contains("next sealed segment"), "{recordings}");
-        assert!(recordings.contains("open tail waits"), "{recordings}");
-        assert!(recordings.contains("I then y plays"), "{recordings}");
-        assert!(recordings.contains("K then y"), "{recordings}");
-        assert!(recordings.contains("L then y"), "{recordings}");
+        for query in [
+            "next H resumes",
+            "seek 10 s",
+            "next sealed segment",
+            "open tail waits",
+            "I then y plays",
+            "K then y",
+            "L then y",
+        ] {
+            model.handle(Key::ClearInput);
+            model.handle(Key::Paste(query.into()));
+            let (recordings, _) = frame(&model, 132, 40);
+            assert!(recordings.contains(query), "{recordings}");
+        }
         model.handle(Key::Escape);
         model.handle(Key::Char('5'));
         model.handle(Key::Char('?'));
-        let (findings, _) = frame(&model, 80, 40);
-        assert!(findings.contains("next H resumes"), "{findings}");
-        assert!(findings.contains("seek 10 s"), "{findings}");
-        assert!(
-            findings.contains("does not continue into the next segment"),
-            "{findings}"
-        );
-        assert!(findings.contains("stored claims"), "{findings}");
+        for query in [
+            "next H resumes",
+            "seek 10 s",
+            "does not continue into the next segment",
+            "stored claims",
+        ] {
+            model.handle(Key::ClearInput);
+            model.handle(Key::Paste(query.into()));
+            let (findings, _) = frame(&model, 132, 40);
+            assert!(findings.contains(query), "{findings}");
+        }
     }
 
     #[test]
@@ -4064,16 +4147,18 @@ mod tests {
         }
         let mut open = model.clone();
         let _ = open.handle(Key::Char('?'));
-        let overlay = frame(&open, 100, 64).0;
-        for line in crate::explorer::actions::overlay_lines(model) {
-            let mark = line.trim();
-            if mark.is_empty() || mark.starts_with("Keys:") {
-                continue;
-            }
+        for item in open.palette_rows() {
+            open.handle(Key::ClearInput);
+            open.handle(Key::Paste(item.label.clone()));
+            let overlay = frame(&open, 200, 64).0;
             assert!(
-                overlay.contains(mark),
-                "{workspace:?} overlay missing {mark}"
+                overlay.contains(&item.label),
+                "{workspace:?} overlay missing {}",
+                item.label
             );
+            if let Some(command) = item.command {
+                assert!(overlay.contains(&command), "{overlay}");
+            }
         }
     }
 

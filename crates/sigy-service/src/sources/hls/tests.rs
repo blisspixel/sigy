@@ -461,10 +461,7 @@ impl Fixture {
     }
 
     fn requested(&self) -> Vec<String> {
-        self.paths
-            .lock()
-            .map(|paths| paths.clone())
-            .unwrap_or_default()
+        self.paths.lock().map_or_default(|paths| paths.clone())
     }
 }
 
@@ -512,9 +509,8 @@ async fn record_live(
         .await
     };
     let outcome = run.await;
-    let written = std::fs::read(&path)
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let written =
+        std::fs::read(&path).map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     (outcome, written)
 }
 

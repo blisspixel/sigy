@@ -237,7 +237,7 @@ impl Explorer {
         }
     }
 
-    fn copy_line(&self) -> String {
+    pub(super) fn copy_line(&self) -> String {
         match self.workspace {
             Workspace::Recordings => {
                 actions::file_command(self.selected_recording().map(|row| row.id.as_str()))

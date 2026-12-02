@@ -7,7 +7,7 @@ fn library_has_one_owner_and_can_reopen_after_owner_exits() -> TestResult {
     let directory = tempfile::tempdir()?;
     let library = Library::open(directory.path(), true)?;
     assert!(Library::open(directory.path(), false).is_err());
-    assert_eq!(library.store().sqlite_version()?, "3.53.4");
+    assert_eq!(library.store().sqlite_version()?, "3.54.1");
     drop(library);
     let reopened = Library::open(directory.path(), false)?;
     assert_eq!(reopened.store().budgets()?.len(), 1);

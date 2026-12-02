@@ -224,13 +224,13 @@ fn full_cache_pick_and_exhausted_work_never_return_a_partial_population() -> Tes
         work.checkpoint_ops()
     );
     work.finish()?;
-    let work = QueryWork::start_for_test(
+    store.connection.checkpoint_for_test(1)?;
+    let work = QueryWork::start(
         &store.connection,
         Limits {
             vm_ops: 1000,
             ..Limits::TASK_EVIDENCE
         },
-        1,
     )?;
     assert!(
         store

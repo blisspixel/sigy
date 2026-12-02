@@ -652,7 +652,9 @@ fn tui_refuses_a_pipe_and_a_dumb_terminal_without_escape_sequences() -> TestResu
     assert!(next.contains("--name 'jazz'"), "{next}");
     assert!(next.contains("--country 'CA'"), "{next}");
     assert!(next.contains("--tag 'news'"), "{next}");
-    assert!(next.contains("--healthy --fetch"), "{next}");
+    assert!(next.contains("--healthy --json"), "{next}");
+    assert!(!next.contains("--fetch"), "{next}");
+    assert!(text.contains("Scripts and agents: sigy mcp"), "{text}");
     assert!(!text.contains('\u{1b}'), "{text}");
     assert!(!text.contains("library has not been initialized"), "{text}");
     assert!(!report.exists());
@@ -667,7 +669,7 @@ fn tui_refuses_a_pipe_and_a_dumb_terminal_without_escape_sequences() -> TestResu
     let dumb_text = String::from_utf8(dumb.stderr)?;
     assert_eq!(
         dumb_text,
-        "The explorer needs an interactive terminal.\nNext: sigy radio search --fetch\n"
+        "The explorer needs an interactive terminal.\nNext: sigy radio search --json\nScripts and agents: sigy mcp (requires --data-dir), or commands with --json.\nAdd --fetch to explicitly contact the radio directory.\n"
     );
 
     let inspect = common::output(
@@ -689,7 +691,7 @@ fn tui_refuses_a_pipe_and_a_dumb_terminal_without_escape_sequences() -> TestResu
         value["error"],
         "The explorer needs an interactive terminal."
     );
-    assert_eq!(value["next"], "sigy radio search --fetch");
+    assert_eq!(value["next"], "sigy radio search --json");
     assert_eq!(value["code"], "failure");
     Ok(())
 }

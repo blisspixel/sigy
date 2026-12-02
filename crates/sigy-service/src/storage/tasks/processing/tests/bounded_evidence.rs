@@ -168,7 +168,8 @@ fn operation_can_share_an_outer_transaction_guard_and_clear_after_refusal() -> T
     let directory = tempfile::tempdir()?;
     let mut store = setup(&directory.path().join("catalog"), false)?;
     populated(&mut store, 256, "silencio", "quiet")?;
-    let unrelated = rusqlite::Connection::open_in_memory()?;
+    let unrelated =
+        crate::storage::query_work::QueryConnection::new(rusqlite::Connection::open_in_memory()?)?;
     let unrelated_work = QueryWork::start(
         &unrelated,
         Limits {

@@ -120,8 +120,7 @@ fn validate_results(
     let steps = snapshot
         .processing
         .as_ref()
-        .map(|p| p.steps.as_slice())
-        .unwrap_or_default();
+        .map_or_default(|p| p.steps.as_slice());
     let recognition = steps
         .iter()
         .find(|s| s.ordinal == entry.ordinal && s.stage == "recognition")

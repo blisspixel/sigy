@@ -810,10 +810,7 @@ impl TextServer {
     }
 
     fn paths(&self) -> Vec<String> {
-        self.paths
-            .lock()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
+        self.paths.lock().map_or_default(|guard| guard.clone())
     }
 }
 

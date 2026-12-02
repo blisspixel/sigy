@@ -153,7 +153,7 @@ A failed, refused or partial run is never exit 0. A broken pipe while writing ou
 
 ## Proposed, not implemented
 
-Configurable key bindings, with conflict validation and reset, remain proposed. The current keys are fixed. A searchable action palette remains proposed. The contextual footer and help are the current way to discover actions.
+Configurable key bindings, with conflict validation and reset, remain proposed. The current keys are fixed. [Decision 0125](../decisions/0125-discovery-guidance-and-action-search.md) implements `:` for all actions and `?` for the current screen. Typing filters a bounded query; Enter uses the existing key and confirmation; unavailable actions explain their scope. The workspace stays visible around the popup at 80 by 24 or larger, with a full-screen fallback below that size.
 
 Shell completions are not added. A typo suggestion uses a hand-written edit distance of 1 or 2 over the command names clap already declares. Sigy prints `Next:` only when one name is uniquely that close, then clap's usage exits 2. No completion crate is added.
 

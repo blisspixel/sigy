@@ -417,6 +417,13 @@ fn render(
             refresh.accepted
         )?;
         if refresh.state != "completed" {
+            if let Some(failure) = &refresh.failure {
+                writeln!(
+                    stdout,
+                    "Reason: {}",
+                    crate::explorer::text::sanitize(failure, 512)
+                )?;
+            }
             writeln!(
                 stdout,
                 "Check progress: {command} radio refresh-status {}",
@@ -754,6 +761,13 @@ mod tests {
             assert!(text.contains("sigy --data-dir PATH_TO_LIBRARY service start"));
             assert!(text.contains(&format!("Directory refresh: {state}, 0 stations accepted.")));
             assert_eq!(text.contains("Check progress:"), state != "completed");
+            if let Some(failure) = report
+                .radio
+                .as_ref()
+                .and_then(|radio| radio.failure.as_ref())
+            {
+                assert!(text.contains(&format!("Reason: {failure}")), "{text}");
+            }
             assert_eq!(
                 radio_result(&report, true).is_err(),
                 matches!(state, "failed" | "interrupted")

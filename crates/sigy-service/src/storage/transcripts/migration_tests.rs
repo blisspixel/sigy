@@ -44,7 +44,9 @@ pub(in crate::storage) fn setup_at_version(path: &Path, version: usize) -> Resul
     for sql in migrations.iter().take(version) {
         connection.execute_batch(sql)?;
     }
-    let mut store = Store { connection };
+    let mut store = Store {
+        connection: crate::storage::query_work::QueryConnection::new(connection)?,
+    };
     initialize(&mut store)?;
     Ok(store)
 }

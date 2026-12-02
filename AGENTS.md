@@ -10,7 +10,7 @@ Build in verified increments from the existing design. Do not claim an unfinishe
 
 Active implementation continues toward the first complete release. No roadmap stage is exited and there is no supported release. Catalog schema is v54 and local IPC is v58. An older schema or IPC number in a decision describes that increment, not the current catalog.
 
-Rust 1.99.1 is the pinned toolchain. [The foundation decision](docs/decisions/0001-rust-foundation.md) selected Rust and excluded Python. The product name stays Sigy. Follow [active work](docs/development/progress.md) and the evidence gates in [Delivery and decisions](docs/planning/05-delivery-and-decisions.md).
+Rust 1.100.1 is the pinned toolchain. [The foundation decision](docs/decisions/0001-rust-foundation.md) selected Rust and excluded Python. The product name stays Sigy. Follow [active work](docs/development/progress.md) and the evidence gates in [Delivery and decisions](docs/planning/05-delivery-and-decisions.md).
 
 The [language pipeline plan](docs/development/language-pipeline.md) is the active build goal. The [Linux library locations](docs/decisions/0100-linux-xdg-libraries.md), the [durable completion hold](docs/decisions/0108-durable-completion-hold.md), and the [creation-time Job Object limit](docs/decisions/0099-windows-creation-time-assignment.md) are current constraints and are restated under [Still-binding limits](#still-binding-limits).
 
@@ -64,7 +64,7 @@ Recording files live behind `recordings`. `storage::dvr` owns exact reservations
 
 `sigy mcp` speaks MCP 2026-07-28 on stdio and is packaged at `agent-plugin/` for Agent Plugins 1.0.0. Tools run existing commands against the startup `--data-dir`. They cannot select another library, change a budget, pass a shell command, mutate a task, publish a finding or briefing, create or change a claim, or add a profile. Do not expose `sigy update` through `sigy mcp`. Follow [agent plugin](docs/decisions/0021-agent-plugin.md). MCP still requires an explicit `--data-dir`. Help, updates, and independent backup operations do not resolve a default library.
 
-`vendor/libsqlite3-sys` is retained third-party source with a documented SQLite patch override. Preserve its notices and bytes, do not apply first-party formatting, and verify changes against [native provenance](vendor/README.md). Do not manually change checksum expectations to conceal an unexplained source change.
+`vendor/libsqlite3-sys` is retained historical third-party source from the retired SQLite patch override. The active build uses maintained upstream bindings, per [Decision 0126](docs/decisions/0126-maintained-sqlite-and-query-scopes.md). Preserve the retained notices and bytes, do not apply first-party formatting, and verify changes against [native provenance](vendor/README.md). Do not manually change checksum expectations to conceal an unexplained source change.
 
 ## Verification
 
@@ -84,7 +84,7 @@ After implementation is authorized, derive verification commands from actual man
 
 `cargo verify-coverage` is the additional local coverage gate. It measures at least 80% line coverage per crate with `cargo-llvm-cov`, including ordinary and native fixtures, all workspace crates, build scripts, and test sources, with no source exclusions. It requires cargo-llvm-cov, llvm-tools, and FFmpeg, refuses a concurrent run, and keeps unique measured receipts. Raise coverage with real tests. Never exclude code to pass. Do not claim passing coverage without a successful current run.
 
-`cargo visual-qa` renders the bounded offline gallery of 104 synthetic frames. `cargo readme-hero` regenerates the README hero pair. Neither command is part of `cargo verify`, and neither qualifies native terminal fidelity or acoustic output. Image provenance lives in [interface images](docs/development/interface-images.md) and [visual QA](docs/development/visual-qa.md).
+`cargo visual-qa` renders the bounded offline gallery of 113 synthetic frames. `cargo readme-hero` regenerates the README hero pair. Neither command is part of `cargo verify`, and neither qualifies native terminal fidelity or acoustic output. Image provenance lives in [interface images](docs/development/interface-images.md) and [visual QA](docs/development/visual-qa.md).
 
 ### Prerequisites and lint
 

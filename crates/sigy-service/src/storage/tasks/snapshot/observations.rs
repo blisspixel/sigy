@@ -24,7 +24,7 @@ pub(super) fn jobs(
     processing: Option<&TaskProcessingView>,
 ) -> Result<Vec<TaskJobObservation>> {
     let mut jobs = Vec::new();
-    for step in processing.map(|p| p.steps.as_slice()).unwrap_or_default() {
+    for step in processing.map_or_default(|p| p.steps.as_slice()) {
         let Some(id) = &step.job_id else {
             continue;
         };

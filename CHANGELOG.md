@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261202 (2026-12-02)
+
+Source-only development checkpoint. No roadmap stage exit or supported release is claimed.
+
+- Search all terminal actions with `:` and the current screen's keys with `?`, using bounded modal filtering, the shared action table, refusal reasons, CLI equivalents, and existing confirmations.
+- Explain empty-cache first use, preserve cache-only JSON guidance for scripts and agents, and name directory DNS failures before suggesting a scoped retry. Initial setup also shows the retained failure reason.
+- Pin Rust 1.100.1 and update compatible dependencies to rusqlite 0.43.0 with upstream SQLite 3.54.1, JSON Schema 0.64.1, and Jiff 1.1.0. Preserve query budgets through a connection-owned dispatcher, refuse nested scopes, and retain the old vendor source unchanged as provenance. Termina stays on the backend-compatible 0.3.3 line.
+
 - Watch topics opens on a list. Enter opens Coverage, and Tab switches to Passages. A passage row shows the original, English when present, and media time as `m:ss` or `h:mm:ss`. The exact microsecond interval stays on the passage. Findings reads the stored claims list on the first open. A loaded finding leads with five content lines, and `d` shows the full text and the exact interval. Digit `8` opens Jobs. That screen reads running captures, schedule rules, and tasks, at most 16 rows a page. A schedule row shows the stored rule clock and does not compute the next fire. No Jobs key starts, stops, or changes a capture, schedule, or task. The gallery is 104 synthetic frames. Catalog schema stays v54. Local IPC stays v58. Issues 48 and 49 checklists are met. Issue 38 stays open because issues 43 and 44 stay open.
 - A cited recording that was not already selected opens at its first sealed interval. The same recording keeps a chosen interval that the loaded map still contains. A narrow recordings row shortens the revision id so the state word and the human length stay whole. Catalog schema stays v54. Local IPC stays v58.
 - Recordings opens on a list. One row shows the source revision id, or the recording id when that revision is empty, the state, and a human length. `REC` marks a capture that is still running. Enter opens the timeline, and Esc returns to the same row. The exact microsecond range stays on the timeline. Linear and monochrome keep the plain timeline glyphs. Pause and Seek stay on the action menu and on `H` and `[` `]`. Enter on Seek seeks backward, the same as `[`, and `]` seeks forward. The gallery is 94 synthetic frames. Catalog schema stays v54. Local IPC stays v58. Issue 47's checklist is met. Issues 38, 40, and 45 stay open.

@@ -1,8 +1,18 @@
 # Implementation progress
 
-Updated: 2026-11-08. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
+Updated: 2026-12-02. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
 
 This record holds current state only. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
+
+## 2026-12-02 machine refresh and delivery waves
+
+The checkout fast-forwarded from `ed2df2b` to `d71ad2a`, with one main worktree, no side branches, and no open pull requests. Hosted verify already passed for that starting commit. The [delivery waves and source review](../../research/50-maintenance-and-delivery-waves.md) sequence issues 54, 44, and 43, compatible dependency maintenance for issue 55, and Windows validation before a source-only checkpoint.
+
+[Decision 0125](../decisions/0125-discovery-guidance-and-action-search.md) implements connectivity-aware refresh guidance, first-use guidance, a cache-only JSON route for noninteractive clients, and modal action search on `:` and `?` from the shared action table. [Decision 0126](../decisions/0126-maintained-sqlite-and-query-scopes.md) updates Rust to 1.100.1, rusqlite to 0.43.0 with upstream SQLite 3.54.1, JSON Schema to 0.64.1, and Jiff to 1.1.0. The query dispatcher preserves existing work budgets and rejects nested scopes. The retired vendor source and notices are unchanged. Termina stays 0.3.3 because the maintained backend requires `^0.3`. Catalog schema stays v54 and local IPC stays v58.
+
+Verification is in progress. The earlier interface/guidance unit run passed 491 tests on Rust 1.99.1; it is not the final maintenance-tree receipt. The initial complete verify attempt failed three new/changed presentation and guidance assertions, which were repaired. Rust 1.100.1 then exposed unused dependencies and new Clippy findings; unused direct dependencies were removed and findings were repaired without suppressing checks. The upstream SQLite C source matches the official release's SHA3-256. Downloading the official archive failed, so no archive comparison is claimed. Final workspace, media, coverage, gallery, installed-binary, and hosted receipts will be recorded after execution. External spend remains USD 0.
+
+Issues 13, 14, 53, and 56 retain their own unmet acceptance criteria. Issue 55 retains the Termina compatibility blocker. Actor reconstruction and ordinary restart tests are not issue 56's process commit-boundary evidence, and the pre-hold loss window keeps S-03B open. No language, acoustic, native terminal latency, broader platform, stage-exit, or supported-release qualification follows from this maintenance work.
 
 ## 2026-11-08 Watch topics, Findings landing, and Jobs
 

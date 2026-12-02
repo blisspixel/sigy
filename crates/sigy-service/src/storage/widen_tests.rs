@@ -74,7 +74,9 @@ fn v29_catalog(path: &Path) -> Result<()> {
     for sql in V29 {
         connection.execute_batch(sql)?;
     }
-    let mut store = Store { connection };
+    let mut store = Store {
+        connection: super::query_work::QueryConnection::new(connection)?,
+    };
     let executable = std::env::current_exe()?;
     store.configure_dvr(
         10_000,

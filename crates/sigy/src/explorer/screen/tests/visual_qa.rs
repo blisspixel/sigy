@@ -182,7 +182,7 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
     let cases = cases()?;
     assert_eq!(
         cases.iter().map(|(_, _, sizes)| sizes.len()).sum::<usize>(),
-        104
+        113
     );
     for workspace in Workspace::ALL {
         assert!(
@@ -464,7 +464,7 @@ fn unknown_cache_is_distinct_from_observed_empty_cache() -> Result<()> {
     assert!(
         frame(&model, 80, 24)
             .0
-            .contains("No stations are cached yet")
+            .contains("Your station cache is empty")
     );
     Ok(())
 }
@@ -539,11 +539,11 @@ fn visual_qa_gallery() -> Result<()> {
             manifest.push(serde_json::json!({"name":name,"cols":width,"rows":height,"json":format!("{stem}.json"),"json_sha256":json_hash,"svg":format!("{stem}.svg"),"svg_sha256":svg_hash,"synthetic":true,"workspace":model.workspace().label(),"linear":model.modes().linear,"monochrome":model.modes().monochrome,"high_contrast":model.modes().emphasis.high()}));
         }
     }
-    assert_eq!(manifest.len(), 104, "gallery frame count");
+    assert_eq!(manifest.len(), 113, "gallery frame count");
     std::fs::write(
         directory.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"format":1,"method":"production Ratatui TestBackend","synthetic":true,"source_hashes":{"renderer":sha256(include_bytes!("../../screen.rs")),"state":sha256(include_bytes!("../../state.rs")),"monitor":sha256(include_bytes!("../../monitor.rs")),"context":sha256(include_bytes!("../../context.rs")),"context_state":sha256(include_bytes!("../../state/context.rs")),"context_renderer":sha256(include_bytes!("../context.rs")),"globe":sha256(include_bytes!("../../globe.rs")),"spin":sha256(include_bytes!("../../state/spin.rs")),"popup":sha256(include_bytes!("../popup.rs")),"menu":sha256(include_bytes!("../../state/menu.rs")),"listen":sha256(include_bytes!("../../state/listen.rs")),"actions":sha256(include_bytes!("../../actions.rs")),"jobs":sha256(include_bytes!("../../jobs.rs")),"gallery":sha256(include_bytes!("visual_qa.rs"))},"frames":manifest}),
+            &serde_json::json!({"format":1,"method":"production Ratatui TestBackend","synthetic":true,"source_hashes":{"renderer":sha256(include_bytes!("../../screen.rs")),"state":sha256(include_bytes!("../../state.rs")),"monitor":sha256(include_bytes!("../../monitor.rs")),"context":sha256(include_bytes!("../../context.rs")),"context_state":sha256(include_bytes!("../../state/context.rs")),"context_renderer":sha256(include_bytes!("../context.rs")),"globe":sha256(include_bytes!("../../globe.rs")),"spin":sha256(include_bytes!("../../state/spin.rs")),"popup":sha256(include_bytes!("../popup.rs")),"menu":sha256(include_bytes!("../../state/menu.rs")),"listen":sha256(include_bytes!("../../state/listen.rs")),"actions":sha256(include_bytes!("../../actions.rs")),"jobs":sha256(include_bytes!("../../jobs.rs")),"palette_actions":sha256(include_bytes!("../../actions/palette.rs")),"palette_state":sha256(include_bytes!("../../state/palette.rs")),"palette_renderer":sha256(include_bytes!("../palette.rs")),"welcome_state":sha256(include_bytes!("../../state/welcome.rs")),"gallery":sha256(include_bytes!("visual_qa.rs"))},"frames":manifest}),
         )?,
     )?;
     std::fs::write(directory.join("index.html"), html)?;
@@ -588,15 +588,8 @@ fn cases() -> Result<Vec<Case>> {
         cases.push((workspace.label(), model, sizes.clone()));
     }
     append_home_cases(&mut cases, &sizes);
-    let mut empty = gallery_sample();
-    let mut desk = sample_desk();
-    desk.stations.clear();
-    desk.directory
-        .as_mut()
-        .ok_or("fixture directory")?
-        .cached_stations = 0;
-    empty.apply_desk(desk);
-    cases.push(("empty", empty, sizes.clone()));
+    append_palette_cases(&mut cases, &sizes);
+    append_empty_cases(&mut cases, &sizes)?;
     cases.push((
         "unknown",
         Explorer::new(gallery_sample().modes(), 10_000),
@@ -824,6 +817,34 @@ fn append_popup_cases(cases: &mut Vec<Case>) {
     let mut play = gallery_sample();
     play.handle(Key::Char('P'));
     cases.push(("play-dialog", play, vec![(80, 24)]));
+}
+
+fn append_empty_cases(cases: &mut Vec<Case>, sizes: &[(u16, u16)]) -> Result<()> {
+    let mut empty = Explorer::new(gallery_sample().modes(), 10_000);
+    let mut desk = sample_desk();
+    desk.stations.clear();
+    desk.directory
+        .as_mut()
+        .ok_or("fixture directory")?
+        .cached_stations = 0;
+    empty.apply_desk(desk);
+    let mut welcome = empty.clone();
+    welcome.show_home();
+    cases.push(("home-empty", welcome, sizes.to_vec()));
+    cases.push(("empty", empty, sizes.to_vec()));
+    Ok(())
+}
+
+fn append_palette_cases(cases: &mut Vec<Case>, sizes: &[(u16, u16)]) {
+    for (name, opener, query) in [
+        ("action-palette", ':', "fav"),
+        ("key-overlay", '?', "fetch"),
+    ] {
+        let mut model = gallery_sample();
+        model.handle(Key::Char(opener));
+        model.handle(Key::Paste(query.into()));
+        cases.push((name, model, sizes.to_vec()));
+    }
 }
 
 fn append_home_cases(cases: &mut Vec<Case>, sizes: &[(u16, u16)]) {

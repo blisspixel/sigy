@@ -16,8 +16,10 @@ pub(crate) use listen::EMPTY_LISTEN;
 pub(crate) use menu::DialogCopy;
 #[cfg(test)]
 mod ordered_tests;
+mod palette;
 mod random;
 mod spin;
+mod welcome;
 const PAGE_LIMIT: u32 = 16;
 /// Newest holds kept on one recording row. The catalog can store more.
 pub(super) const MAX_SHOWN_HOLDS: usize = 8;
@@ -642,6 +644,7 @@ enum RecordingPlace {
 pub struct Explorer {
     fetch_confirmation: Option<super::search::Scope>,
     keys: KeyList,
+    palette: palette::Palette,
     menu: Menu,
     /// Last noted terminal size. A popup opens when this is at least 40 by 12.
     window: (u16, u16),
@@ -655,6 +658,7 @@ pub struct Explorer {
     view: View,
     /// Selected Home row, in `Workspace::ALL` order.
     home_index: usize,
+    welcome: welcome::Welcome,
     modes: Modes,
     pub(super) search: Search,
     rows: Vec<StationRow>,
@@ -752,6 +756,8 @@ impl Explorer {
         Self {
             fetch_confirmation: None,
             keys: KeyList::Closed,
+            palette: palette::Palette::default(),
+            welcome: welcome::Welcome::Pending,
             menu: Menu::Closed,
             window: (80, 24),
             explicit_directory: None,
@@ -1168,6 +1174,13 @@ impl Explorer {
         self.captures_terminal = desk.captures_terminal;
         self.dispatch_available = desk.dispatch_available;
         self.directory = desk.directory;
+        if self
+            .directory
+            .as_ref()
+            .is_some_and(|directory| directory.cached_stations > 0)
+        {
+            self.welcome = welcome::Welcome::Dismissed;
+        }
         self.quota = desk.quota;
         self.playback = desk.playback;
         self.retain_live_station();
@@ -1351,24 +1364,6 @@ impl Explorer {
         sigy_service::guidance::with_data_dir(&hint.command(), self.explicit_directory.as_deref())
     }
 
-    fn keys_key(&mut self, key: &Key) -> Option<Effect> {
-        if self.keys_open() {
-            return Some(match key {
-                Key::Escape | Key::Char('?') => {
-                    self.keys = KeyList::Closed;
-                    Effect::None
-                }
-                Key::Char('q') | Key::Quit => Effect::Detach,
-                _ => Effect::None,
-            });
-        }
-        if !matches!(key, Key::Char('?')) || self.text_entry() {
-            return None;
-        }
-        self.keys = KeyList::Open;
-        Some(Effect::None)
-    }
-
     fn text_entry(&self) -> bool {
         self.focus == Focus::Search
             || self.search.editing_filters()
@@ -1443,6 +1438,9 @@ impl Explorer {
             return effect;
         }
         if let Some(effect) = self.menu_key(&key) {
+            return effect;
+        }
+        if let Some(effect) = self.welcome_key(&key) {
             return effect;
         }
         if self.transport_applies()
@@ -2233,6 +2231,10 @@ impl Explorer {
                 self.open_workspace(workspace_from_digit(*character))
             }
             Key::Char('e') => self.explore_from_home(),
+            Key::Char('C' | 'R') => {
+                let _ = self.open_workspace(Workspace::Explore);
+                self.handle(key.clone())
+            }
             Key::Char('q') | Key::Quit => Effect::Detach,
             Key::Char('r') => self.reload(),
             _ => Effect::None,

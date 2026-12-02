@@ -1,11 +1,12 @@
 # Research index
 
-Research baseline: **September 20, 2026**. Latest research/evidence update: **October 11, 2026**. Individual notes retain their review dates and distinguish research from measurements.
+Research baseline: **September 20, 2026**. Latest research/evidence update: **December 2, 2026**. Individual notes retain their review dates and distinguish research from measurements.
 
 This folder records primary-source findings, measured experiments, design implications, competing approaches, and unanswered questions. It supports the [intent](../INTENT.md) and [design documents](../docs/README.md). Each note distinguishes completed measurements from proposed work and technology selection.
 
 | Topic | Research note |
 | --- | --- |
+| Maintenance, compatible dependencies, and delivery waves | [50. Maintenance and delivery waves](50-maintenance-and-delivery-waves.md) |
 | World radio discovery and metadata | [01. Internet radio](01-internet-radio.md) |
 | Capture, playback, timing, and formats | [02. Audio and media](02-audio-and-media.md) |
 | Speech recognition and translation | [03. Speech and translation](03-speech-and-translation.md) |

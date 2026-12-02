@@ -126,8 +126,7 @@ pub(crate) fn text(view: &Projection) -> String {
             view.stale_stations,
             view.newest_age
                 .as_deref()
-                .map(|age| format!(", newest {age}"))
-                .unwrap_or_default()
+                .map_or_default(|age| format!(", newest {age}"))
         ),
     ];
     if view.favorites.is_empty() {

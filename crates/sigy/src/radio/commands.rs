@@ -113,6 +113,20 @@ pub(crate) fn write_next(
         return Ok(());
     }
     let directory = data_directory(cli)?;
+    if connectivity_failure(snapshot) {
+        writeln!(
+            writer,
+            "Next: Check network access and DNS configuration before retrying."
+        )?;
+        if let Some(command) = refresh_command(snapshot) {
+            writeln!(
+                writer,
+                "Retry: {}",
+                sigy_service::guidance::with_data_dir(&command, directory.as_deref())
+            )?;
+        }
+        return Ok(());
+    }
     let mut wrote = false;
     if let Some(hint) = search_command(command, snapshot)? {
         write_command(writer, &hint, directory.as_deref())?;
@@ -212,6 +226,25 @@ fn refresh_command(snapshot: &Snapshot) -> Option<String> {
         request.mirror.as_deref(),
         pin.as_deref(),
     ))
+}
+
+fn connectivity_failure(snapshot: &Snapshot) -> bool {
+    let Some(refresh) = &snapshot.directory_refresh else {
+        return false;
+    };
+    refresh.state == "failed"
+        && refresh.failure.as_deref().is_some_and(|failure| {
+            [
+                "directory mirror discovery",
+                "directory mirror discovery: DNS lookup failed",
+                "directory DNS deadline",
+                "DNS configuration",
+                "connection or response headers",
+                "connection deadline reached",
+            ]
+            .iter()
+            .any(|class| failure == *class || failure.ends_with(&format!(": {class}")))
+        })
 }
 
 fn cache_needs_fetch(snapshot: &Snapshot) -> bool {

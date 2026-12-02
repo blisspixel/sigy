@@ -2,7 +2,7 @@
 
 Date: 2026-09-20. Status: accepted for foundation development after the user advanced the implementation phase. Release qualification remains open.
 
-Active pin, 2026-10-20: stable Rust 1.99.1, edition 2024. The selection below records the 2026-09-20 foundation evidence on Rust 1.98.1. Rust 1.99.1 does not stabilize `windows_process_extensions_raw_attribute`.
+Active pin, 2026-12-02: stable Rust 1.100.1, edition 2024, per [Decision 0126](0126-maintained-sqlite-and-query-scopes.md). The selection below records the 2026-09-20 foundation evidence on Rust 1.98.1. Rust 1.100.1 does not stabilize `windows_process_extensions_raw_attribute`.
 
 ## Decision
 

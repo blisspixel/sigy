@@ -51,7 +51,7 @@ fn cancel_hash(grant: &str, request: &str, mask: u32, now: i64) -> Result<String
 fn draft(grant: &str, ordinal: usize, capture: &TaskCaptureSpec) -> Result<ScheduleDraft> {
     let clock = Timestamp::from_millisecond(capture.start_ms)
         .map_err(|_| Error::InvalidInput("task capture clock"))?
-        .to_zoned(TimeZone::UTC);
+        .to_zoned_datetime(TimeZone::UTC);
     Ok(ScheduleDraft {
         id: format!("tc:{grant}:{ordinal}"),
         source_revision: capture.source_revision.clone(),

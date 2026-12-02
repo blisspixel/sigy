@@ -50,10 +50,7 @@ impl LiveServer {
     }
 
     fn requested(&self) -> Vec<String> {
-        self.paths
-            .lock()
-            .map(|paths| paths.clone())
-            .unwrap_or_default()
+        self.paths.lock().map_or_default(|paths| paths.clone())
     }
 }
 

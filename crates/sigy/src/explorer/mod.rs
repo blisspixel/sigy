@@ -61,7 +61,10 @@ impl Refusal {
             .map(|value| text::sanitize(value, 4096))
             .filter(|value| !value.is_empty());
         Self {
-            next: sigy_service::guidance::with_data_dir(&hint.command(), directory.as_deref()),
+            next: sigy_service::guidance::with_data_dir(
+                &format!("{} --json", hint.cached_command()),
+                directory.as_deref(),
+            ),
         }
     }
 
@@ -73,7 +76,12 @@ impl Refusal {
 
 impl std::fmt::Display for Refusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}\nNext: {}", Self::MESSAGE, self.next)
+        write!(
+            formatter,
+            "{}\nNext: {}\nScripts and agents: sigy mcp (requires --data-dir), or commands with --json.\nAdd --fetch to explicitly contact the radio directory.",
+            Self::MESSAGE,
+            self.next
+        )
     }
 }
 
@@ -146,7 +154,7 @@ mod refusal_tests {
         };
         let refusal = Refusal::from_search(&filter, Some("lib\u{1b}[31m"));
         let text = refusal.to_string();
-        let expected = "The explorer needs an interactive terminal.\nNext: sigy --data-dir 'lib[31m' radio search --name 'jazz' --country 'CA' --tag 'news' --healthy --fetch";
+        let expected = "The explorer needs an interactive terminal.\nNext: sigy --data-dir 'lib[31m' radio search --name 'jazz' --country 'CA' --tag 'news' --healthy --json\nScripts and agents: sigy mcp (requires --data-dir), or commands with --json.\nAdd --fetch to explicitly contact the radio directory.";
         assert_eq!(text, expected);
         assert!(!text.contains('\u{1b}'), "{text}");
         assert!(

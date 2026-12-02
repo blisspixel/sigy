@@ -27,12 +27,10 @@ flate2.workspace = true
 jiff.workspace = true
 oxilangtag.workspace = true
 unicode-normalization.workspace = true
-process-wrap.workspace = true
 processkit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 widestring.workspace = true
-windows = { version = "0.62.2", default-features = false, features = ["Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true

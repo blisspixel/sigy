@@ -489,8 +489,7 @@ fn linked_message(model: &Explorer) -> String {
     model
         .context
         .as_ref()
-        .map(|context| context.linked_message.clone())
-        .unwrap_or_default()
+        .map_or_default(|context| context.linked_message.clone())
 }
 
 #[test]

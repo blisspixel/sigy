@@ -11,23 +11,23 @@ fn translation_claim_and_completion_need_no_read_after_commit() -> TestResult {
     let directory = tempfile::tempdir()?;
     let mut store = transcribed(&directory.path().join("catalog"))?;
     store.enqueue_translation(&request("mt")?, 30)?;
-    let committed = deny_reads_after_commit(&store.connection)?;
+    let committed = deny_reads_after_commit(&mut store.connection)?;
     let work = store
         .claim_translation("mt", TEST_OWNER, 31)?
         .ok_or("claim")?;
     assert!(committed.load(Ordering::SeqCst));
     assert!(store.translation_job("mt").is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?, work.job);
     let result = TranslationOutcome::synthetic_fixture(
         &work.job,
         TranslationResult::Succeeded(vec![translated(0, "A world fair")]),
     );
-    let committed = deny_reads_after_commit(&store.connection)?;
+    let committed = deny_reads_after_commit(&mut store.connection)?;
     let job = store.finish_translation(&work, &result, 32)?;
     assert!(committed.load(Ordering::SeqCst));
     assert!(store.translation_job("mt").is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?, job);
     assert_eq!(store.translation_page("pin", 1, 1, None)?.pairs.len(), 1);
     Ok(())
@@ -38,9 +38,9 @@ fn translation_response_read_failure_rolls_back_then_cancellation_wins() -> Test
     let directory = tempfile::tempdir()?;
     let mut store = transcribed(&directory.path().join("catalog"))?;
     store.enqueue_translation(&request("mt")?, 30)?;
-    deny_reads_after_update(&store.connection, "translation_jobs")?;
+    deny_reads_after_update(&mut store.connection, "translation_jobs")?;
     assert!(store.claim_translation("mt", TEST_OWNER, 31).is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?.state, "queued");
     let work = store
         .claim_translation("mt", TEST_OWNER, 31)?
@@ -49,9 +49,9 @@ fn translation_response_read_failure_rolls_back_then_cancellation_wins() -> Test
         &work.job,
         TranslationResult::Succeeded(vec![translated(0, "A world fair")]),
     );
-    deny_reads_after_update(&store.connection, "translation_jobs")?;
+    deny_reads_after_update(&mut store.connection, "translation_jobs")?;
     assert!(store.finish_translation(&work, &result, 32).is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?, work.job);
     assert_eq!(store.latest_translation_revision("pin", 1)?, 0);
     store.cancel_translation("mt", work.job.generation)?;
@@ -70,7 +70,7 @@ fn translation_commit_refusal_returns_no_claim_or_partial_result() -> TestResult
     store.enqueue_translation(&request("mt")?, 30)?;
     store.connection.commit_hook(Some(|| true))?;
     assert!(store.claim_translation("mt", TEST_OWNER, 31).is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?.state, "queued");
     let work = store
         .claim_translation("mt", TEST_OWNER, 31)?
@@ -81,7 +81,7 @@ fn translation_commit_refusal_returns_no_claim_or_partial_result() -> TestResult
     );
     store.connection.commit_hook(Some(|| true))?;
     assert!(store.finish_translation(&work, &result, 32).is_err());
-    clear_hooks(&store.connection)?;
+    clear_hooks(&mut store.connection)?;
     assert_eq!(store.translation_job("mt")?, work.job);
     assert_eq!(store.latest_translation_revision("pin", 1)?, 0);
     let finished = store.finish_translation(&work, &result, 33)?;

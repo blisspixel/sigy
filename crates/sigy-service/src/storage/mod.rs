@@ -52,7 +52,7 @@ const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
 pub struct Store {
-    connection: Connection,
+    connection: query_work::QueryConnection,
 }
 
 impl Store {
@@ -102,7 +102,9 @@ impl Store {
             transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
         migrate(&transaction, version)?;
         transaction.commit()?;
-        let store = Self { connection };
+        let store = Self {
+            connection: query_work::QueryConnection::new(connection)?,
+        };
         let foreign_key_errors: i64 = store.connection.query_row(
             "SELECT count(*) FROM pragma_foreign_key_check",
             [],

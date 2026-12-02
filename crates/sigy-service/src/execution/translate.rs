@@ -153,8 +153,7 @@ impl AssetCheck {
         let asset = |role| {
             plan.spec
                 .asset(role)
-                .map(|asset| (asset.sha256.clone(), asset.files, asset.bytes))
-                .unwrap_or_default()
+                .map_or_default(|asset| (asset.sha256.clone(), asset.files, asset.bytes))
         };
         let runtime = asset(AssetRole::Runtime);
         let (model_sha256, _, model_bytes) = asset(AssetRole::Model);

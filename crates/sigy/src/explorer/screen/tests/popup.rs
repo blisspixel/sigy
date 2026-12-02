@@ -447,13 +447,15 @@ fn the_key_overlay_names_space_and_the_footer_does_not() {
     assert!(!help.contains("Space"), "{help}");
     let mut open = model.clone();
     open.handle(Key::Char('?'));
+    open.handle(Key::Paste("Space".into()));
     let overlay = super::frame(&open, 100, 64).0;
     assert!(
         overlay.contains("Space opens actions for the selection"),
         "{overlay}"
     );
-    assert!(overlay.contains("Copy CLI command writes it on the status line"));
-    assert!(overlay.contains("i linked history"));
+    open.handle(Key::ClearInput);
+    open.handle(Key::Paste("i linked history".into()));
+    assert!(super::frame(&open, 100, 64).0.contains("i linked history"));
 }
 
 #[test]

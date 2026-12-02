@@ -328,8 +328,7 @@ impl Store {
     ) -> Result<()> {
         let steps = authority
             .processing
-            .map(|view| view.steps.as_slice())
-            .unwrap_or_default();
+            .map_or_default(|view| view.steps.as_slice());
         let find = |stage: &str| {
             steps
                 .iter()

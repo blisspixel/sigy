@@ -4,6 +4,38 @@ mod common;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+#[test]
+fn scripted_explorer_guidance_leads_to_an_offline_json_read() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("scripted library");
+    let (initialized, _, error) = run(&library, &["init", "--no-start"])?;
+    assert!(initialized, "{error}");
+    let (opened, _, refusal) = run(&library, &["tui", "--country", "CA"])?;
+    assert!(!opened);
+    let next = refusal
+        .lines()
+        .find_map(|line| line.strip_prefix("Next: "))
+        .ok_or("next command")?;
+    assert!(next.starts_with("sigy --data-dir "), "{next}");
+    assert!(
+        next.ends_with("radio search --country 'CA' --json"),
+        "{next}"
+    );
+    assert!(!next.contains("--fetch"), "{next}");
+    assert!(
+        refusal.contains("sigy mcp (requires --data-dir)"),
+        "{refusal}"
+    );
+    let (read, json, error) = run(&library, &["radio", "search", "--country", "CA", "--json"])?;
+    assert!(read, "{error}");
+    let page: serde_json::Value = serde_json::from_str(&json)?;
+    assert_eq!(page["station_page"]["entries"], serde_json::json!([]));
+    assert!(page["service"].is_null());
+    assert!(page["directory_refresh"].is_null());
+    assert_eq!(page["captures"]["active"], 0);
+    Ok(())
+}
+
 fn run(
     library: &std::path::Path,
     arguments: &[&str],

@@ -187,7 +187,8 @@ fn rehashed_zero_or_impossible_frozen_media_bytes_fail_lineage_audit() -> TestRe
 #[test]
 fn production_query_budget_interrupts_sql_and_restores_the_connection() -> TestResult {
     use crate::storage::query_work::{Limits, QueryWork};
-    let connection = rusqlite::Connection::open_in_memory()?;
+    let connection =
+        crate::storage::query_work::QueryConnection::new(rusqlite::Connection::open_in_memory()?)?;
     connection.busy_timeout(std::time::Duration::from_millis(37))?;
     let work = QueryWork::start(&connection, Limits::TASK_EVIDENCE)?;
     let result = connection.query_row(

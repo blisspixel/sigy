@@ -915,6 +915,60 @@ mod tests {
     }
 
     #[test]
+    fn connectivity_guidance_requires_a_failed_refresh_and_preserves_retry_scope() -> TestResult {
+        use clap::Parser;
+        let mut cli = crate::Cli::try_parse_from([
+            "sigy",
+            "--data-dir",
+            "guided library",
+            "radio",
+            "refresh-status",
+            "offline",
+        ])?;
+        cli.explicit_data_dir = true;
+        let crate::Command::Radio { command } = &cli.command else {
+            return Err("radio command".into());
+        };
+        let mut view = snapshot()?;
+        let mut status = refresh();
+        status.state = "failed".into();
+        status.request.filter.country = "CA".into();
+        status.request.limit = 5;
+        for reason in [
+            "directory mirror discovery",
+            "directory mirror discovery: DNS lookup failed",
+            "directory DNS deadline",
+            "DNS configuration",
+            "https://example.test after 3 attempt(s): connection or response headers",
+        ] {
+            status.failure = Some(reason.into());
+            view.directory_refresh = Some(status.clone());
+            let mut bytes = Vec::new();
+            write_next(&mut bytes, command, &view, &cli)?;
+            let text = String::from_utf8(bytes)?;
+            assert!(
+                text.starts_with("Next: Check network access and DNS configuration"),
+                "{text}"
+            );
+            assert!(text.contains("Retry: sigy --data-dir 'guided library' radio refresh --country 'CA' --limit 5 --wait"), "{text}");
+        }
+        for (state, reason) in [
+            ("running", "directory DNS deadline"),
+            ("interrupted", "directory DNS deadline"),
+            ("failed", "destination denied"),
+            ("failed", "invalid, duplicate or oversized directory page"),
+        ] {
+            status.state = state.into();
+            status.failure = Some(reason.into());
+            view.directory_refresh = Some(status.clone());
+            let mut bytes = Vec::new();
+            write_next(&mut bytes, command, &view, &cli)?;
+            assert!(!String::from_utf8(bytes)?.contains("Check network"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn station_output_sanitizes_observations_and_points_hls_to_explicit_recording() -> TestResult {
         let station: Station =
             serde_json::from_value(serde_json::json!({"provider":"radio_browser",

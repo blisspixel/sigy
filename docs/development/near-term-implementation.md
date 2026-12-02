@@ -1,5 +1,7 @@
 # Near-term implementation briefs
 
+The [2026-12-02 maintenance and delivery waves](../../research/50-maintenance-and-delivery-waves.md) sequence discovery guidance, action search, compatible dependency maintenance, machine validation, and an evidence-gated source checkpoint. Recovery, language qualification, and larger source packages retain the acceptance briefs below.
+
 Updated: 2026-10-23. Status: acceptance briefs for implemented bounded slices and remaining work. This document narrows existing [engineering packages](reliability-and-scale.md); it creates no new authority or qualification. The starting catalog was v44 and local IPC v45; ordered discovery reached v48/v49, protected retained readers reached v49/v50, linked context reached v50/v51, exact retained excerpts reached v51/v52, and random exploration advanced local IPC to v53. [Responsive metadata reads](../decisions/0096-responsive-metadata-reads.md) leave schema v51 and local IPC v53 unchanged. [Active work](progress.md) holds exact verification receipts. The [workflow invariants](../design/workflow-invariants.md) define state, identity, accounting and measurement rules. Dated [publication](../../research/38-publication-and-cancellation-logic.md), [capacity](../../research/39-capacity-coverage-and-accounting-math.md), [discovery](../../research/40-discovery-retrieval-and-evidence-logic.md) and [complete-journey research](../../research/48-complete-listening-journeys.md) record source inspection and primary evidence.
 
 ## What the next useful result is

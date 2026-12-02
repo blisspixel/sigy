@@ -1,10 +1,10 @@
 //! Scoped cooperative SQLite work bounds. No bound forces blocked external I/O to return.
 //!
-//! One guard owns the connection's progress hook. Do not nest guards on a connection.
+//! One connection owns its progress dispatcher. At most one scope may be active.
 
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -15,6 +15,73 @@ use rusqlite::Connection;
 use crate::{Error, Result};
 
 const CHECKPOINT_OPS: i32 = 1_000;
+
+/// Owns one permanent progress dispatcher. Scopes change its bounded state,
+/// without replacing a connection hook through a shared reference.
+#[derive(Debug)]
+pub(crate) struct QueryConnection {
+    inner: Connection,
+    active: Arc<Mutex<Option<Active>>>,
+}
+
+#[derive(Debug)]
+struct Active {
+    deadline: Instant,
+    ops: Arc<AtomicU64>,
+    maximum_ops: u64,
+}
+
+impl QueryConnection {
+    pub(super) fn new(inner: Connection) -> Result<Self> {
+        let mut connection = Self {
+            inner,
+            active: Arc::new(Mutex::new(None)),
+        };
+        connection.install(CHECKPOINT_OPS)?;
+        Ok(connection)
+    }
+
+    fn install(&mut self, checkpoint: i32) -> Result<()> {
+        let checkpoint =
+            u64::try_from(checkpoint).map_err(|_| Error::InvalidInput("query work checkpoint"))?;
+        if checkpoint == 0 {
+            return Err(Error::InvalidInput("query work checkpoint"));
+        }
+        let active = Arc::clone(&self.active);
+        self.inner.progress_handler(
+            i32::try_from(checkpoint).map_err(|_| Error::InvalidInput("query work checkpoint"))?,
+            Some(move || {
+                let Ok(active) = active.lock() else {
+                    return true;
+                };
+                active.as_ref().is_some_and(|scope| {
+                    let previous = scope.ops.fetch_add(checkpoint, Ordering::Relaxed);
+                    previous >= scope.maximum_ops.saturating_sub(checkpoint)
+                        || Instant::now() >= scope.deadline
+                })
+            }),
+        )?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn checkpoint_for_test(&mut self, checkpoint: i32) -> Result<()> {
+        self.install(checkpoint)
+    }
+}
+
+impl std::ops::Deref for QueryConnection {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for QueryConnection {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.inner
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
@@ -39,7 +106,7 @@ impl Limits {
 }
 
 pub(crate) struct QueryWork<'a> {
-    connection: &'a Connection,
+    connection: &'a QueryConnection,
     previous_wait: Duration,
     deadline: Instant,
     ops: Arc<AtomicU64>,
@@ -48,30 +115,20 @@ pub(crate) struct QueryWork<'a> {
 }
 
 impl<'a> QueryWork<'a> {
-    /// Installs one connection-local hook and short lock wait, also inside transactions.
-    pub(crate) fn start(connection: &'a Connection, limits: Limits) -> Result<Self> {
-        Self::start_with_checkpoint(connection, limits, CHECKPOINT_OPS)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn start_for_test(
-        connection: &'a Connection,
-        limits: Limits,
-        checkpoint: i32,
-    ) -> Result<Self> {
-        Self::start_with_checkpoint(connection, limits, checkpoint)
-    }
-
-    fn start_with_checkpoint(
-        connection: &'a Connection,
-        limits: Limits,
-        checkpoint: i32,
-    ) -> Result<Self> {
-        if limits.wall.is_zero() || limits.vm_ops == 0 || checkpoint <= 0 {
+    /// Arms one connection-local scope and short lock wait, also inside transactions.
+    pub(crate) fn start(connection: &'a QueryConnection, limits: Limits) -> Result<Self> {
+        if limits.wall.is_zero() || limits.vm_ops == 0 {
             return Err(Error::InvalidInput("query work bounds"));
         }
-        let checkpoint_work =
-            u64::try_from(checkpoint).map_err(|_| Error::InvalidInput("query work checkpoint"))?;
+        {
+            let active = connection
+                .active
+                .lock()
+                .map_err(|_| Error::Analysis("query-work-state-unavailable"))?;
+            if active.is_some() {
+                return Err(Error::InvalidInput("nested query work guard"));
+            }
+        }
         let deadline = Instant::now()
             .checked_add(limits.wall)
             .ok_or(Error::InvalidInput("query work deadline"))?;
@@ -86,15 +143,15 @@ impl<'a> QueryWork<'a> {
             maximum_ops: limits.vm_ops,
             cleared: false,
         };
-        let ops = Arc::clone(&guard.ops);
-        connection.progress_handler(
-            checkpoint,
-            Some(move || {
-                let previous = ops.fetch_add(checkpoint_work, Ordering::Relaxed);
-                previous >= limits.vm_ops.saturating_sub(checkpoint_work)
-                    || Instant::now() >= deadline
-            }),
-        )?;
+        let mut active = connection
+            .active
+            .lock()
+            .map_err(|_| Error::Analysis("query-work-state-unavailable"))?;
+        *active = Some(Active {
+            deadline,
+            ops: Arc::clone(&guard.ops),
+            maximum_ops: limits.vm_ops,
+        });
         Ok(guard)
     }
 
@@ -111,19 +168,32 @@ impl<'a> QueryWork<'a> {
     }
 
     pub(crate) fn check_connection(&self, connection: &Connection) -> Result<()> {
-        if !std::ptr::eq(self.connection, connection) {
+        if !std::ptr::eq(
+            std::ptr::from_ref(&self.connection.inner),
+            std::ptr::from_ref(connection),
+        ) {
             return Err(Error::InvalidInput("query work connection"));
         }
         self.check()
     }
 
-    /// Clears the hook and restores lock policy; callers surface cleanup errors.
+    /// Disarms the scope and restores lock policy; callers surface cleanup errors.
     pub(crate) fn finish(mut self) -> Result<()> {
-        let hook = self.connection.progress_handler(0, None::<fn() -> bool>);
+        let hook = self.clear();
         let wait = self.connection.busy_timeout(self.previous_wait);
         self.cleared = hook.is_ok() && wait.is_ok();
         hook?;
         wait?;
+        Ok(())
+    }
+
+    fn clear(&self) -> Result<()> {
+        let mut active = self
+            .connection
+            .active
+            .lock()
+            .map_err(|_| Error::Analysis("query-work-state-unavailable"))?;
+        *active = None;
         Ok(())
     }
 
@@ -136,7 +206,7 @@ impl<'a> QueryWork<'a> {
 impl Drop for QueryWork<'_> {
     fn drop(&mut self) {
         if !self.cleared {
-            let _ = self.connection.progress_handler(0, None::<fn() -> bool>);
+            let _ = self.clear();
             let _ = self.connection.busy_timeout(self.previous_wait);
         }
     }
@@ -146,9 +216,106 @@ impl Drop for QueryWork<'_> {
 mod tests {
     use super::*;
 
+    const EXPENSIVE: &str = "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10000) SELECT sum(x) FROM n";
+
+    #[test]
+    fn nested_scope_refusal_preserves_the_outer_budget_and_later_queries() -> Result<()> {
+        let mut connection = QueryConnection::new(Connection::open_in_memory()?)?;
+        connection.checkpoint_for_test(1)?;
+        connection.busy_timeout(Duration::from_millis(37))?;
+        let limits = Limits {
+            wall: Duration::from_secs(10),
+            vm_ops: 2_000,
+            lock_wait: Duration::from_millis(1),
+        };
+        let work = QueryWork::start(&connection, limits)?;
+        assert!(matches!(
+            QueryWork::start(&connection, limits),
+            Err(Error::InvalidInput("nested query work guard"))
+        ));
+        let result = connection.query_row(EXPENSIVE, [], |row| row.get::<_, i64>(0));
+        assert!(
+            matches!(result, Err(rusqlite::Error::SqliteFailure(ref error, _)) if error.code == rusqlite::ErrorCode::OperationInterrupted)
+        );
+        assert!(work.exhausted());
+        work.finish()?;
+        assert_eq!(
+            connection.query_row(EXPENSIVE, [], |row| row.get::<_, i64>(0))?,
+            50_005_000
+        );
+        assert_eq!(
+            connection.pragma_query_value(None, "busy_timeout", |row| row.get::<_, u32>(0))?,
+            37
+        );
+        let work = QueryWork::start(&connection, limits)?;
+        assert_eq!(work.checkpoint_ops(), 0);
+        work.finish()?;
+        Ok(())
+    }
+
+    #[test]
+    fn poisoned_dispatcher_refuses_scopes_and_interrupts_sql() -> Result<()> {
+        let mut connection = QueryConnection::new(Connection::open_in_memory()?)?;
+        assert!(connection.checkpoint_for_test(0).is_err());
+        assert!(connection.checkpoint_for_test(-1).is_err());
+        let work = QueryWork::start(&connection, Limits::TASK_EVIDENCE)?;
+        let state = Arc::clone(&connection.active);
+        let poison = std::thread::spawn(move || {
+            if let Ok(_locked) = state.lock() {
+                panic!("test-controlled dispatcher fault");
+            }
+        })
+        .join();
+        assert!(poison.is_err());
+        assert!(work.finish().is_err());
+        assert!(matches!(
+            QueryWork::start(&connection, Limits::TASK_EVIDENCE),
+            Err(Error::Analysis("query-work-state-unavailable"))
+        ));
+        let result = connection.query_row(EXPENSIVE, [], |row| row.get::<_, i64>(0));
+        assert!(
+            matches!(result, Err(rusqlite::Error::SqliteFailure(ref error, _)) if error.code == rusqlite::ErrorCode::OperationInterrupted)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn connection_dispatchers_are_independent_and_unwind_disarms_the_scope() -> Result<()> {
+        let first = QueryConnection::new(Connection::open_in_memory()?)?;
+        let second = QueryConnection::new(Connection::open_in_memory()?)?;
+        let limits = Limits {
+            wall: Duration::from_secs(10),
+            vm_ops: 2_000,
+            lock_wait: Duration::ZERO,
+        };
+        let work = QueryWork::start(&first, limits)?;
+        assert!(work.check_connection(&second).is_err());
+        assert_eq!(
+            second.query_row(EXPENSIVE, [], |row| row.get::<_, i64>(0))?,
+            50_005_000
+        );
+        assert_eq!(work.checkpoint_ops(), 0);
+        work.finish()?;
+        first.busy_timeout(Duration::from_millis(31))?;
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
+            let _work = QueryWork::start(&first, limits)?;
+            panic!("test-controlled scope unwind");
+        }));
+        assert!(unwind.is_err());
+        assert_eq!(
+            first.pragma_query_value(None, "busy_timeout", |row| row.get::<_, u32>(0))?,
+            31
+        );
+        assert_eq!(
+            first.query_row(EXPENSIVE, [], |row| row.get::<_, i64>(0))?,
+            50_005_000
+        );
+        Ok(())
+    }
+
     #[test]
     fn interrupted_sql_clears_hook_and_restores_lock_wait() -> Result<()> {
-        let connection = Connection::open_in_memory()?;
+        let connection = QueryConnection::new(Connection::open_in_memory()?)?;
         connection.busy_timeout(Duration::from_millis(37))?;
         {
             let work = QueryWork::start(
@@ -179,7 +346,7 @@ mod tests {
 
     #[test]
     fn deadline_and_invalid_limits_refuse_and_explicit_finish_restores() -> Result<()> {
-        let connection = Connection::open_in_memory()?;
+        let connection = QueryConnection::new(Connection::open_in_memory()?)?;
         connection.busy_timeout(Duration::from_millis(29))?;
         for (wall, vm_ops) in [
             (Duration::ZERO, 1),
@@ -219,7 +386,7 @@ mod tests {
     fn busy_lock_has_finite_wait_and_the_next_query_succeeds() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("locked.sqlite");
-        let connection = Connection::open(&path)?;
+        let connection = QueryConnection::new(Connection::open(&path)?)?;
         connection.execute_batch("CREATE TABLE facts(n INTEGER); INSERT INTO facts VALUES(7)")?;
         let owner = Connection::open(&path)?;
         owner.execute_batch("BEGIN EXCLUSIVE")?;

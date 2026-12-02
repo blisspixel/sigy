@@ -41,6 +41,16 @@ impl DirectoryHint {
     /// `sigy radio search` plus the filters, favorites, order, limit and fetch flag.
     #[must_use]
     pub fn command(&self) -> String {
+        self.build_command(true)
+    }
+
+    /// Search only the local cache, preserving the selected filters.
+    #[must_use]
+    pub fn cached_command(&self) -> String {
+        self.build_command(false)
+    }
+
+    fn build_command(&self, fetch: bool) -> String {
         let mut command = String::from("sigy radio search");
         push_filters(&mut command, &self.filter);
         if self.favorites {
@@ -55,7 +65,7 @@ impl DirectoryHint {
                 SearchOrder::Name => " --order name",
             });
         }
-        if !self.favorites {
+        if fetch && !self.favorites {
             command.push_str(" --fetch");
         }
         command

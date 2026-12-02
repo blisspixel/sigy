@@ -1015,8 +1015,7 @@ fn assemble(
     let stations = search
         .ordered_station_page
         .as_ref()
-        .map(rows_from)
-        .unwrap_or_default();
+        .map_or_default(rows_from);
     let next_after = search
         .ordered_station_page
         .as_ref()
@@ -1067,8 +1066,7 @@ fn assemble(
         recordings: records
             .recording_page
             .as_ref()
-            .map(|page| page.entries.iter().map(recording_from).collect())
-            .unwrap_or_default(),
+            .map_or_default(|page| page.entries.iter().map(recording_from).collect()),
         playback: records
             .listen
             .as_ref()

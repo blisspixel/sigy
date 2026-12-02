@@ -219,17 +219,16 @@ fn scoped_low_vm_budget_interrupts_real_projection_and_following_full_guard_read
         }
     }
     store.connection.busy_timeout(Duration::from_millis(37))?;
-    // Open the read transaction before installing the injected one-op checkpoint,
-    // so refusal comes from the actual projection rather than fixture BEGIN.
+    // Arm the scope after BEGIN, so refusal comes from the actual projection.
+    store.connection.checkpoint_for_test(1)?;
     let tx = store.connection.unchecked_transaction()?;
-    let work = QueryWork::start_for_test(
+    let work = QueryWork::start(
         &store.connection,
         Limits {
             wall: Duration::from_millis(100),
             vm_ops: 1,
             lock_wait: Duration::from_millis(10),
         },
-        1,
     )?;
     let refused = store.linked_station_context_in_work(ID, None);
     assert!(refused.is_err() && work.exhausted());

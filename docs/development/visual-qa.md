@@ -16,11 +16,12 @@ The command selects one explicitly ignored renderer test. It creates a unique
 directory under `target/visual-qa/` and prints the path to `index.html`. Existing
 artifacts are preserved. Open that index locally to review the grouped SVG
 screenshots. `manifest.json` records each case, dimensions, plain-mode flags and
-hashes of the compiled renderer, state, popup, menu, listen, actions, globe, spin, monitor, jobs, context and gallery sources;
+hashes of the compiled renderer, state, popup, menu, listen, actions, action search, first-use state, globe, spin, monitor, jobs, context and gallery sources;
 each adjacent JSON file preserves every terminal cell's symbol, foreground,
 background, modifiers, display width and wide-character continuation flag.
 
-The bounded matrix contains 104 frames. The shared sizes are 20 by 8, 80 by 24 and 132 by 40 cells. A layout case also renders 60 by 20 and 90 by 30. One globe frame is a deterministic mid-turn at 80 by 24.
+The bounded matrix contains 113 frames. The shared sizes are 20 by 8, 80 by 24 and 132 by 40 cells. A layout case also renders 60 by 20 and 90 by 30. One globe frame is a deterministic mid-turn at 80 by 24.
+Empty Home, the filtered all-actions palette, and the filtered current-screen keys each use all three shared sizes. The popup keeps its underlying screen at 80 by 24 and 132 by 40; 20 by 8 is the full-screen fallback.
 The matrix covers Home and an offline Home; Explore, Live, Recordings, Watch topics, Findings, System, Globe, and Jobs; Listen playing, idle with favorites, and empty at 80 by 24; the recordings list, timeline, menu, and plain linear and monochrome timelines at 80 by 24; the Watch topics list, Coverage, and Passages at 80 by 24; the Findings summary at 80 by 24; Jobs populated, empty, and disconnected at 80 by 24; the action menu and the play dialog at 80 by 24; the key overlay at 80 by 24; filter
 and country editors; frozen station context; linked pending, loaded and failed
 reads; empty and unobserved cache; disconnected state; pending search; changed

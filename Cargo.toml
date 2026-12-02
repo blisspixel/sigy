@@ -4,13 +4,12 @@ resolver = "3"
 exclude = ["vendor/libsqlite3-sys", "vendor/processkit", "research/experiments/terminal", "research/experiments/native-boundary"]
 
 [patch.crates-io]
-libsqlite3-sys = { path = "vendor/libsqlite3-sys" }
 processkit = { path = "vendor/processkit" }
 
 [workspace.package]
 version = "0.1.0-dev"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "Apache-2.0"
 authors = ["Nick Seal <32712898+blisspixel@users.noreply.github.com>"]
 repository = "https://github.com/blisspixel/sigy"
@@ -20,10 +19,10 @@ publish = false
 sigy-core = { path = "crates/sigy-core" }
 sigy-service = { path = "crates/sigy-service" }
 clap = { version = "4.6.7", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "color", "wrap_help"] }
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-jsonschema = { version = "=0.58.6", default-features = false }
+jsonschema = { version = "=0.64.1", default-features = false }
 thiserror = "2.0.20"
 tempfile = "3.27.0"
 interprocess = { version = "2.4.4", default-features = false, features = ["tokio"] }
@@ -39,12 +38,11 @@ hickory-resolver = { version = "0.26.3", default-features = false, features = ["
 sha2 = "0.11.0"
 fs4 = { version = "1.1.0", default-features = false }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
-jiff = { version = "0.2.37", default-features = false, features = ["std", "tzdb-bundle-always"] }
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 oxilangtag = "0.1.6"
 unicode-normalization = "0.1.25"
 ratatui = { version = "=0.30.2", default-features = false, features = ["std", "termina", "layout-cache"] }
 termina = "=0.3.3"
-process-wrap = { version = "10.0.0", default-features = false, features = ["tokio1", "job-object", "kill-on-drop", "process-group", "creation-flags"] }
 processkit = { version = "=3.3.4", default-features = false, features = ["limits"] }
 cpal = { version = "=0.18.2", default-features = false }
 

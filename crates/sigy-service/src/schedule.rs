@@ -153,7 +153,7 @@ pub(crate) fn weekday_name(weekday: i8) -> Result<&'static str> {
 }
 
 pub(crate) fn civil_today(zone: &TimeZone, now_ms: i64) -> Result<Date> {
-    let zoned = timestamp(now_ms)?.to_zoned(zone.clone());
+    let zoned = timestamp(now_ms)?.to_zoned_datetime(zone.clone());
     Ok(zoned.datetime().date())
 }
 
@@ -168,7 +168,7 @@ pub(crate) fn is_weekday(date: Date, weekday: i8) -> bool {
 
 pub(crate) fn resolve(zone: &TimeZone, date: Date, clock: &Clock) -> Result<Slot> {
     let civil = date.at(clock.hour, clock.minute, clock.second, 0);
-    let ambiguous = zone.to_ambiguous_zoned(civil);
+    let ambiguous = zone.to_ambiguous_zoned_datetime(civil);
     match ambiguous.offset() {
         AmbiguousOffset::Unambiguous { offset } => window(zone, civil, offset, clock),
         AmbiguousOffset::Fold { before, .. } => window(zone, civil, before, clock),
@@ -223,9 +223,9 @@ fn gap_contains(zone: &TimeZone, at: Timestamp, civil: DateTime) -> Result<bool>
     let before = at
         .checked_sub(1.nanoseconds())
         .map_err(|_| Error::InvalidInput("daylight saving transition"))?
-        .to_zoned(zone.clone())
+        .to_zoned_datetime(zone.clone())
         .datetime();
-    let after = at.to_zoned(zone.clone()).datetime();
+    let after = at.to_zoned_datetime(zone.clone()).datetime();
     Ok(after > before && civil >= before && civil < after)
 }
 
@@ -236,7 +236,7 @@ fn next_transition(zone: &TimeZone, after: Timestamp) -> Option<Timestamp> {
 }
 
 fn unambiguous(zone: &TimeZone, civil: DateTime) -> Result<Timestamp> {
-    let offset = match zone.to_ambiguous_zoned(civil).offset() {
+    let offset = match zone.to_ambiguous_zoned_datetime(civil).offset() {
         AmbiguousOffset::Unambiguous { offset } | AmbiguousOffset::Fold { before: offset, .. } => {
             offset
         }

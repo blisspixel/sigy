@@ -27,7 +27,8 @@ async fn committed_schedule_is_supervised_before_later_reclamation_fails() -> Te
         )?,
     )?;
     let now = crate::storage::now_ms()?;
-    let clock = jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned(jiff::tz::TimeZone::UTC);
+    let clock =
+        jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     for (id, maximum_bytes) in [("a-first", 1_048_576), ("z-full", 64 * 1024 * 1024)] {
         actor.library.store_mut().create_schedule_at(
             &ScheduleDraft {
@@ -91,7 +92,8 @@ async fn settlement_fault_is_visible_after_remaining_committed_launches_are_visi
         decoder.to_str().ok_or("decoder path")?,
     )?;
     let now = crate::storage::now_ms()?;
-    let clock = jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned(jiff::tz::TimeZone::UTC);
+    let clock =
+        jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     for id in ["a-first", "b-second"] {
         actor.library.store_mut().create_schedule_at(
             &ScheduleDraft {
@@ -163,7 +165,8 @@ async fn spawn_setup_failure_already_settled_is_not_a_second_transition() -> Tes
         decoder.to_str().ok_or("decoder path")?,
     )?;
     let now = crate::storage::now_ms()?;
-    let clock = jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned(jiff::tz::TimeZone::UTC);
+    let clock =
+        jiff::Timestamp::from_millisecond(now - 1000)?.to_zoned_datetime(jiff::tz::TimeZone::UTC);
     actor.library.store_mut().create_schedule_at(
         &ScheduleDraft {
             id: "setup-fail".into(),
