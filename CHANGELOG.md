@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Prefer hybrid X25519MLKEM768 key exchange for HTTPS acquisition. Classical X25519 remains available when the peer requires it.
+- Exercise recovery of a committed synthetic recognition hold across process death using the existing IPC read path.
+
 ## 0.1.0-dev.20261202 (2026-12-02)
 
 Source-only development checkpoint. No roadmap stage exit or supported release is claimed.
