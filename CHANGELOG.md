@@ -2,8 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261203 (2026-12-03)
+
+Source-only development checkpoint for HTTPS acquisition and restart evidence.
+
 - Prefer hybrid X25519MLKEM768 key exchange for HTTPS acquisition. Classical X25519 remains available when the peer requires it.
 - Exercise recovery of a committed synthetic recognition hold across process death using the existing IPC read path.
+- Replace yanked pin-project-lite entries in four lockfiles with 0.2.19.
+- Explain action search and key filtering in the README.
 
 ## 0.1.0-dev.20261202 (2026-12-02)
 
