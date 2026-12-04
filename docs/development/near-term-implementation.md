@@ -41,7 +41,7 @@ Reviewed 2026-12-02 at `ac86164`. The source checkpoint passed main and tag CI. 
 
 | Order | Scope | First reviewable result |
 | --- | --- | --- |
-| 1 | [#56](https://github.com/blisspixel/sigy/issues/56), S-03B process evidence | Recognition at the committed-hold boundary on Windows, followed by the other two boundaries and translation. Run the different recovery branch separately on Unix. |
+| 1 | [#56](https://github.com/blisspixel/sigy/issues/56), S-03B process evidence | Start from the two passing Windows synthetic process cases. Add live-worker commit rendezvous, independent invocation counts, and the pre-hold case. Exercise translation and the supported Unix recovery branches separately. |
 | 2 | [Language pipeline](language-pipeline.md) and retained listening | Reproduce an existing CPU fixture from hashed original and reference inputs. Record per-language errors, retained intervals, resource observations and critical failures before increasing concurrency. Keep Canadian French, Navajo and Klingon explicit in the evidence matrix. |
 | 3 | [#14](https://github.com/blisspixel/sigy/issues/14), manual claims | Audit Phase 1 against the current CLI and MCP, then add one missing read projection: show cited sightings by source and state the scope and gaps of that stored evidence before any earliest-sighting label. Keep independence unknown and the status user-set. Follow with repetition grouping and fixtures that distinguish quotation, negation and corrections. |
 | 4 | [#53](https://github.com/blisspixel/sigy/issues/53), visual study | Compare Home, Globe selection and station detail from the same synthetic scenario at 80x24 and 132x40. Include light, dark and an external phosphor profile candidate. Check long, CJK and RTL text and verify equivalent actions in monochrome and linear mode. Use the comparison to decide whether any renderer change earns its cost. |
@@ -55,6 +55,12 @@ Freeze expected source identity, ranges and ordered cue text in the parent fixtu
 Baseline on this Windows checkout: all 20 settlement actor tests passed. The existing service restart filter passed four tests and skipped one decoder-dependent fixture. Those tests establish the starting behavior, and the commit rendezvous and public observation matrix remain to be implemented.
 
 The first process fixture now writes a synthetic recognition hold through the production store in an owned child. Its marker is created after the write returns. The parent kills and reaps that child, launches the normal IPC server in another child, and reads the job and exact transcript through public IPC. This isolates the recovery half of the committed-hold case. A live settlement-path rendezvous, measured worker invocation counts, translation, the other two boundaries, and separate Unix execution remain open.
+
+#### Acceptance across the README journey
+
+Use one disposable library and a deterministic local source for a full discovery-to-evidence run. Verify cache-only search and passive inspection before acquisition, confirmed playback and recording, a retained interval with an explicit gap, original-script and English views, and a finding that opens the exact retained interval. Restart between publication and reading, then restore a backup into a second library and compare evidence identities and retained bytes. Keep the first fixture profile offline and zero-cost. Qualify real audio output and language quality with separate measured profiles.
+
+For #13, preserve source-scoped Atom identity across revisions and treat an entry ID as data. It cannot authorize another fetch. Fixtures should distinguish a changed entry with the same ID, distinct feeds reusing an ID, and inline versus externally referenced content. Exercise a conditional refresh where HTTP 304 preserves the last committed snapshot and creates no item revisions. Start with a bounded inline-text subset and document omitted content types. These are design acceptance criteria for the stage 9 increment. [Atom specification](https://www.rfc-editor.org/rfc/rfc4287#section-4.2.6) and [HTTP conditional response semantics](https://www.rfc-editor.org/rfc/rfc9110#section-15.4.5).
 
 ### First acceptance brief: EX-02C
 
