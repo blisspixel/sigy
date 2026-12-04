@@ -4,6 +4,14 @@ Updated: 2026-12-02. Status: active implementation toward the first complete rel
 
 This record holds current state only. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## HTTPS checkpoint and recognition publication recovery
+
+The source-only [2026-12-03 checkpoint](https://github.com/blisspixel/sigy/releases/tag/v0.1.0-dev.20261203) at `ae6646c` passed Windows verify, native media, per-crate coverage and visual QA locally, plus hosted [main](https://github.com/blisspixel/sigy/actions/runs/47243544827) and [tag](https://github.com/blisspixel/sigy/actions/runs/47248230871) CI. The Windows installer reports that commit. Issue 57 is closed.
+
+The Windows recognition recovery fixture now exercises two committed boundaries. The first child writes a synthetic completion hold through the store. The second case drives that outcome through actor settlement and checks that finish returns committed and consumes the hold before the parent terminates the child. In both cases a new service publishes or reads the same single cue, and current and exact-revision IPC reads agree on its timestamps, recording, job generation, attempt and zero charge. Both targeted process tests passed locally. The marker follows the SQLite transaction rather than forcing a checkpoint. See [SQLite WAL](https://sqlite.org/wal.html).
+
+Issue 56 remains open. Next, add a bounded handoff within the live worker path and count actual worker invocations independently of publication. Compare loss before the hold with recovery after the hold, and run translation separately. The existing synthetic fixture establishes a process recovery result on Windows. It supplies no evidence about power loss, native worker drain, language accuracy, or Unix runtime recovery.
+
 ## 2026-12-02 machine refresh and delivery waves
 
 The checkout fast-forwarded from `ed2df2b` to `d71ad2a`, with one main worktree, no side branches, and no open pull requests. Hosted verify already passed for that starting commit. The [delivery waves and source review](../../research/50-maintenance-and-delivery-waves.md) sequence issues 54, 44, and 43, compatible dependency maintenance for issue 55, and Windows validation before a source-only checkpoint.

@@ -1,4 +1,4 @@
-//! Process recovery of a committed synthetic recognition hold.
+//! Process recovery around synthetic recognition publication commits.
 
 use std::{
     future::pending,
@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use super::{TestResult, actor, claimed, succeeded};
+use super::{Step, TestResult, actor, claimed, succeeded};
 use crate::{
     control::{self, AnalysisOperation, Operation, RecognitionView},
     library::Library,
@@ -39,24 +39,30 @@ impl Drop for ServiceChild {
 }
 
 #[tokio::test]
-#[ignore = "child entry point for committed_hold_survives_process_death"]
+#[ignore = "child entry point for recognition publication restart tests"]
 async fn child() -> TestResult {
     let Some(root) = std::env::var_os(ROOT) else {
         // Coverage also runs ignored tests directly.
         return Ok(());
     };
     let root = std::path::PathBuf::from(root);
-    match std::env::var(MODE)?.as_str() {
-        "hold" => {
+    let mode = std::env::var(MODE)?;
+    match mode.as_str() {
+        "hold" | "finish" => {
             let (sender, _receiver) = tokio::sync::mpsc::channel(4);
             let mut actor = actor(&root, &sender)?;
             let work = claimed(&mut actor)?;
             let outcome = succeeded(&work)?;
-            actor
-                .library
-                .store_mut()
-                .put_recognition_hold(&work, &outcome)?;
-            std::fs::File::create_new(root.join("hold-committed"))?;
+            if mode == "hold" {
+                actor
+                    .library
+                    .store_mut()
+                    .put_recognition_hold(&work, &outcome)?;
+            } else {
+                assert_eq!(actor.park_recognition(work, outcome)?, Step::Committed);
+                assert_eq!(actor.library.store().completion_hold_count()?, 0);
+            }
+            std::fs::File::create_new(root.join("boundary-reached"))?;
             pending::<()>().await;
             Ok(())
         }
@@ -67,13 +73,22 @@ async fn child() -> TestResult {
 
 #[tokio::test]
 async fn committed_hold_survives_process_death() -> TestResult {
+    assert_recognition_survives("hold").await
+}
+
+#[tokio::test]
+async fn committed_finish_survives_process_death() -> TestResult {
+    assert_recognition_survives("finish").await
+}
+
+async fn assert_recognition_survives(mode: &str) -> TestResult {
     let root = tempfile::tempdir()?;
-    let mut writer = ServiceChild::spawn(root.path(), "hold")?;
+    let mut writer = ServiceChild::spawn(root.path(), mode)?;
     tokio::time::timeout(DEADLINE, async {
-        while !root.path().join("hold-committed").exists() {
+        while !root.path().join("boundary-reached").exists() {
             if let Some(status) = writer.0.try_wait()? {
                 return Err(std::io::Error::other(format!(
-                    "hold child exited: {status}"
+                    "publication child exited: {status}"
                 )));
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
