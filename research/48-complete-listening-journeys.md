@@ -31,6 +31,10 @@ Inference: retain the synchronous Termina input/render loop and use existing asy
 
 Inference: retain Sigy's existing counted, half-open excerpt contract. Independently generated PCM sentinels should test nonzero origins, resampling, channel identity and exclusive ends. Compressed priming and codec changes need declared tolerances and separate profiles. A progress clock, successful decoder or metadata cursor is not proof of presentation or audibility. Start with one retained reader and no prefetch; next-segment admission follows fresh media validation. A gap, expired segment or open tail must stop visibly instead of silently joining unrelated audio or reconnecting live.
 
+The 2026-12-04 review compared the [mpv seek contract](https://github.com/mpv-player/mpv/blob/master/DOCS/man/input.rst#playback-control) with [IINA's playback lifecycle](https://github.com/iina/iina/blob/develop/iina/PlayerCore.swift). mpv exposes an explicit precision choice and IINA checks player state before pausing or resuming. Sigy's evidence playback needs exact admitted bounds, while exploratory controls can keep their ten-second steps. Keep the existing decoder and authority model.
+
+Next measurement: define three sealed intervals with distinct PCM markers, an intervening gap, and one expired range. Run normal and delayed metadata replies against the same fixture. Capture the key-input and first rendered-frame timestamps for pause, seek refusal, stop, and return to selection. Record the decoder interval and output observations separately. Repeat with the output device disconnected so a decoder clock cannot stand in for an acoustic result. A later resume bookmark, if needed, would require the exact recording and retained interval identity plus fresh admission at use.
+
 ## Recovery and host envelopes
 
 [SQLite WAL documentation](https://www.sqlite.org/wal.html) explains how long read transactions can delay checkpoint progress. [SQLite's backup API](https://www.sqlite.org/backup.html) supports consistent database snapshots; a database snapshot does not by itself include external media or qualify Sigy's restore workflow.
