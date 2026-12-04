@@ -10,7 +10,9 @@ The source-only [2026-12-03 checkpoint](https://github.com/blisspixel/sigy/relea
 
 The Windows recognition recovery fixture now exercises two committed boundaries. The first child writes a synthetic completion hold through the store. The second case drives that outcome through actor settlement and checks that finish returns committed and consumes the hold before the parent terminates the child. In both cases a new service publishes or reads the same single cue, and current and exact-revision IPC reads agree on its timestamps, recording, job generation, attempt and zero charge. Both targeted process tests passed locally. The marker follows the SQLite transaction rather than forcing a checkpoint. See [SQLite WAL](https://sqlite.org/wal.html).
 
-Issue 56 remains open. Next, add a bounded handoff within the live worker path and count actual worker invocations independently of publication. Compare loss before the hold with recovery after the hold, and run translation separately. The existing synthetic fixture establishes a process recovery result on Windows. It supplies no evidence about power loss, native worker drain, language accuracy, or Unix runtime recovery.
+The same Windows process fixture now also terminates the writer while a synthetic outcome is still in memory before the hold. A fresh service returns an empty transcript through IPC. All three targeted process cases and warnings-denied service lint passed. The existing actor tests cover platform-specific job recovery state separately.
+
+Issue 56 remains open. Next, add a bounded handoff within the live worker path, verify recovery state through fresh IPC, and count actual worker invocations independently of publication. Run translation separately. These synthetic fixtures measure process recovery on Windows. Power loss, native worker drain, language accuracy, and Unix runtime recovery need separate evidence.
 
 ## 2026-12-02 machine refresh and delivery waves
 

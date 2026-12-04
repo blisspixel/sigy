@@ -48,19 +48,27 @@ async fn child() -> TestResult {
     let root = std::path::PathBuf::from(root);
     let mode = std::env::var(MODE)?;
     match mode.as_str() {
-        "hold" | "finish" => {
+        "before-hold" | "hold" | "finish" => {
             let (sender, _receiver) = tokio::sync::mpsc::channel(4);
             let mut actor = actor(&root, &sender)?;
             let work = claimed(&mut actor)?;
             let outcome = succeeded(&work)?;
-            if mode == "hold" {
-                actor
+            match mode.as_str() {
+                "hold" => actor
                     .library
                     .store_mut()
-                    .put_recognition_hold(&work, &outcome)?;
-            } else {
-                assert_eq!(actor.park_recognition(work, outcome)?, Step::Committed);
-                assert_eq!(actor.library.store().completion_hold_count()?, 0);
+                    .put_recognition_hold(&work, &outcome)?,
+                "finish" => {
+                    assert_eq!(actor.park_recognition(work, outcome)?, Step::Committed);
+                    assert_eq!(actor.library.store().completion_hold_count()?, 0);
+                }
+                _ => {
+                    assert_eq!(actor.library.store().completion_hold_count()?, 0);
+                    std::fs::File::create_new(root.join("boundary-reached"))?;
+                    pending::<()>().await;
+                    drop(outcome);
+                    return Ok(());
+                }
             }
             std::fs::File::create_new(root.join("boundary-reached"))?;
             pending::<()>().await;
@@ -81,11 +89,45 @@ async fn committed_finish_survives_process_death() -> TestResult {
     assert_recognition_survives("finish").await
 }
 
+#[tokio::test]
+async fn death_before_hold_does_not_publish_the_outcome() -> TestResult {
+    let root = tempfile::tempdir()?;
+    kill_at_boundary(root.path(), "before-hold").await?;
+    let _service = ServiceChild::spawn(root.path(), "serve")?;
+    let snapshot = tokio::time::timeout(DEADLINE, async {
+        loop {
+            let operation = Operation::Analysis {
+                command: AnalysisOperation::Transcript {
+                    id: "pin".into(),
+                    revision: None,
+                    after: None,
+                },
+            };
+            if let Ok(snapshot) = control::request(root.path(), operation).await {
+                break snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(matches!(
+        snapshot.recognition.as_deref(),
+        Some(RecognitionView::Empty { id }) if id == "pin"
+    ));
+    control::request(root.path(), Operation::Stop {}).await?;
+    Ok(())
+}
+
 async fn assert_recognition_survives(mode: &str) -> TestResult {
     let root = tempfile::tempdir()?;
-    let mut writer = ServiceChild::spawn(root.path(), mode)?;
+    kill_at_boundary(root.path(), mode).await?;
+    assert_published(root.path()).await
+}
+
+async fn kill_at_boundary(root: &Path, mode: &str) -> TestResult {
+    let mut writer = ServiceChild::spawn(root, mode)?;
     tokio::time::timeout(DEADLINE, async {
-        while !root.path().join("boundary-reached").exists() {
+        while !root.join("boundary-reached").exists() {
             if let Some(status) = writer.0.try_wait()? {
                 return Err(std::io::Error::other(format!(
                     "publication child exited: {status}"
@@ -98,7 +140,11 @@ async fn assert_recognition_survives(mode: &str) -> TestResult {
     .await??;
     writer.0.kill()?;
     assert!(!writer.0.wait()?.success());
-    let mut service = ServiceChild::spawn(root.path(), "serve")?;
+    Ok(())
+}
+
+async fn assert_published(root: &Path) -> TestResult {
+    let mut service = ServiceChild::spawn(root, "serve")?;
     let job = tokio::time::timeout(DEADLINE, async {
         loop {
             if let Some(status) = service.0.try_wait()? {
@@ -109,7 +155,7 @@ async fn assert_recognition_survives(mode: &str) -> TestResult {
             let operation = Operation::Analysis {
                 command: AnalysisOperation::Job { id: "asr".into() },
             };
-            if let Ok(snapshot) = control::request(root.path(), operation).await
+            if let Ok(snapshot) = control::request(root, operation).await
                 && let Some(RecognitionView::Job { job }) = snapshot.recognition.as_deref()
                 && job.state == "succeeded"
             {
@@ -122,7 +168,7 @@ async fn assert_recognition_survives(mode: &str) -> TestResult {
     assert_eq!(job.attempt, 1);
     for revision in [None, Some(1)] {
         let snapshot = control::request(
-            root.path(),
+            root,
             Operation::Analysis {
                 command: AnalysisOperation::Transcript {
                     id: "pin".into(),
@@ -149,6 +195,6 @@ async fn assert_recognition_survives(mode: &str) -> TestResult {
         );
         assert_eq!(page.next_after_ordinal, None);
     }
-    control::request(root.path(), Operation::Stop {}).await?;
+    control::request(root, Operation::Stop {}).await?;
     Ok(())
 }
