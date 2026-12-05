@@ -418,6 +418,29 @@ fn report(json: bool, installed: Option<&str>, latest: &str, changed: bool) -> i
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct DnsUnavailable;
+
+impl std::fmt::Display for DnsUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Update check could not resolve the remote host.")
+    }
+}
+
+impl std::error::Error for DnsUnavailable {}
+
+fn check_checkout_error(message: String) -> Box<dyn std::error::Error> {
+    if message.starts_with("git failed:")
+        && message
+            .lines()
+            .any(|line| line.contains("Could not resolve host:"))
+    {
+        Box::new(DnsUnavailable)
+    } else {
+        message.into()
+    }
+}
+
 pub(crate) fn run(
     check_only: bool,
     status_only: bool,
@@ -432,7 +455,11 @@ pub(crate) fn run(
     let _lock = lock::acquire(&metadata.join("install.lock"))?;
     let directory = source_dir().map_err(str::to_owned)?;
     let use_gh = github_cli_authenticated();
-    ensure_checkout(&directory, use_gh)?;
+    if check_only {
+        ensure_checkout(&directory, use_gh).map_err(check_checkout_error)?;
+    } else {
+        ensure_checkout(&directory, use_gh)?;
+    }
     let latest = latest_commit(&directory, use_gh)?;
     let installed = installed_commit();
     match plan(installed.as_deref(), &latest, check_only) {
@@ -533,6 +560,16 @@ fn prepare(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn update_check_classifies_git_dns_without_repeating_remote_text() {
+        let error = super::check_checkout_error(
+            "git failed: fatal: unable to access remote: Could not resolve host: github.com".into(),
+        );
+        assert!(error.is::<super::DnsUnavailable>());
+        assert!(!error.to_string().contains("github.com"));
+        let other = "git failed: authentication failed";
+        assert_eq!(super::check_checkout_error(other.into()).to_string(), other);
+    }
     use super::{UpdatePlan, is_commit, plan};
 
     #[test]

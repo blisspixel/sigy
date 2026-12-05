@@ -853,6 +853,15 @@ fn blocked_explorer(cli: &Cli) -> Result<Option<explorer::Refusal>, Box<dyn std:
 }
 
 fn report_failure(cli: &Cli, error: Box<dyn std::error::Error>) -> ExitCode {
+    if error.is::<update::DnsUnavailable>() {
+        return write_classified(
+            cli.json,
+            &error.to_string(),
+            "update_dns_unavailable",
+            Some("Check network access and DNS configuration before retrying."),
+            1,
+        );
+    }
     if error.is::<explorer::Interrupted>() {
         return write_classified(cli.json, "interrupted", "interrupted", None, 130);
     }
@@ -901,6 +910,14 @@ fn write_classified(
             style::Ink::stderr().tint(style::Tone::Fail, "sigy:"),
             explorer::text::sanitize(message, 4096)
         )
+        .and_then(|()| {
+            if code == "update_dns_unavailable"
+                && let Some(next) = next
+            {
+                writeln!(stderr, "Next: {next}")?;
+            }
+            Ok(())
+        })
     };
     if written
         .as_ref()
