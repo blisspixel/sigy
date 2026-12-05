@@ -12,7 +12,9 @@ The Windows recognition recovery fixture now exercises two committed boundaries.
 
 The same Windows process fixture now also terminates the writer while a synthetic outcome is still in memory before the hold. A fresh service returns an empty transcript through IPC. All three targeted process cases and warnings-denied service lint passed. The existing actor tests cover platform-specific job recovery state separately.
 
-Issue 56 remains open. Next, add a bounded handoff within the live worker path, verify recovery state through fresh IPC, and count actual worker invocations independently of publication. Run translation separately. These synthetic fixtures measure process recovery on Windows. Power loss, native worker drain, language accuracy, and Unix runtime recovery need separate evidence.
+A separate Windows fixture now terminates a writer after committing a synthetic translation hold. Fresh IPC reports one original-attempt success, the exact original and English cue pair for the retained interval, revision one, and zero charge. All four targeted process cases passed.
+
+Issue 56 remains open. Next, add a bounded handoff within the live worker path, verify recovery state through fresh IPC, and count actual worker invocations independently of publication. Translation still needs the pre-hold and committed-finish cases. These synthetic fixtures measure process recovery on Windows. Power loss, native worker drain, language accuracy, and Unix runtime recovery need separate evidence.
 
 ## 2026-12-02 machine refresh and delivery waves
 

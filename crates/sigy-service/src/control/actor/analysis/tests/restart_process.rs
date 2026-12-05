@@ -1,4 +1,4 @@
-//! Process recovery around synthetic recognition publication commits.
+//! Process recovery around synthetic recognition and translation publication commits.
 
 use std::{
     future::pending,
@@ -7,10 +7,11 @@ use std::{
     time::Duration,
 };
 
-use super::{Step, TestResult, actor, claimed, succeeded};
+use super::{Step, TestResult, actor, claimed, claimed_translation, succeeded};
 use crate::{
     control::{self, AnalysisOperation, Operation, RecognitionView},
     library::Library,
+    translation::{TranslatedCue, TranslationOutcome, TranslationResult},
 };
 
 const HELPER: &str = "control::actor::analysis::tests::settlement_tests::restart_process::child";
@@ -39,7 +40,7 @@ impl Drop for ServiceChild {
 }
 
 #[tokio::test]
-#[ignore = "child entry point for recognition publication restart tests"]
+#[ignore = "child entry point for publication restart tests"]
 async fn child() -> TestResult {
     let Some(root) = std::env::var_os(ROOT) else {
         // Coverage also runs ignored tests directly.
@@ -48,6 +49,27 @@ async fn child() -> TestResult {
     let root = std::path::PathBuf::from(root);
     let mode = std::env::var(MODE)?;
     match mode.as_str() {
+        "translation-hold" => {
+            let (sender, _receiver) = tokio::sync::mpsc::channel(4);
+            let mut actor = actor(&root, &sender)?;
+            let work = claimed_translation(&mut actor)?;
+            let outcome = TranslationOutcome::synthetic_fixture(
+                &work.job,
+                TranslationResult::Succeeded(vec![TranslatedCue {
+                    ordinal: 0,
+                    state: "translated".into(),
+                    english: Some("water".into()),
+                    reason: None,
+                }]),
+            );
+            actor
+                .library
+                .store_mut()
+                .put_translation_hold(&work, &outcome)?;
+            std::fs::File::create_new(root.join("boundary-reached"))?;
+            pending::<()>().await;
+            Ok(())
+        }
         "before-hold" | "hold" | "finish" => {
             let (sender, _receiver) = tokio::sync::mpsc::channel(4);
             let mut actor = actor(&root, &sender)?;
@@ -87,6 +109,81 @@ async fn committed_hold_survives_process_death() -> TestResult {
 #[tokio::test]
 async fn committed_finish_survives_process_death() -> TestResult {
     assert_recognition_survives("finish").await
+}
+
+#[tokio::test]
+async fn committed_translation_hold_survives_process_death() -> TestResult {
+    let root = tempfile::tempdir()?;
+    kill_at_boundary(root.path(), "translation-hold").await?;
+    let mut service = ServiceChild::spawn(root.path(), "serve")?;
+    let job = tokio::time::timeout(DEADLINE, async {
+        loop {
+            if let Some(status) = service.0.try_wait()? {
+                return Err(std::io::Error::other(format!(
+                    "recovery service exited: {status}"
+                )));
+            }
+            let operation = Operation::Analysis {
+                command: AnalysisOperation::Job { id: "mt".into() },
+            };
+            if let Ok(snapshot) = control::request(root.path(), operation).await
+                && let Some(RecognitionView::TranslationJob { job }) =
+                    snapshot.recognition.as_deref()
+                && job.state == "succeeded"
+            {
+                return Ok(job.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(job.attempt, 1);
+    assert_eq!(job.amount_usd, "0.000000");
+    let snapshot = control::request(
+        root.path(),
+        Operation::Analysis {
+            command: AnalysisOperation::Translation {
+                id: "pin".into(),
+                transcript_revision: Some(1),
+                revision: None,
+                after: None,
+            },
+        },
+    )
+    .await?;
+    let Some(RecognitionView::Translation { page }) = snapshot.recognition.as_deref() else {
+        return Err("recovered translation missing".into());
+    };
+    assert_eq!(
+        (
+            page.transcript_revision,
+            page.revision,
+            page.job_id.as_str()
+        ),
+        (1, 1, "mt")
+    );
+    assert_eq!(
+        (
+            page.cue_count,
+            page.translated_count,
+            page.next_after_ordinal
+        ),
+        (1, 1, None)
+    );
+    assert_eq!(page.amount_usd, "0.000000");
+    let [pair] = page.pairs.as_slice() else {
+        return Err("expected one recovered translation pair".into());
+    };
+    assert_eq!(
+        (pair.ordinal, pair.start_us, pair.end_us),
+        (0, 0, 1_000_000)
+    );
+    assert_eq!(
+        (pair.original.as_str(), pair.english.as_deref()),
+        ("eau", Some("water"))
+    );
+    control::request(root.path(), Operation::Stop {}).await?;
+    Ok(())
 }
 
 #[tokio::test]
