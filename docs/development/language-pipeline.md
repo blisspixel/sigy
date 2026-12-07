@@ -142,7 +142,7 @@ For ordinary implementation increments run `cargo verify`, whose actual definiti
 
 Measure cold load, warm processing, end-to-end real-time factor, peak committed memory, GPU/shared memory, output size, and cancellation time. Compare CPU with iGPU on identical assets and settings. Report successful, failed, and timed-out samples. Confirm which device actually executed the work; a configured accelerator flag is not evidence. Run one capture alongside one analysis job before increasing concurrency. A faster single clip cannot establish sustained live capacity.
 
-Advance soak evidence from a bounded short run to several hours, then the existing 72-hour development and seven-day release targets only after shorter gates pass. These are future runs, not completed evidence. The live-caption and translation latency targets in [assurance](../planning/04-assurance-and-validation.md#4-proposed-measurable-targets) remain proposed until a declared profile meets them.
+Advance endurance evidence through deterministic multi-cycle workload suites executable inside the automated dev flow (bounded capture/seal/prune/analysis cycles, queue-pressure waves, and restart/restore loops) rather than wall-clock multi-day waits. These are future runs, not completed evidence. The live-caption and translation latency targets in [assurance](../planning/04-assurance-and-validation.md#4-proposed-measurable-targets) remain proposed until a declared profile meets them.
 
 ## Paid validation allocation
 

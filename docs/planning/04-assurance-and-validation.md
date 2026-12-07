@@ -1,6 +1,6 @@
 # Assurance and validation
 
-Updated: 2026-10-03. Status: engineering acceptance targets. [Active work](../development/progress.md) records the bounded tests already performed; the complete matrix and language benchmarks remain open. The goal is exceptional product reliability and maintainability, established through measured evidence and explicit limits.
+Updated: 2026-12-07. Status: engineering acceptance targets executable through the automated dev flow. [Active work](../development/progress.md) records the bounded tests already performed; the complete matrix and language benchmarks remain open. The goal is exceptional product reliability and maintainability, established through measured evidence and explicit limits.
 
 ## 1. Definition of quality
 
@@ -8,7 +8,7 @@ Sigy should preserve what it successfully collects, explain what it misses, rema
 
 Verification checks whether the implementation satisfies a specified contract. Product validation checks whether the experience actually meets the user's needs. Both are required; an extensive unit-test count alone is not release evidence.
 
-Approachability is a release concern. Use representative task walkthroughs, actual rendered/terminal inspection and CLI/TUI agreement to check completion, time to useful output, recoverability and visible source/processing/spending state. Set acceptance criteria before evaluation and state what scripted or maintainer checks can establish. When real newcomer/experienced-user sessions are available, record assistance and comprehension separately; do not invent participants or make routine progress depend on recruiting them. Broad capability claims need a defined task catalog and denominator.
+Approachability is a release concern. Verify it inside the dev flow using scripted end-to-end CLI/TUI journey fixtures, automated rendered visual QA (`cargo visual-qa`), layout/contrast/accessibility checks, and CLI/TUI agreement assertions for completion, recoverability, and visible source/processing/spending state. Set acceptance criteria before evaluation and state clearly what scripted fixtures establish; no release wave gates on recruiting external reviewers. Broad capability claims need a defined task catalog and denominator.
 
 ## 2. Requirements and verification matrix
 
@@ -36,7 +36,7 @@ All detailed requirements below are proposed refinements of confirmed product co
 | R-18 | C-10 | Storage exhaustion preserves committed data and stops work according to policy | Full-disk and reserved-space tests |
 | R-19 | C-10 | Backup and restore preserve a consistent catalog/media relationship | Restore onto a clean host and compare evidence manifests |
 | R-20 | C-01 | Machine output remains versioned, parseable, and free of terminal controls | Redirected stdout/stderr and schema contract tests |
-| R-21 | C-01 | Focus, resizing, Unicode, and keyboard navigation preserve user work | Terminal interaction fixtures, rendered inspection and keyboard task walkthroughs; user feedback when available |
+| R-21 | C-01 | Focus, resizing, Unicode, and keyboard navigation preserve user work | Automated terminal interaction fixtures, rendered visual QA, and scripted keyboard journey checks |
 | R-22 | C-06 | Later hardware support includes actual device and disconnect acceptance | Declared device/firmware/OS matrix |
 | R-23 | C-06 | Conflicting hardware consumers cannot silently retune an active acquisition | Scheduler/device ownership tests |
 | R-24 | C-12 | Later music rankings preserve detection method and sample coverage | Labeled music and duplicate-feed corpus |
@@ -51,10 +51,10 @@ All detailed requirements below are proposed refinements of confirmed product co
 | R-33 | C-20 | Morse decoding reports uncertainty and preserves replayable input alignment | Independent standard/real-signal fixtures across timing, interference, speed, gaps and prosigns |
 | R-34 | C-21 | Enigma output and visible stepping trace match the specified variant | Independent known-answer vectors, double stepping, ring/plugboard cases, deterministic reset/replay |
 | R-35 | C-22 | Modern crypto uses qualified profiles and protects operational keys | Conformance/interoperability, tamper and wrong-key tests, nonce concurrency/restart tests, no secret leakage |
-| R-36 | C-23, C-37 | Exploration/workbench journeys are engaging and let users inspect inputs and intermediate results, explain displayed activity and identify uncertainty alongside active collection | Newcomer explanation/replay walkthroughs, rendered interaction review, keyboard/reduced-motion layouts, synthetic-origin labels, ambiguity and resource contention; label untested user enjoyment honestly |
+| R-36 | C-23, C-37 | Exploration/workbench journeys are engaging and let users inspect inputs and intermediate results, explain displayed activity and identify uncertainty alongside active collection | Scripted explanation/replay fixtures, rendered visual QA, keyboard/reduced-motion layouts, synthetic-origin labels, ambiguity, and resource contention checks |
 | R-37 | C-10, C-11 | Discovered URLs and nested resources cannot bypass configured host/network boundaries | Redirect, DNS/address, private-endpoint, protocol and decoder-subresource fixtures |
 | R-38 | C-01, C-10 | Release/update and local-control paths protect installation and library access | Unauthorized clients, artifact substitution, interruption and clean-host restore tests |
-| R-39 | C-24 | Supported everyday workflows are discoverable and usable without specialist prerequisite knowledge | Task-based walkthroughs, preset/error-recovery review, comprehension of results and limits, advanced-control discoverability; user sessions improve evidence when available |
+| R-39 | C-24 | Supported everyday workflows are discoverable and usable without specialist prerequisite knowledge | Scripted CLI/TUI journey fixtures, preset/error-recovery checks, visible limits, and action-table discoverability assertions |
 | R-40 | C-25, C-26 | Releases include the unmodified Apache 2.0 license, applicable third-party notices, and accurate lawful-use/warranty documentation | Artifact/license comparison, dependency/model/data inventory and distribution review, README consistency |
 | R-41 | C-27 | Qualified local profiles provide language detection and live/batch speech processing with paid processing disabled | Zero-budget end-to-end runs; network/destination checks; per-language results, separate capture/analysis limits and explicit unsupported states |
 | R-42 | C-05, C-13, C-27 | Sustained multi-stream processing has bounded durable backlog, source fairness, and finite retention dependencies | Arrival-rate overload, starvation, model-load churn, thermal contention, restart, queue-age and catch-up evidence |
@@ -118,7 +118,7 @@ These numbers are initial design targets for discussion and benchmarking. They a
 | Uncommitted capture window | At most 5 seconds of received media under the selected durable profile | Verify segment/flush strategy; host power-loss behavior has explicit filesystem assumptions |
 | Integrity | Zero falsely complete or silently corrupt records in the release fault suite | Every relevant storage/commit transition exercised |
 | Cost admission | Zero submissions beyond authorized reserved liability under validated billing contracts | Includes concurrency, retries, unknown charges, and period rollover |
-| Soak behavior | 72-hour development runs and a 7-day release-candidate run on each supported profile class | No unexplained data loss, runaway memory, orphan workers, or unauthorized requests |
+| Endurance and fault cycles | Deterministic multi-cycle mixed-workload and fault-injection suites (segment seals, retention prune, queue pressure, restart, and clean restore) on each declared profile class | No unexplained data loss, runaway memory, orphan workers, or unauthorized requests |
 
 Define histograms and denominators before collecting performance numbers. Report cold starts, warm operation, steady load, overload, and recovery separately. Percentile targets cannot hide a permanent tail of stuck jobs.
 

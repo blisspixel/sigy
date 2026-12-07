@@ -2,9 +2,11 @@
 
 ## Unreleased
 
-## 0.1.0-dev.20261206 (2026-12-06)
+## 0.1.0-dev.20261207 (2026-12-07)
 
-Source-only development checkpoint for truthful capture dispatch, explorer text layout, full process-restart publication recovery evidence, dependency refresh, visual identity study, and repository baseline alignment. Catalog schema stays v54 and local IPC advances to v59. No binaries or models are distributed, and no roadmap stage exit or supported release is claimed.
+Source-only development checkpoint for truthful capture dispatch, explorer text layout, full process-restart publication recovery evidence, dependency refresh, visual identity study, repository baseline alignment, and dependency-ordered dev-flow roadmap updates. Catalog schema stays v54 and local IPC advances to v59. No binaries or models are distributed, and no roadmap stage exit or supported release is claimed.
+
+- Align `ROADMAP.md`, `docs/development/near-term-implementation.md`, `docs/development/reliability-and-scale.md`, `docs/development/language-pipeline.md`, and `docs/planning/04-assurance-and-validation.md` around dependency-ordered delivery waves (Waves 1 through 4 completed; Waves 5 through 10 sequenced for the automated dev flow) without calendar duration estimates or manual review gates.
 
 - Report truthful recording dispatch availability when native containment is blocked, surfacing `dispatch_unavailable_reason` (`containment_blocked`, `decoder_not_file`) on `CaptureStatus`, all six MCP output schemas, `sigy library status`, the TUI System screen, and the Unix preflight fixture (issue #58).
 - Wrap explorer station detail text at word boundaries without leading spaces on continuation lines while keeping grapheme-safe fallback for wide tokens, and size the Globe header to width so 100- and 120-column views preserve `(approximate)` or clip cleanly at word boundaries with `~` (issue #59). Regenerated the synthetic README hero pair and expanded the visual QA matrix to 117 frames.
@@ -12,7 +14,7 @@ Source-only development checkpoint for truthful capture dispatch, explorer text 
 - Adopt the shared `AGENTS.md` baseline v1 and one-line `CLAUDE.md` (`@AGENTS.md`), moving detailed standing limits into `docs/development/binding-limits.md` and removing restated toolchain versions and individual names from instruction files (issue #62).
 - Complete the bounded world-listening desk visual identity and phosphor study in `research/51-world-listening-desk-identity-study.md` with reproducible three-state multilingual/accessibility comparisons (`identity_study`) and WCAG AA external phosphor terminal profiles, retaining the terminal-owned ANSI contract without adding an app-owned theme flag (issue #53).
 - Add an offline, zero-cost README journey acceptance fixture (`crates/sigy/tests/journey.rs`) covering discovery, retained media, original/English views, manual claims (quotation/negation/correction, carriers, stale-basis review), service restart, and byte-verified backup/restore, plus an Atom entry identity regression test for stage 9 feed parsing (issues #14 and #13).
-- Refresh compatible workspace and standalone experiment dependencies (including `tokio` 1.54.1, `clap` 4.6.10, `rustls` 0.23.48, `tokio-rustls` 0.26.6, `webpki-root-certs` 1.0.12, `interprocess` 2.4.11, `serde_json` 1.0.154, `sha2` 0.11.3, `zip` 9.9.0), update `cargo-audit` to 0.23.0 and GitHub Actions pins (`Swatinem/rust-cache` v2.9.3 and `dtolnay/rust-toolchain`), with zero advisories across all six lockfiles. `termina` 0.4.0 remains held on `ratatui-termina` 0.1.0 awaiting the next crates.io release after merged `ratatui/ratatui#2769`, and workspace `unicode-normalization` stays pinned at `=0.1.25` to match Unicode 17.0.0 `CaseFolding.txt` under Decision 0080 (issue #55).
+- Refresh compatible workspace and standalone experiment dependencies (including `tokio` 1.54.1, `clap` 4.6.10, `rustls` 0.23.48, `tokio-rustls` 0.26.6, `webpki-root-certs` 1.0.12, `interprocess` 2.4.11, `serde_json` 1.0.157 clearing `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650`, `sha2` 0.11.3, `zip` 9.9.0), update `cargo-audit` to 0.23.0 and GitHub Actions pins (`Swatinem/rust-cache` v2.9.3 and `dtolnay/rust-toolchain`), with zero advisories across all six lockfiles. `termina` 0.4.0 remains held on `ratatui-termina` 0.1.0 awaiting the next crates.io release after merged `ratatui/ratatui#2769`, and workspace `unicode-normalization` stays pinned at `=0.1.25` to match Unicode 17.0.0 `CaseFolding.txt` under Decision 0080 (issue #55).
 
 ## 0.1.0-dev.20261203 (2026-12-03)
 
