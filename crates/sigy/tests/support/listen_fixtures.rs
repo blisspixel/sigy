@@ -208,6 +208,29 @@ fn register(directory: &std::path::Path, id: &str, url: &str) -> TestResult {
 }
 
 #[cfg(unix)]
+fn assert_blocked_dispatch_status(directory: &Path, document: &serde_json::Value) -> TestResult {
+    assert_eq!(document["captures"]["dispatch_available"], false);
+    assert_eq!(
+        document["captures"]["dispatch_unavailable_reason"],
+        "containment_blocked"
+    );
+    let status = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(directory)
+        .args(["library", "status"])
+        .output()?;
+    assert!(status.status.success());
+    let status_text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_text.contains(
+            "Recording dispatch: unavailable (native containment blocked; see sigy doctor)."
+        ),
+        "{status_text}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
 #[test]
 fn native_containment_preflight_refuses_before_contact_and_recording_charge() -> TestResult {
     if sigy_service::recordings::audio::NativeAudioGroup::for_decoder().is_ok() {
@@ -253,24 +276,7 @@ fn native_containment_preflight_refuses_before_contact_and_recording_charge() ->
     }
     assert!(!doctor.status.success());
     assert_eq!(check["state"], "blocked");
-    assert_eq!(document["captures"]["dispatch_available"], false);
-    assert_eq!(
-        document["captures"]["dispatch_unavailable_reason"],
-        "containment_blocked"
-    );
-    let status = Command::new(env!("CARGO_BIN_EXE_sigy"))
-        .arg("--data-dir")
-        .arg(directory.path())
-        .args(["library", "status"])
-        .output()?;
-    assert!(status.status.success());
-    let status_text = String::from_utf8_lossy(&status.stdout);
-    assert!(
-        status_text.contains(
-            "Recording dispatch: unavailable (native containment blocked; see sigy doctor)."
-        ),
-        "{status_text}"
-    );
+    assert_blocked_dispatch_status(directory.path(), &document)?;
     let detail = check["detail"].as_str().ok_or("detail missing")?;
     assert!(
         detail.contains("Unsupported")
