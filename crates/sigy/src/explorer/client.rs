@@ -1051,6 +1051,7 @@ fn assemble(
         captures_interrupted: status.captures.interrupted,
         captures_terminal: status.captures.terminal,
         dispatch_available: status.captures.dispatch_available,
+        dispatch_unavailable_reason: status.captures.dispatch_unavailable_reason,
         directory: search
             .directory
             .as_ref()

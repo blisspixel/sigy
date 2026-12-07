@@ -253,6 +253,24 @@ fn native_containment_preflight_refuses_before_contact_and_recording_charge() ->
     }
     assert!(!doctor.status.success());
     assert_eq!(check["state"], "blocked");
+    assert_eq!(document["captures"]["dispatch_available"], false);
+    assert_eq!(
+        document["captures"]["dispatch_unavailable_reason"],
+        "containment_blocked"
+    );
+    let status = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(directory.path())
+        .args(["library", "status"])
+        .output()?;
+    assert!(status.status.success());
+    let status_text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status_text.contains(
+            "Recording dispatch: unavailable (native containment blocked; see sigy doctor)."
+        ),
+        "{status_text}"
+    );
     let detail = check["detail"].as_str().ok_or("detail missing")?;
     assert!(
         detail.contains("Unsupported")

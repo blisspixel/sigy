@@ -62,7 +62,7 @@ pub use schedule::{ScheduleOccurrenceView, ScheduleOperation, SchedulePage, Sche
 pub use server::{request, run};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -319,14 +319,43 @@ pub struct SourcePage {
     pub newly_created: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaptureDispatchReason {
+    DecoderNotFile,
+    ContainmentBlocked,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureStatus {
     pub dispatch_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch_unavailable_reason: Option<CaptureDispatchReason>,
     pub scheduled: u64,
     pub active: u64,
     pub interrupted: u64,
     pub terminal: u64,
+}
+
+pub(crate) fn capture_dispatch_status(
+    service_running: bool,
+    decoder: Option<&str>,
+    containment_ok: bool,
+) -> (bool, Option<CaptureDispatchReason>) {
+    if !containment_ok {
+        return (false, Some(CaptureDispatchReason::ContainmentBlocked));
+    }
+    if !service_running {
+        return (false, None);
+    }
+    match decoder {
+        None => (false, None),
+        Some(path) if !doctor::decoder_is_file(path) => {
+            (false, Some(CaptureDispatchReason::DecoderNotFile))
+        }
+        Some(_) => (true, None),
+    }
 }
 
 /// The same application operation is used by maintenance and the live controller.
@@ -449,6 +478,9 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         })
         .collect();
     let captures = store.capture_counts()?;
+    let containment_ok = crate::recordings::audio::NativeAudioGroup::for_decoder().is_ok();
+    let (dispatch_available, dispatch_unavailable_reason) =
+        capture_dispatch_status(false, None, containment_ok);
     Ok(Snapshot {
         directory: None,
         directory_refresh: None,
@@ -486,11 +518,55 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         task: None,
         claim: None,
         captures: CaptureStatus {
-            dispatch_available: false,
+            dispatch_available,
+            dispatch_unavailable_reason,
             scheduled: captures.scheduled,
             active: captures.active,
             interrupted: captures.interrupted,
             terminal: captures.terminal,
         },
     })
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{CaptureDispatchReason, capture_dispatch_status};
+
+    #[test]
+    fn capture_dispatch_reports_containment_block_even_with_decoder_configured()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let exe = std::env::current_exe()?;
+        let exe = exe.to_str().ok_or("non-utf8 test executable path")?;
+        assert_eq!(
+            capture_dispatch_status(true, Some(exe), false),
+            (false, Some(CaptureDispatchReason::ContainmentBlocked))
+        );
+        assert_eq!(
+            capture_dispatch_status(true, None, false),
+            (false, Some(CaptureDispatchReason::ContainmentBlocked))
+        );
+        assert_eq!(
+            capture_dispatch_status(false, Some(exe), false),
+            (false, Some(CaptureDispatchReason::ContainmentBlocked))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn capture_dispatch_preserves_decoder_and_service_reasons_when_containment_is_available()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let exe = std::env::current_exe()?;
+        let exe = exe.to_str().ok_or("non-utf8 test executable path")?;
+        assert_eq!(capture_dispatch_status(true, None, true), (false, None));
+        assert_eq!(
+            capture_dispatch_status(true, Some("/nonexistent/sigy-decoder-fixture"), true),
+            (false, Some(CaptureDispatchReason::DecoderNotFile))
+        );
+        assert_eq!(
+            capture_dispatch_status(false, Some(exe), true),
+            (false, None)
+        );
+        assert_eq!(capture_dispatch_status(true, Some(exe), true), (true, None));
+        Ok(())
+    }
 }

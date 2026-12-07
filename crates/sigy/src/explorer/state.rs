@@ -448,6 +448,7 @@ pub struct Desk {
     pub captures_interrupted: u64,
     pub captures_terminal: u64,
     pub dispatch_available: bool,
+    pub dispatch_unavailable_reason: Option<sigy_service::control::CaptureDispatchReason>,
     pub directory: Option<DirectoryView>,
     pub stations: Vec<StationRow>,
     /// Cursor for the station page after this one, when the cache has more matches.
@@ -700,6 +701,7 @@ pub struct Explorer {
     captures_interrupted: u64,
     captures_terminal: u64,
     dispatch_available: bool,
+    dispatch_unavailable_reason: Option<sigy_service::control::CaptureDispatchReason>,
     search_generation: u64,
     applied_search: u64,
     pending_search: Option<u64>,
@@ -803,6 +805,7 @@ impl Explorer {
             captures_interrupted: 0,
             captures_terminal: 0,
             dispatch_available: false,
+            dispatch_unavailable_reason: None,
             search_generation: 0,
             applied_search: 0,
             pending_search: None,
@@ -1098,6 +1101,13 @@ impl Explorer {
     }
 
     #[must_use]
+    pub const fn dispatch_unavailable_reason(
+        &self,
+    ) -> Option<sigy_service::control::CaptureDispatchReason> {
+        self.dispatch_unavailable_reason
+    }
+
+    #[must_use]
     pub fn status(&self) -> &str {
         &self.status
     }
@@ -1173,6 +1183,7 @@ impl Explorer {
         self.captures_interrupted = desk.captures_interrupted;
         self.captures_terminal = desk.captures_terminal;
         self.dispatch_available = desk.dispatch_available;
+        self.dispatch_unavailable_reason = desk.dispatch_unavailable_reason;
         self.directory = desk.directory;
         if self
             .directory
@@ -2787,6 +2798,7 @@ mod tests {
             captures_interrupted: 0,
             captures_terminal: 0,
             dispatch_available: true,
+            dispatch_unavailable_reason: None,
             directory: Some(DirectoryView {
                 cached_stations: 1,
                 maximum_stations: 10_000,

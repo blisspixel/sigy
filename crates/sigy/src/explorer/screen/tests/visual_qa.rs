@@ -182,7 +182,7 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
     let cases = cases()?;
     assert_eq!(
         cases.iter().map(|(_, _, sizes)| sizes.len()).sum::<usize>(),
-        113
+        117
     );
     for workspace in Workspace::ALL {
         assert!(
@@ -231,6 +231,7 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
         "recordings-menu",
         "recordings-linear",
         "recordings-monochrome",
+        "system-containment-blocked",
     ] {
         assert!(cases.iter().any(|(name, _, _)| *name == expected));
     }
@@ -539,7 +540,7 @@ fn visual_qa_gallery() -> Result<()> {
             manifest.push(serde_json::json!({"name":name,"cols":width,"rows":height,"json":format!("{stem}.json"),"json_sha256":json_hash,"svg":format!("{stem}.svg"),"svg_sha256":svg_hash,"synthetic":true,"workspace":model.workspace().label(),"linear":model.modes().linear,"monochrome":model.modes().monochrome,"high_contrast":model.modes().emphasis.high()}));
         }
     }
-    assert_eq!(manifest.len(), 113, "gallery frame count");
+    assert_eq!(manifest.len(), 117, "gallery frame count");
     std::fs::write(
         directory.join("manifest.json"),
         serde_json::to_vec_pretty(
@@ -585,7 +586,12 @@ fn cases() -> Result<Vec<Case>> {
                 return Err("fixture finding identity".into());
             }
         }
-        cases.push((workspace.label(), model, sizes.clone()));
+        let case_sizes = if workspace == Workspace::Globe {
+            vec![(20, 8), (80, 24), (100, 32), (120, 36), (132, 40)]
+        } else {
+            sizes.clone()
+        };
+        cases.push((workspace.label(), model, case_sizes));
     }
     append_home_cases(&mut cases, &sizes);
     append_palette_cases(&mut cases, &sizes);
@@ -661,7 +667,19 @@ fn cases() -> Result<Vec<Case>> {
     append_listen_cases(&mut cases);
     append_recording_cases(&mut cases);
     append_content_cases(&mut cases);
+    append_system_cases(&mut cases);
     Ok(cases)
+}
+
+fn append_system_cases(cases: &mut Vec<Case>) {
+    let mut blocked = gallery_sample();
+    let mut blocked_desk = sample_desk();
+    blocked_desk.dispatch_available = false;
+    blocked_desk.dispatch_unavailable_reason =
+        Some(sigy_service::control::CaptureDispatchReason::ContainmentBlocked);
+    blocked.apply_desk(blocked_desk);
+    blocked.handle(Key::Char('6'));
+    cases.push(("system-containment-blocked", blocked, vec![(80, 24)]));
 }
 
 fn append_content_cases(cases: &mut Vec<Case>) {
@@ -942,7 +960,9 @@ fn case_at_size(name: &str, original: &Explorer, width: u16, height: u16) -> Res
 fn append_context_cases(cases: &mut Vec<Case>, sizes: &[(u16, u16)]) -> Result<()> {
     let mut context = catalog_sample();
     context.handle(Key::Enter);
-    cases.push(("context", context.clone(), sizes.to_vec()));
+    let mut context_sizes = sizes.to_vec();
+    context_sizes.push((120, 36));
+    cases.push(("context", context.clone(), context_sizes));
     let crate::explorer::state::Effect::LinkedContext {
         generation,
         id,
@@ -1191,6 +1211,7 @@ fn hero_desk() -> Desk {
         captures_interrupted: 0,
         captures_terminal: 0,
         dispatch_available: true,
+        dispatch_unavailable_reason: None,
         directory: Some(DirectoryView {
             cached_stations: 3,
             maximum_stations: 10_000,
@@ -1304,6 +1325,44 @@ fn readme_hero_shows_a_connected_globe_without_fixture_ids() {
     assert!(dark.starts_with(b"\x89PNG"));
     assert!(dark.len() < 2 * 1024 * 1024);
     assert!(light.len() < 2 * 1024 * 1024);
+}
+
+#[test]
+fn inspect_pane_at_120x36_wraps_without_splitting_words_or_leading_spaces() {
+    let mut model = catalog_sample();
+    model.handle(Key::Enter);
+    let (text, _) = super::frame(&model, 120, 36);
+    assert!(!text.contains("speec\n"), "{text}");
+    assert!(!text.contains("link\n"), "{text}");
+    assert!(!text.contains("back\n"), "{text}");
+    for line in text.lines() {
+        if let Some((_, right)) = line.split_once('│') {
+            assert!(
+                !right.starts_with(' '),
+                "inspect detail line started with space: {line:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn globe_header_at_100_and_120_columns_fits_or_ends_with_tilde() {
+    let mut model = gallery_sample();
+    model.handle(Key::Char('7'));
+    for (width, height) in [(100, 32), (120, 36)] {
+        let (text, _) = super::frame(&model, width, height);
+        let header = text
+            .lines()
+            .find(|line| line.contains("Globe centered"))
+            .unwrap_or_default()
+            .trim_end();
+        assert!(
+            header.ends_with("(approximate)") || header.ends_with('~'),
+            "Globe header at {width}x{height} cut mid-word: {header:?}"
+        );
+        assert!(!header.ends_with("coordina"), "{header:?}");
+        assert!(!header.ends_with("hav"), "{header:?}");
+    }
 }
 
 #[test]
