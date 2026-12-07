@@ -95,7 +95,7 @@ fn degrees(value: f64, positive: char, negative: char) -> String {
 }
 
 #[must_use]
-pub fn header_lines(model: &Explorer) -> Vec<Line<'static>> {
+pub fn header_lines(model: &Explorer, width: usize, prefix: &str) -> Vec<Line<'static>> {
     let (lon, lat) = model.globe_center();
     let counts = counts(model);
     let view = if model.flat_map() {
@@ -107,17 +107,97 @@ pub fn header_lines(model: &Explorer) -> Vec<Line<'static>> {
             degrees(lat, 'N', 'S')
         )
     };
+    let utc = utc_label(model.now_ms());
     let context = if model.random_count().is_some() {
         "in this random result"
     } else {
         "on this page"
     };
-    vec![Line::from(format!(
-        "{view} | geometric night at {} | {} of {} stations {context} have directory coordinates (approximate)",
-        utc_label(model.now_ms()),
-        counts.mapped,
-        counts.total,
-    ))]
+    let available = width.saturating_sub(ratatui::text::Span::raw(prefix).width());
+    let candidates = [
+        format!(
+            "{view} | geometric night at {utc} | {} of {} stations {context} have directory coordinates (approximate)",
+            counts.mapped, counts.total,
+        ),
+        format!(
+            "{view} | geometric night at {utc} | {} of {} stations mapped (approximate)",
+            counts.mapped, counts.total,
+        ),
+        format!(
+            "{view} | geometric night at {utc} | {} of {} stations (approximate)",
+            counts.mapped, counts.total,
+        ),
+        format!(
+            "{view} | night {utc} | {}/{} stations (approximate)",
+            counts.mapped, counts.total,
+        ),
+        format!(
+            "{view} | {}/{} mapped (approximate)",
+            counts.mapped, counts.total,
+        ),
+    ];
+    let text = candidates
+        .into_iter()
+        .find(|candidate| ratatui::text::Span::raw(candidate.as_str()).width() <= available)
+        .unwrap_or_else(|| {
+            clip_words(
+                &format!("{view} | {}/{} (approximate)", counts.mapped, counts.total),
+                available,
+            )
+        });
+    vec![Line::from(text)]
+}
+
+fn clip_words(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if ratatui::text::Span::raw(text).width() <= width {
+        return text.to_owned();
+    }
+    if width == 1 {
+        return "~".to_owned();
+    }
+    let budget = width - 1;
+    let mut kept = String::new();
+    let mut used = 0usize;
+    for word in text.split(' ') {
+        if word.is_empty() {
+            continue;
+        }
+        let word_width = ratatui::text::Span::raw(word).width();
+        let separator = usize::from(!kept.is_empty());
+        if used + separator + word_width <= budget {
+            if separator > 0 {
+                kept.push(' ');
+            }
+            kept.push_str(word);
+            used += separator + word_width;
+        } else {
+            break;
+        }
+    }
+    if !kept.is_empty() {
+        while kept.ends_with('|') || kept.ends_with(' ') {
+            kept.pop();
+        }
+        if !kept.is_empty() {
+            kept.push('~');
+            return kept;
+        }
+    }
+    let mut out = String::new();
+    let mut cells = 0usize;
+    for grapheme in Line::raw(text).styled_graphemes(ratatui::style::Style::default()) {
+        let next = ratatui::text::Span::raw(grapheme.symbol).width();
+        if cells + next > budget {
+            break;
+        }
+        out.push_str(grapheme.symbol);
+        cells += next;
+    }
+    out.push('~');
+    out
 }
 
 /// The drawing area. Bounds keep one unit square in data space square on screen,

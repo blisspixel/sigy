@@ -18,30 +18,31 @@ publish = false
 [workspace.dependencies]
 sigy-core = { path = "crates/sigy-core" }
 sigy-service = { path = "crates/sigy-service" }
-clap = { version = "4.6.7", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "color", "wrap_help"] }
+clap = { version = "4.6.10", default-features = false, features = ["derive", "std", "help", "usage", "error-context", "color", "wrap_help"] }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "hooks"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.151"
+serde_json = "1.0.154"
 jsonschema = { version = "=0.64.1", default-features = false }
-thiserror = "2.0.20"
+thiserror = "2.0.21"
 tempfile = "3.27.0"
-interprocess = { version = "2.4.4", default-features = false, features = ["tokio"] }
-tokio = { version = "1.53.3", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal", "net", "fs", "process"] }
+interprocess = { version = "2.4.11", default-features = false, features = ["tokio"] }
+tokio = { version = "1.54.1", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "sync", "time", "signal", "net", "fs", "process"] }
 getrandom = "0.4.3"
 widestring = "1.2.1"
 winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
-rustls = { version = "0.23.46", default-features = false, features = ["prefer-post-quantum"] }
-tokio-rustls = { version = "0.26.5", default-features = false, features = ["aws_lc_rs", "tls12"] }
-webpki-root-certs = "1.0.9"
-hickory-resolver = { version = "0.26.3", default-features = false, features = ["system-config", "tokio"] }
-sha2 = "0.11.0"
-fs4 = { version = "1.1.0", default-features = false }
-flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+rustls = { version = "0.23.48", default-features = false, features = ["prefer-post-quantum"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+webpki-root-certs = "1.0.12"
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
+sha2 = "0.11.3"
+fs4 = { version = "1.1.1", default-features = false }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 oxilangtag = "0.1.6"
-unicode-normalization = "0.1.25"
+# Paired with pinned Unicode 17.0.0 CaseFolding.txt under assets/countries/cldr-48.2.0 (Decision 0080).
+unicode-normalization = "=0.1.25"
 ratatui = { version = "=0.30.2", default-features = false, features = ["std", "termina", "layout-cache"] }
 termina = "=0.3.3"
 processkit = { version = "=3.3.4", default-features = false, features = ["limits"] }

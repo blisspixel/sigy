@@ -626,6 +626,22 @@ fn doctor_label(
     }
 }
 
+fn capture_dispatch_label(captures: &sigy_service::control::CaptureStatus) -> &'static str {
+    use sigy_service::control::CaptureDispatchReason;
+    if captures.dispatch_available {
+        return "available";
+    }
+    match captures.dispatch_unavailable_reason {
+        Some(CaptureDispatchReason::ContainmentBlocked) => {
+            "unavailable (native containment blocked; see sigy doctor)"
+        }
+        Some(CaptureDispatchReason::DecoderNotFile) => {
+            "unavailable (configured decoder is not a file; use sigy dvr configure)"
+        }
+        None => "requires running service and configured DVR",
+    }
+}
+
 fn render_status(stdout: &mut impl Write, view: &Snapshot, ink: style::Ink) -> io::Result<()> {
     if let Some(service) = &view.service {
         let (state, tone) = if service.stopping {
@@ -654,11 +670,7 @@ fn render_status(stdout: &mut impl Write, view: &Snapshot, ink: style::Ink) -> i
         view.captures.active,
         view.captures.interrupted,
         view.captures.terminal,
-        if view.captures.dispatch_available {
-            "available"
-        } else {
-            "requires running service and configured DVR"
-        }
+        capture_dispatch_label(&view.captures)
     )?;
     for budget in &view.budgets {
         writeln!(
@@ -1052,6 +1064,37 @@ mod future_frame_tests {
         let radio_text = String::from_utf8(radio_help)?;
         assert!(radio_text.contains("search"), "{radio_text}");
         Ok(())
+    }
+
+    #[test]
+    fn library_status_names_containment_block_and_preserves_decoder_reason() {
+        use sigy_service::control::{CaptureDispatchReason, CaptureStatus};
+        let blocked = CaptureStatus {
+            dispatch_available: false,
+            dispatch_unavailable_reason: Some(CaptureDispatchReason::ContainmentBlocked),
+            scheduled: 0,
+            active: 0,
+            interrupted: 0,
+            terminal: 0,
+        };
+        assert_eq!(
+            super::capture_dispatch_label(&blocked),
+            "unavailable (native containment blocked; see sigy doctor)"
+        );
+        let no_decoder = CaptureStatus {
+            dispatch_unavailable_reason: None,
+            ..blocked.clone()
+        };
+        assert_eq!(
+            super::capture_dispatch_label(&no_decoder),
+            "requires running service and configured DVR"
+        );
+        let available = CaptureStatus {
+            dispatch_available: true,
+            dispatch_unavailable_reason: None,
+            ..blocked
+        };
+        assert_eq!(super::capture_dispatch_label(&available), "available");
     }
 
     fn visible_width(line: &str) -> usize {

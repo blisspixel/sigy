@@ -220,7 +220,12 @@ fn globe_rects(area: Rect) -> std::rc::Rc<[Rect]> {
 
 fn render_globe(frame: &mut Frame<'_>, area: Rect, section: &Section, model: &Explorer) {
     let rows = globe_rects(area);
-    let mut header = super::globe::header_lines(model);
+    let prefix = if section.linear_focus {
+        FOCUS_PREFIX
+    } else {
+        ""
+    };
+    let mut header = super::globe::header_lines(model, usize::from(rows[0].width), prefix);
     if section.linear_focus
         && let Some(first) = header.first_mut()
     {
@@ -1913,6 +1918,22 @@ fn timeline_cells(
     }
 }
 
+fn dispatch_detail(model: &Explorer) -> &'static str {
+    use sigy_service::control::CaptureDispatchReason;
+    if model.dispatch_available() {
+        return "";
+    }
+    match model.dispatch_unavailable_reason() {
+        Some(CaptureDispatchReason::ContainmentBlocked) => {
+            " (native containment blocked; see sigy doctor)"
+        }
+        Some(CaptureDispatchReason::DecoderNotFile) => {
+            " (configured decoder is not a file; see sigy doctor)"
+        }
+        None => " (needs the service and a configured decoder)",
+    }
+}
+
 fn system_lines(model: &Explorer) -> Vec<Line<'static>> {
     let paid = crate::copy::paid_processing(model.provider_dispatch_available());
     let paid_tone = tone_for_state(if model.provider_dispatch_available() {
@@ -1960,15 +1981,7 @@ fn system_lines(model: &Explorer) -> Vec<Line<'static>> {
         Line::from(vec![
             paint(model, Tone::Plain, "Recording dispatch: "),
             paint(model, tone_for_state(dispatch), dispatch),
-            paint(
-                model,
-                Tone::Plain,
-                if model.dispatch_available() {
-                    ""
-                } else {
-                    " (needs the service and a configured decoder)"
-                },
-            ),
+            paint(model, Tone::Plain, dispatch_detail(model)),
         ]),
     ];
     lines.extend(budget_lines(model));
@@ -2033,6 +2046,7 @@ fn budget_lines(model: &Explorer) -> Vec<Line<'static>> {
 
 #[cfg(test)]
 mod tests {
+    mod identity_study;
     mod linked;
     mod listen;
     mod palette;
@@ -2081,6 +2095,7 @@ mod tests {
             captures_interrupted: 0,
             captures_terminal: 0,
             dispatch_available: true,
+            dispatch_unavailable_reason: None,
             directory: Some(DirectoryView {
                 cached_stations: 1,
                 maximum_stations: 10_000,
@@ -2243,12 +2258,63 @@ mod tests {
     #[test]
     fn globe_uses_color_only_when_monochrome_is_off_and_fits_small_terminals() {
         let model = globe_model(false);
-        let (_, colored) = frame(&model, 120, 36);
+        let (wide, colored) = frame(&model, 120, 36);
         assert!(colored);
+        let wide_header = wide
+            .lines()
+            .find(|line| line.contains("Globe centered"))
+            .unwrap_or_default();
+        assert!(
+            wide_header.trim_end().ends_with("(approximate)")
+                || wide_header.trim_end().ends_with('~'),
+            "120-column Globe header cut mid-word: {wide_header:?}"
+        );
+        let (mid, _) = frame(&model, 100, 32);
+        let mid_header = mid
+            .lines()
+            .find(|line| line.contains("Globe centered"))
+            .unwrap_or_default();
+        assert!(
+            mid_header.trim_end().ends_with("(approximate)")
+                || mid_header.trim_end().ends_with('~'),
+            "100-column Globe header cut mid-word: {mid_header:?}"
+        );
         let (small, _) = frame(&globe_model(true), 80, 24);
         assert!(small.contains("Globe centered"), "{small}");
         let (tiny, _) = frame(&globe_model(true), 40, 10);
         assert_ne!(tiny, "");
+    }
+
+    #[test]
+    fn system_screen_reports_containment_block_and_preserves_decoder_reason() {
+        use sigy_service::control::CaptureDispatchReason;
+        let mut blocked = sample();
+        let mut desk = sample_desk();
+        desk.dispatch_available = false;
+        desk.dispatch_unavailable_reason = Some(CaptureDispatchReason::ContainmentBlocked);
+        blocked.apply_desk(desk);
+        blocked.handle(Key::Char('6'));
+        let (blocked_text, _) = frame(&blocked, 96, 24);
+        assert!(
+            blocked_text.contains(
+                "Recording dispatch: unavailable (native containment blocked; see sigy doctor)"
+            ),
+            "{blocked_text}"
+        );
+
+        let mut no_decoder = sample();
+        let mut desk = sample_desk();
+        desk.dispatch_available = false;
+        desk.dispatch_unavailable_reason = None;
+        no_decoder.apply_desk(desk);
+        no_decoder.handle(Key::Char('6'));
+        let (no_decoder_text, _) = frame(&no_decoder, 96, 24);
+        assert!(
+            no_decoder_text.contains(
+                "Recording dispatch: unavailable (needs the service and a configured decoder)"
+            ),
+            "{no_decoder_text}"
+        );
     }
 
     #[test]
@@ -2401,6 +2467,7 @@ mod tests {
             captures_interrupted: model.captures_interrupted(),
             captures_terminal: model.captures_terminal(),
             dispatch_available: model.dispatch_available(),
+            dispatch_unavailable_reason: model.dispatch_unavailable_reason(),
             directory: model.directory().cloned(),
             stations: model.rows().to_vec(),
             next_after: None,
@@ -2814,8 +2881,10 @@ mod tests {
                             .visible(usize::from(width), 3, model.now_ms())
                             .iter()
                             .map(ToString::to_string)
-                            .collect::<String>(),
+                            .collect::<Vec<_>>()
+                            .join(" "),
                     );
+                    seen.push(' ');
                     assert_eq!(
                         model.handle(Key::Down),
                         crate::explorer::state::Effect::None

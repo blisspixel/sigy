@@ -20,7 +20,7 @@ hashes of the compiled renderer, state, popup, menu, listen, actions, action sea
 each adjacent JSON file preserves every terminal cell's symbol, foreground,
 background, modifiers, display width and wide-character continuation flag.
 
-The bounded matrix contains 113 frames. The shared sizes are 20 by 8, 80 by 24 and 132 by 40 cells. A layout case also renders 60 by 20 and 90 by 30. One globe frame is a deterministic mid-turn at 80 by 24.
+The bounded matrix contains 117 frames. The shared sizes are 20 by 8, 80 by 24 and 132 by 40 cells. A layout case also renders 60 by 20 and 90 by 30, Globe also renders 100 by 32 and 120 by 36, context also renders 120 by 36, and System also includes a containment-blocked case at 80 by 24. One globe frame is a deterministic mid-turn at 80 by 24.
 Empty Home, the filtered all-actions palette, and the filtered current-screen keys each use all three shared sizes. The popup keeps its underlying screen at 80 by 24 and 132 by 40; 20 by 8 is the full-screen fallback.
 The matrix covers Home and an offline Home; Explore, Live, Recordings, Watch topics, Findings, System, Globe, and Jobs; Listen playing, idle with favorites, and empty at 80 by 24; the recordings list, timeline, menu, and plain linear and monochrome timelines at 80 by 24; the Watch topics list, Coverage, and Passages at 80 by 24; the Findings summary at 80 by 24; Jobs populated, empty, and disconnected at 80 by 24; the action menu and the play dialog at 80 by 24; the key overlay at 80 by 24; filter
 and country editors; frozen station context; linked pending, loaded and failed

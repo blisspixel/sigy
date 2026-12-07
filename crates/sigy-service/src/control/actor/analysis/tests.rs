@@ -102,6 +102,7 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         task_processing: super::super::task::ProcessingPass::default(),
         settlement_clock: super::settlement::SettlementClock::system(),
         settlement_override: None,
+        settlement_rendezvous: None,
         settlement_attempts: 0,
     })
 }

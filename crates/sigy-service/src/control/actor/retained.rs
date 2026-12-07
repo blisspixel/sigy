@@ -55,7 +55,7 @@ impl Actor {
                 self.attach_retained(page);
             }
         }
-        snapshot.captures.dispatch_available = self.library.store().dvr_status()?.decoder.is_some();
+        self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
     }
 

@@ -156,6 +156,8 @@ struct Actor {
     /// Replaces the next finish call in tests. Production always uses the catalog.
     #[cfg(test)]
     settlement_override: Option<analysis::settlement::SettlementOverride>,
+    #[cfg(test)]
+    pub(crate) settlement_rendezvous: Option<analysis::settlement::SettlementRendezvous>,
     /// Finish calls served by `settlement_override`, not real catalog commits.
     #[cfg(test)]
     settlement_attempts: u32,
@@ -262,8 +264,18 @@ impl Actor {
                 self.attach_listen(listen);
             }
         }
-        snapshot.captures.dispatch_available = self.library.store().dvr_status()?.decoder.is_some();
+        self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
+    }
+
+    pub(super) fn apply_capture_dispatch(&self, snapshot: &mut Snapshot) -> Result<()> {
+        let decoder = self.library.store().dvr_status()?.decoder;
+        let containment_ok = recordings::audio::NativeAudioGroup::for_decoder().is_ok();
+        let (available, reason) =
+            super::capture_dispatch_status(true, decoder.as_deref(), containment_ok);
+        snapshot.captures.dispatch_available = available;
+        snapshot.captures.dispatch_unavailable_reason = reason;
+        Ok(())
     }
 
     fn playback(&mut self, command: super::PlaybackOperation) -> Result<Snapshot> {
@@ -555,7 +567,7 @@ impl Actor {
             page.newly_created = created;
             snapshot.schedule = Some(page);
         }
-        snapshot.captures.dispatch_available = self.library.store().dvr_status()?.decoder.is_some();
+        self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
     }
 
@@ -912,6 +924,8 @@ pub(super) fn spawn(
         settlement_clock: analysis::settlement::SettlementClock::system(),
         #[cfg(test)]
         settlement_override: None,
+        #[cfg(test)]
+        settlement_rendezvous: None,
         #[cfg(test)]
         settlement_attempts: 0,
     };

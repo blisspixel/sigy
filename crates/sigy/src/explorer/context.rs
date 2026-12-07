@@ -70,7 +70,7 @@ impl StationContext {
     }
 
     pub fn visible(&self, width: usize, height: usize, now_ms: i64) -> Vec<Line<'static>> {
-        let rows = wrap(self.details(now_ms), width.max(2));
+        let rows = wrap_words(self.details(now_ms), width.max(2));
         let maximum = rows.len().saturating_sub(height.max(1));
         self.maximum_offset.set(maximum);
         rows.into_iter()
@@ -268,8 +268,10 @@ fn metadata_lines(lines: &mut Vec<String>, station: &Station) {
     ));
 }
 
-/// Hard wrap preserves original grapheme clusters, including combining script.
+/// Hard wrap preserves original grapheme clusters verbatim, including combining scripts
+/// and fixed-row ID headers at 20 columns.
 pub(super) fn wrap(lines: Vec<String>, width: usize) -> Vec<String> {
+    let width = width.max(1);
     let mut rows = Vec::new();
     for text in lines {
         let line = Line::raw(text);
@@ -283,6 +285,78 @@ pub(super) fn wrap(lines: Vec<String>, width: usize) -> Vec<String> {
             }
             row.push_str(grapheme.symbol);
             cells += next;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
+/// Wrap prose at word boundaries without leaving leading spaces on continuation lines.
+/// Single tokens wider than `width` wrap on grapheme clusters, preserving combining scripts.
+pub(super) fn wrap_words(lines: Vec<String>, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    for text in lines {
+        if text.is_empty() {
+            rows.push(String::new());
+            continue;
+        }
+        let indent_len = text.bytes().take_while(|&byte| byte == b' ').count();
+        let mut row = String::new();
+        let mut cells = 0usize;
+        for _ in 0..indent_len.min(width.saturating_sub(1)) {
+            row.push(' ');
+            cells += 1;
+        }
+        let body = &text[indent_len..];
+        if body.is_empty() {
+            rows.push(row);
+            continue;
+        }
+        let mut has_word = false;
+        let mut pending_spaces = 0usize;
+        for token in body.split(' ') {
+            if token.is_empty() {
+                if has_word {
+                    pending_spaces = pending_spaces.saturating_add(1);
+                }
+                continue;
+            }
+            let token_width = Line::raw(token)
+                .styled_graphemes(Style::default())
+                .map(|grapheme| Span::raw(grapheme.symbol).width())
+                .sum::<usize>();
+            let separator = if has_word { pending_spaces.max(1) } else { 0 };
+            if cells + separator + token_width <= width {
+                for _ in 0..separator {
+                    row.push(' ');
+                }
+                row.push_str(token);
+                cells += separator + token_width;
+                has_word = true;
+                pending_spaces = 0;
+                continue;
+            }
+            if has_word || !row.is_empty() {
+                rows.push(std::mem::take(&mut row));
+                cells = 0;
+            }
+            if token_width <= width {
+                row.push_str(token);
+                cells = token_width;
+            } else {
+                for grapheme in Line::raw(token).styled_graphemes(Style::default()) {
+                    let next = Span::raw(grapheme.symbol).width();
+                    if cells + next > width && !row.is_empty() {
+                        rows.push(std::mem::take(&mut row));
+                        cells = 0;
+                    }
+                    row.push_str(grapheme.symbol);
+                    cells += next;
+                }
+            }
+            has_word = true;
+            pending_spaces = 0;
         }
         rows.push(row);
     }
@@ -366,13 +440,55 @@ mod tests {
             wrap(vec!["ABe\u{301}中क्\u{200d}षC".into()], 3),
             ["ABe\u{301}", "中", "क्\u{200d}षC"]
         );
-        let mut context = context();
-        let original = context.details(2000).join("");
-        let rows = context.visible(20, 10_000, 2000);
         assert_eq!(
-            rows.iter().map(ToString::to_string).collect::<String>(),
-            original
+            wrap_words(vec!["ABe\u{301}中क्\u{200d}षC".into()], 3),
+            ["ABe\u{301}", "中", "क्\u{200d}षC"]
         );
+        let prose = wrap_words(
+            vec![
+                "Directory labels describe the listing, not measured reception or speech.".into(),
+                "Esc returns to the same search and selected identity. Quit leaves background work running.".into(),
+            ],
+            69,
+        );
+        assert_eq!(
+            prose,
+            [
+                "Directory labels describe the listing, not measured reception or",
+                "speech.",
+                "Esc returns to the same search and selected identity. Quit leaves",
+                "background work running.",
+            ]
+        );
+        for row in &prose {
+            assert!(
+                !row.starts_with(' '),
+                "leading space in wrapped row: {row:?}"
+            );
+        }
+        let mut context = context();
+        let expected_words: Vec<String> = context
+            .details(2000)
+            .into_iter()
+            .flat_map(|line| {
+                line.split_whitespace()
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let rows = context.visible(20, 10_000, 2000);
+        let joined = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert!(
+            joined.iter().all(|row| !row.starts_with(' ')),
+            "wrapped continuation started with space"
+        );
+        let compact = joined.concat();
+        for word in &expected_words {
+            assert!(
+                compact.contains(word.as_str()),
+                "word {word:?} lost during wrap"
+            );
+        }
         context.visible(20, 1, 2000);
         for _ in 0..10_000 {
             context.scroll(true);

@@ -272,6 +272,13 @@
         "dispatch_available": {
           "type": "boolean"
         },
+        "dispatch_unavailable_reason": {
+          "type": "string",
+          "enum": [
+            "decoder_not_file",
+            "containment_blocked"
+          ]
+        },
         "scheduled": {
           "type": "integer",
           "minimum": 0

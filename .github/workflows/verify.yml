@@ -32,14 +32,14 @@ jobs:
             || grep -F "## ${version} (" CHANGELOG.md \
             || grep -Fx "## ${version}" CHANGELOG.md
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
       - name: Cache Cargo output
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - name: Install cargo-audit 0.22.2
-        run: cargo install cargo-audit --version 0.22.2 --locked
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-audit 0.23.0
+        run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Verify
         run: cargo verify
 
@@ -67,12 +67,12 @@ jobs:
             || grep -F "## ${version} (" CHANGELOG.md \
             || grep -Fx "## ${version}" CHANGELOG.md
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
       - name: Cache Cargo output
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check every target
         run: cargo check --workspace --all-targets --locked
       - name: Deny warnings
@@ -90,6 +90,7 @@ jobs:
         run: |
           cargo test --locked -p sigy-service --lib storage::recognition::tests::settlement -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::tests::translation::settlement -- --test-threads=2
+          cargo test --locked -p sigy-service --lib control::actor::analysis::tests::settlement_tests::restart_process -- --test-threads=1
       - name: Prepare the disposable Linux user manager
         if: runner.os == 'Linux'
         run: |
