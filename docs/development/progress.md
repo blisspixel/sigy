@@ -1,8 +1,16 @@
 # Implementation progress
 
-Updated: 2026-12-06. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
+Updated: 2026-12-07. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
 
 This record holds current state only. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
+
+## 2026-12-07 dev-flow roadmap refresh and prerelease checkpoint
+
+Merged PR #64 (`09d51a30f67b057123e1156137222a6d46a295f8`) after hosted PR CI [run 47750738150](https://github.com/blisspixel/sigy/actions/runs/47750738150) passed Windows `cargo verify`, `Unix build and lint (ubuntu-26.04)`, and `Unix build and lint (macos-latest)`. Updated repository ruleset `28878929` required status checks to `Unix build and lint (ubuntu-26.04)` and `cargo verify`, and deleted merged orphan remote branch `daily-dependency-updates`.
+
+- **Installed-binary validation (`09d51a3`):** `scripts/install.ps1` built and installed `sigy` at `09d51a30f67b057123e1156137222a6d46a295f8` on Windows. Disposable-library smoke run (`init --no-start`, `service start`, `library status --json`, `doctor --json` with 13 checks, cache-only `radio search --country CA --json` returning 0 cached entries, `service stop`, `library backup`, `library verify-backup`, `library restore`) passed with SQLite 3.54.1, schema 54, paid dispatch disabled, and clean scratch removal.
+- **Dev-flow roadmap and docs alignment:** Updated `ROADMAP.md`, `docs/development/near-term-implementation.md`, `docs/development/reliability-and-scale.md`, `docs/development/language-pipeline.md`, and `docs/planning/04-assurance-and-validation.md` to sequence Waves 5 through 10 in dependency order with automated dev-flow exit gates, removing stale manual-review gates and multi-day wall-clock duration estimates. Set the source-only development prerelease heading to `0.1.0-dev.20261207` in `CHANGELOG.md` and `crates/sigy-xtask/src/changelog.rs`.
+- **Security advisory response (`serde_json` 1.0.157):** Upgraded `serde_json` from `1.0.154` to `1.0.157` across the root workspace and four affected standalone experiment crates (`hosted-eval`, `language-scorer`, `local-mt/judge-runner`, `terminal`) to resolve `RUSTSEC-2026-0649` and `RUSTSEC-2026-0650` across all six audited lockfiles.
 
 ## 2026-12-06 multi-wave reliability, recovery, visual study, and maintenance checkpoint
 
@@ -22,7 +30,7 @@ Local Windows gates on this revision (Rust 1.100.1, FFmpeg `N-113513-gaa3cfd4b5a
 - `cargo visual-qa` (117 synthetic frames): passed in 7.43s.
 - `cargo verify-coverage` (no source exclusions): passed in 811.74s (`sigy` 87.06% [46,041/52,880], `sigy-core` 94.45% [1,449/1,534], `sigy-service` 92.95% [65,166/70,104], `sigy-test-recognizer` 89.59% [241/269], `sigy-xtask` 91.49% [1,388/1,517]).
 
-Hosted CI (`verify` on Windows, Ubuntu 26.04, and macOS), tag CI, and prerelease `v0.1.0-dev.20261206` follow on the exact pushed commit. No roadmap stage exit, acoustic qualification, language quality qualification, or supported release is claimed.
+Hosted PR CI [run 47750738150](https://github.com/blisspixel/sigy/actions/runs/47750738150) passed on Windows, Ubuntu 26.04, and macOS before merging into `main` at `09d51a30f67b057123e1156137222a6d46a295f8`. No roadmap stage exit, acoustic qualification, language quality qualification, or supported release is claimed.
 
 ## HTTPS checkpoint and recognition publication recovery
 
