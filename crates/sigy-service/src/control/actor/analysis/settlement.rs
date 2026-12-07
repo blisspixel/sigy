@@ -69,6 +69,21 @@ pub(super) enum Step {
     Exhausted,
 }
 
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettlementBoundary {
+    BeforeHold,
+    AfterHoldBeforeFinish,
+    AfterFinishBeforeAck,
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone)]
+pub(crate) struct SettlementRendezvous {
+    pub(crate) boundary: SettlementBoundary,
+    pub(crate) marker: std::path::PathBuf,
+}
+
 /// Test stand-in for a catalog error. Production settlement calls the real finish path.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,6 +467,8 @@ impl Actor {
         let now = self.settlement_clock.now();
         match self.observed_recognition(parked) {
             Ok(job) => {
+                #[cfg(test)]
+                self.park_at_rendezvous(SettlementBoundary::AfterFinishBeforeAck);
                 let languages = recognition_languages(parked).to_vec();
                 note_recognition_evidence(self, &job, &languages);
                 Ok(Step::Committed)
@@ -471,7 +488,11 @@ impl Actor {
     fn finish_parked_translation(&mut self, parked: &mut ParkedTranslation) -> Result<Step> {
         let now = self.settlement_clock.now();
         match self.observed_translation(parked) {
-            Ok(_) => Ok(Step::Committed),
+            Ok(_) => {
+                #[cfg(test)]
+                self.park_at_rendezvous(SettlementBoundary::AfterFinishBeforeAck);
+                Ok(Step::Committed)
+            }
             Err(error) => match classify(&error) {
                 SettlementClass::Refuse => {
                     if parked.stored {
@@ -530,6 +551,20 @@ impl Actor {
         let kind = self.settlement_override?;
         self.settlement_attempts = self.settlement_attempts.saturating_add(1);
         Some(kind.error())
+    }
+
+    #[cfg(test)]
+    fn park_at_rendezvous(&self, boundary: SettlementBoundary) {
+        if let Some(rendezvous) = &self.settlement_rendezvous
+            && rendezvous.boundary == boundary
+        {
+            if let Ok(file) = std::fs::File::create_new(&rendezvous.marker) {
+                let _ = file.sync_all();
+            }
+            loop {
+                std::thread::park();
+            }
+        }
     }
 
     fn recover_recognition(
@@ -722,6 +757,8 @@ impl Actor {
             return Ok(Remember::Ready);
         }
         let written = if let RecognitionEvidence::Reaped(reaped) = &parked.evidence {
+            #[cfg(test)]
+            self.park_at_rendezvous(SettlementBoundary::BeforeHold);
             self.library
                 .store_mut()
                 .put_recognition_hold(&parked.work, reaped)
@@ -731,6 +768,8 @@ impl Actor {
         match written {
             Ok(()) => {
                 parked.stored = true;
+                #[cfg(test)]
+                self.park_at_rendezvous(SettlementBoundary::AfterHoldBeforeFinish);
                 Ok(Remember::Ready)
             }
             Err(error) => match classify(&error) {
@@ -751,6 +790,8 @@ impl Actor {
             return Ok(Remember::Ready);
         }
         let written = if let TranslationEvidence::Drained(outcome) = &parked.evidence {
+            #[cfg(test)]
+            self.park_at_rendezvous(SettlementBoundary::BeforeHold);
             self.library
                 .store_mut()
                 .put_translation_hold(&parked.work, outcome)
@@ -760,6 +801,8 @@ impl Actor {
         match written {
             Ok(()) => {
                 parked.stored = true;
+                #[cfg(test)]
+                self.park_at_rendezvous(SettlementBoundary::AfterHoldBeforeFinish);
                 Ok(Remember::Ready)
             }
             Err(error) => match classify(&error) {

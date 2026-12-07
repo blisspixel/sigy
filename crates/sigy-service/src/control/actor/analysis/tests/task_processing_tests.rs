@@ -464,6 +464,7 @@ async fn a_receipt_fault_rolls_back_its_job_and_a_restart_admits_the_rest_once()
         task_processing: super::super::super::task::ProcessingPass::default(),
         settlement_clock: super::super::settlement::SettlementClock::system(),
         settlement_override: None,
+        settlement_rendezvous: None,
         settlement_attempts: 0,
     };
     restarted.reconcile_tasks()?;
