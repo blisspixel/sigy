@@ -208,7 +208,10 @@ fn register(directory: &std::path::Path, id: &str, url: &str) -> TestResult {
 }
 
 #[cfg(unix)]
-fn assert_blocked_dispatch_status(directory: &Path, document: &serde_json::Value) -> TestResult {
+fn assert_blocked_dispatch_status(
+    directory: &std::path::Path,
+    document: &serde_json::Value,
+) -> TestResult {
     assert_eq!(document["captures"]["dispatch_available"], false);
     assert_eq!(
         document["captures"]["dispatch_unavailable_reason"],
