@@ -1155,4 +1155,31 @@ mod tests {
         ));
         Ok(())
     }
+
+    #[test]
+    fn atom_entry_id_stays_data_and_preserves_identity_across_title_revision() -> TestResult {
+        let first = parse(
+            &atom(
+                r"<entry><id>https://evil.example/never-fetch</id><title>First edition</title><published>2026-12-06T08:00:00Z</published></entry>",
+            ),
+            None,
+        )?;
+        let revised = parse(
+            &atom(
+                r"<entry><id>https://evil.example/never-fetch</id><title>Corrected edition</title><published>2026-12-06T08:00:00Z</published><updated>2026-12-06T09:00:00Z</updated></entry>",
+            ),
+            None,
+        )?;
+        assert_eq!(first.episodes.len(), 1);
+        assert_eq!(revised.episodes.len(), 1);
+        assert_eq!(first.episodes[0].identity, revised.episodes[0].identity);
+        assert_eq!(first.episodes[0].enclosure_url, None);
+        assert_eq!(revised.episodes[0].enclosure_url, None);
+        assert_eq!(first.episodes[0].title.as_deref(), Some("First edition"));
+        assert_eq!(
+            revised.episodes[0].title.as_deref(),
+            Some("Corrected edition")
+        );
+        Ok(())
+    }
 }

@@ -6,6 +6,7 @@ This folder records primary-source findings, measured experiments, design implic
 
 | Topic | Research note |
 | --- | --- |
+| World-listening desk visual identity and phosphor study | [51. World-listening desk identity study](51-world-listening-desk-identity-study.md) |
 | Maintenance, compatible dependencies, and delivery waves | [50. Maintenance and delivery waves](50-maintenance-and-delivery-waves.md) |
 | World radio discovery and metadata | [01. Internet radio](01-internet-radio.md) |
 | Capture, playback, timing, and formats | [02. Audio and media](02-audio-and-media.md) |
