@@ -67,8 +67,29 @@ pub(in crate::storage) fn transition(
             .ok_or(Error::CaptureIntegrity)?;
     }
     job.updated_ms = recorded;
+    if !previous.is_active() && job.state.is_active() {
+        let generation =
+            u64::try_from(job.version.generation).map_err(|_| Error::CaptureIntegrity)?;
+        let request =
+            crate::storage::resources::ResourceRequest::capture(&job.version.id, generation);
+        if matches!(
+            crate::storage::resources::acquire_in(connection, &request, recorded)?,
+            crate::storage::resources::AcquireOutcome::Exhausted(_)
+        ) {
+            return Err(Error::CaptureCapacity);
+        }
+    }
     connection.execute("UPDATE capture_jobs SET state = ?2, revision = ?3, generation = ?4, updated_ms = ?5 WHERE id = ?1", params![job.version.id, job.state.as_str(), job.version.revision, job.version.generation, recorded])?;
     connection.execute("INSERT INTO capture_events(job_id, revision, generation, previous_state, state, event, reason, recorded_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![job.version.id, job.version.revision, job.version.generation, previous.as_str(), job.state.as_str(), event.as_str(), reason, recorded])?;
+    if previous.is_active() && !job.state.is_active() {
+        crate::storage::resources::release_in(
+            connection,
+            crate::storage::resources::WorkloadClass::Capture,
+            &job.version.id,
+            recorded,
+            reason,
+        )?;
+    }
     Ok(job)
 }
 

@@ -93,6 +93,15 @@ impl Store {
             "UPDATE analysis_jobs SET state = ?3, reason = ?4, finished_ms = ?5 WHERE id = ?1 AND generation = ?2 AND state IN ('running', 'cancelling')",
             params![job.request.id, job.generation, state, reason, finished],
         )?;
+        if changed == 1 {
+            crate::storage::resources::release_in(
+                &tx,
+                crate::storage::resources::WorkloadClass::Recognition,
+                &job.request.id,
+                finished,
+                reason.unwrap_or(state),
+            )?;
+        }
         if changed != 1 {
             return Err(Error::StorageIntegrity);
         }

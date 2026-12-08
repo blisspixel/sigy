@@ -293,14 +293,31 @@ impl Store {
             )
             .optional()?
             .flatten();
-        let cue_deadline: i64 = tx.query_row(
-            "SELECT cue_deadline_ms FROM translation_profiles WHERE id = ?1",
+        let (cue_deadline, memory_bytes, threads): (i64, i64, u32) = tx.query_row(
+            "SELECT cue_deadline_ms, memory_bytes, threads FROM translation_profiles WHERE id = ?1",
             [&request.profile],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;
+        let memory_bytes = u64::try_from(memory_bytes).map_err(|_| Error::StorageIntegrity)?;
         let count = i64::try_from(cues.len()).map_err(|_| Error::StorageIntegrity)?;
         let lease = now + cue_deadline * count + job_pool::LEASE_MARGIN_MS;
         if !job_pool::claim_row(&tx, Family::Translation, id, owner, lease, now)? {
+            return Ok(None);
+        }
+        if matches!(
+            super::resources::acquire_in(
+                &tx,
+                &super::resources::ResourceRequest::translation(
+                    id,
+                    job.generation,
+                    memory_bytes,
+                    threads,
+                    None,
+                ),
+                now,
+            )?,
+            super::resources::AcquireOutcome::Exhausted(_)
+        ) {
             return Ok(None);
         }
         let (attempt, stored_owner) = job_pool::committed_claim(&tx, Family::Translation, id)?;
@@ -690,6 +707,13 @@ fn publish_translation(
     if changed != 1 {
         return Err(Error::StorageIntegrity);
     }
+    super::resources::release_in(
+        tx,
+        super::resources::WorkloadClass::Translation,
+        &job.request.id,
+        finished,
+        reason.unwrap_or(state),
+    )?;
     super::completion_hold::delete_matching(
         tx,
         "translation",

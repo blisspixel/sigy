@@ -280,9 +280,15 @@ pub(super) fn recover(connection: &mut Connection, family: Family, now: i64) -> 
         } else {
             "translation"
         };
+        let class = match (family, job.native) {
+            (Family::Analysis, false) => super::resources::WorkloadClass::Verification,
+            (Family::Analysis, true) => super::resources::WorkloadClass::Recognition,
+            (Family::Translation, _) => super::resources::WorkloadClass::Translation,
+        };
         let unproven: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM native_stop_targets t WHERE t.family = ?1 AND t.job_id = ?2 AND t.generation = ?3 AND NOT EXISTS(SELECT 1 FROM native_stop_completions c WHERE c.family = t.family AND c.job_id = t.job_id AND c.generation = t.generation))", params![stop_family, job.id, job.generation], |row| row.get(0))?;
         if unproven {
             // An old owner disappearing is not proof that its native group drained.
+            super::resources::hold_for_recovery_in(&tx, class, &job.id)?;
             continue;
         }
         tx.execute(
@@ -311,6 +317,7 @@ pub(super) fn recover(connection: &mut Connection, family: Family, now: i64) -> 
         if changed != 1 {
             return Err(Error::StorageIntegrity);
         }
+        super::resources::release_in(&tx, class, &job.id, now, "service-restarted")?;
     }
     tx.commit()?;
     Ok(())

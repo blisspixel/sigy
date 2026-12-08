@@ -249,6 +249,57 @@ impl Player {
     pub(super) fn stop_pending(&self) -> bool {
         self.stop.busy()
     }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn status_pending(&self) -> bool {
+        self.status.busy()
+    }
+
+    #[cfg(test)]
+    pub(super) fn withhold_status_for_test(
+        &mut self,
+        runtime: &tokio::runtime::Runtime,
+        model: &mut Explorer,
+        listen_id: &str,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) -> tokio::sync::oneshot::Receiver<()> {
+        use crate::explorer::state::PlaybackView;
+        use crate::panel::session::PanelSession;
+        let id = listen_id.to_owned();
+        self.adopt(
+            model,
+            self.generation,
+            Update::Hint(SessionHint::Present(PanelSession {
+                listen_id: id.clone(),
+                station_id: "station".into(),
+                revision_id: "revision".into(),
+                state: "running".into(),
+            })),
+            false,
+        );
+        let (begun_tx, begun_rx) = tokio::sync::oneshot::channel();
+        self.status
+            .start(runtime, self.generation, move |send| async move {
+                let _ = begun_tx.send(());
+                let _ = release.await;
+                let _ = send
+                    .send(Update::View(
+                        id.clone(),
+                        Ok(PlaybackView {
+                            id,
+                            state: "running".into(),
+                            format: None,
+                            source_revision: "revision".into(),
+                            failure: None,
+                            started_ms: 0,
+                            completed_ms: None,
+                        }),
+                    ))
+                    .await;
+            });
+        begun_rx
+    }
 }
 
 #[cfg(test)]

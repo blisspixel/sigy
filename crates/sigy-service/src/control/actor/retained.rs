@@ -226,7 +226,7 @@ impl Actor {
             held?;
             return persisted;
         }
-        Ok(())
+        self.schedule()
     }
 
     fn attach_retained(&self, page: &mut RetainedPage) {

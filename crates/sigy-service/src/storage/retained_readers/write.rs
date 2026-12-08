@@ -177,6 +177,18 @@ impl Store {
                 )
             }
         };
+        if matches!(
+            crate::storage::resources::acquire_in(
+                &tx,
+                &crate::storage::resources::ResourceRequest::retained_reader(id, spec.generation),
+                now_ms,
+            )?,
+            crate::storage::resources::AcquireOutcome::Exhausted(_)
+        ) {
+            return Err(Error::InvalidInput(
+                "host resource envelope reached for retained reader",
+            ));
+        }
         insert(&tx, &spec, seek, now_ms)?;
         work.check()?;
         tx.commit()?;
@@ -221,6 +233,13 @@ impl Store {
                 return Ok(());
             }
             tx.execute("UPDATE retained_readers SET state=?2,completion_reason=?3,updated_ms=?4 WHERE id=?1", params![receipt.id(),state,receipt.reason(),now_ms.max(view.updated_ms)])?;
+            crate::storage::resources::release_in(
+                tx,
+                crate::storage::resources::WorkloadClass::RetainedReader,
+                receipt.id(),
+                now_ms.max(view.updated_ms),
+                receipt.reason(),
+            )?;
             Ok(())
         })
     }
@@ -250,6 +269,10 @@ impl Store {
         let work = QueryWork::start(&self.connection, Limits::RETAINED_HISTORY)?;
         let tx = Transaction::new_unchecked(&self.connection, TransactionBehavior::Immediate)?;
         let count = tx.execute("UPDATE retained_readers SET state='recovery_held',recovery_reason='restart-completion-unproven',updated_ms=max(updated_ms,?1) WHERE state IN ('running','cancelling')", [now_ms])?;
+        crate::storage::resources::hold_all_for_recovery_in(
+            &tx,
+            crate::storage::resources::WorkloadClass::RetainedReader,
+        )?;
         work.check()?;
         tx.commit()?;
         work.finish()?;
@@ -271,6 +294,11 @@ impl Store {
             if view.spec.generation != generation { return Err(Error::RequestState); }
             if !matches!(view.state.as_str(), "completed" | "failed") {
                 tx.execute("UPDATE retained_readers SET state='recovery_held',recovery_reason=?2,updated_ms=max(updated_ms,?3) WHERE id=?1",params![id,reason,now_ms])?;
+                crate::storage::resources::hold_for_recovery_in(
+                    tx,
+                    crate::storage::resources::WorkloadClass::RetainedReader,
+                    id,
+                )?;
             }
             Ok(())
         })

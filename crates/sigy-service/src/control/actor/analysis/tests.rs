@@ -521,3 +521,96 @@ async fn a_monitor_pass_queues_one_shared_recognition_and_repeats_nothing() -> T
     );
     Ok(())
 }
+
+#[test]
+fn host_resource_deferral_preserves_fair_turn_and_wakes_on_release() -> TestResult {
+    use crate::storage::resources::{
+        CAPTURE_CPU_MILLI, CAPTURE_MEMORY_BYTES, HostResourcePolicy, LISTEN_MEMORY_BYTES,
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let _entered = runtime.enter();
+    let root = tempfile::tempdir()?;
+    let (sender, mut receiver) = mpsc::channel(16);
+    let mut actor = actor(root.path(), &sender)?;
+    actor.library.store_mut().register_source(
+        "radio:listen",
+        &HttpSource::new(
+            "Listen",
+            "https://example.com/listen",
+            NetworkScope::PublicInternet {},
+        )?,
+    )?;
+
+    // Allow exactly one listen in non-capture headroom while keeping 2 capture slots reserved.
+    let tight = HostResourcePolicy {
+        max_memory_bytes: 2 * CAPTURE_MEMORY_BYTES + LISTEN_MEMORY_BYTES,
+        max_cpu_milli: 2 * CAPTURE_CPU_MILLI + 500,
+        max_worker_slots: 3,
+        max_device_slots: 1,
+        capture_headroom_memory_bytes: 2 * CAPTURE_MEMORY_BYTES,
+        capture_headroom_cpu_milli: 2 * CAPTURE_CPU_MILLI,
+        capture_headroom_worker_slots: 2,
+    };
+    actor.library.store_mut().configure_host_resources(&tight)?;
+
+    // Hold the sole non-capture slot with an active listen.
+    assert!(
+        actor
+            .library
+            .store_mut()
+            .begin_listen("hold-listen", "radio:listen")?
+    );
+
+    // Enqueue a verification job: schedule must defer cleanly without losing the job or failing.
+    actor.library.store_mut().enqueue_verification(
+        "v-deferred",
+        "pin",
+        1,
+        crate::storage::now_ms()?,
+    )?;
+    actor.schedule()?;
+    assert_eq!(
+        actor.library.store().analysis_job("v-deferred")?.state,
+        "queued"
+    );
+    assert!(actor.pool.verification.is_empty());
+
+    // Completing the listen frees non-capture headroom and immediately wakes the deferred job.
+    actor.finish_listen("hold-listen", Ok("wav".into()))?;
+    assert_eq!(
+        actor.library.store().analysis_job("v-deferred")?.state,
+        "running"
+    );
+    assert!(actor.pool.verification.contains_key("v-deferred"));
+
+    // Drain the verification worker cleanly to completion.
+    let (stopping, _) = watch::channel(false);
+    let mut stopped = false;
+    let mut shutdown = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !actor.pool.is_empty() && Instant::now() < deadline {
+        if let Ok(Some(message)) = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_millis(50), receiver.recv()).await
+        }) {
+            dispatch(
+                &mut actor,
+                message,
+                &stopping,
+                &mut stopped,
+                &mut shutdown,
+                Instant::now(),
+            );
+        }
+    }
+    assert_eq!(
+        actor.library.store().analysis_job("v-deferred")?.state,
+        "verified"
+    );
+    assert_eq!(
+        actor.library.store().host_resource_summary()?.active_claims,
+        0
+    );
+    Ok(())
+}

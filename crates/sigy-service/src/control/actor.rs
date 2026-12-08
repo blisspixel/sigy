@@ -816,6 +816,10 @@ impl Actor {
     }
 
     fn apply_segment(&mut self, token: &CaptureVersion, action: SealAction) -> Result<SealReply> {
+        if matches!(action, SealAction::Open) {
+            // Re-check configured free-space threshold before opening each new segment (S-07).
+            recordings::check_free_space(&self.library)?;
+        }
         let store = self.library.store_mut();
         match action {
             SealAction::Connected => Ok(SealReply::Ready(store.connect_recording(token)?)),
@@ -865,15 +869,15 @@ impl Actor {
             Ok(publication) => self
                 .library
                 .store_mut()
-                .publish_recording(&job.version, &publication),
+                .publish_recording(&job.version, &publication)?,
             Err(error) => {
                 // Failed bytes retain their reservation and are not offered for playback.
                 self.library
                     .store_mut()
                     .fail_recording(&job.version, &error)?;
-                Ok(())
             }
         }
+        self.schedule()
     }
 
     fn stop(&mut self) {

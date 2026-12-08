@@ -109,8 +109,40 @@ fn inspect(
             &store.recognition_worker_cost()?,
             &store.missing_recognition_evidence()?,
         ),
+        host_resources(&store.host_resource_summary()?),
     ];
     Ok(DoctorReport { checks })
+}
+
+fn host_resources(summary: &crate::storage::resources::HostResourceSummary) -> DoctorCheck {
+    let policy = summary.policy;
+    let mib = |bytes: u64| bytes / (1024 * 1024);
+    let mut detail = format!(
+        "Configured host envelope: {} MiB memory ({} MiB capture headroom), {} mCPU ({} mCPU headroom), {} worker slots ({} headroom), {} device slots; active: {} MiB, {} mCPU, {} slots ({} claims).",
+        mib(policy.max_memory_bytes),
+        mib(policy.capture_headroom_memory_bytes),
+        policy.max_cpu_milli,
+        policy.capture_headroom_cpu_milli,
+        policy.max_worker_slots,
+        policy.capture_headroom_worker_slots,
+        policy.max_device_slots,
+        mib(summary.total_active.memory_bytes),
+        summary.total_active.cpu_milli,
+        summary.total_active.worker_slots,
+        summary.active_claims,
+    );
+    let state = if summary.recovery_held_claims > 0 {
+        let _ = write!(
+            detail,
+            " {} claim(s) remain recovery-held after unproven restart.",
+            summary.recovery_held_claims
+        );
+        DoctorState::Attention
+    } else {
+        DoctorState::Ok
+    };
+    detail.push_str(" Configured envelope only; not measured host capacity.");
+    check("host_resources", state, detail, None)
 }
 
 fn catalog(view: &Snapshot, intact: bool) -> DoctorCheck {

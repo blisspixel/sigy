@@ -180,6 +180,16 @@ impl Store {
         if !job_pool::claim_row(&transaction, Family::Analysis, id, owner, lease, now)? {
             return Ok(None);
         }
+        if matches!(
+            super::resources::acquire_in(
+                &transaction,
+                &super::resources::ResourceRequest::verification(id, job.generation),
+                now,
+            )?,
+            super::resources::AcquireOutcome::Exhausted(_)
+        ) {
+            return Ok(None);
+        }
         transaction.commit()?;
         Ok(Some((self.analysis_job(id)?, input)))
     }
@@ -269,6 +279,15 @@ impl Store {
         let changed = transaction.execute(
             "UPDATE analysis_jobs SET state = ?3, reason = ?4, verified_bytes = ?5, finished_ms = ?6 WHERE id = ?1 AND generation = ?2 AND state IN ('running', 'cancelling')",
             params![id, generation, state, reason, verified, now.max(job.created_ms)])?;
+        if changed == 1 {
+            super::resources::release_in(
+                &transaction,
+                super::resources::WorkloadClass::Verification,
+                id,
+                now.max(job.created_ms),
+                reason.unwrap_or(state),
+            )?;
+        }
         transaction.commit()?;
         Ok(changed == 1)
     }

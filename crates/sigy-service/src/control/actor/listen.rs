@@ -93,13 +93,14 @@ impl Actor {
     pub(super) fn finish_listen(&mut self, id: &str, result: Result<String>) -> Result<()> {
         self.listen_workers.remove(id);
         match result {
-            Ok(format) => self.library.store_mut().finish_listen(id, &format),
+            Ok(format) => self.library.store_mut().finish_listen(id, &format)?,
             Err(error) if stopped(&error) => self
                 .library
                 .store_mut()
-                .interrupt_listen(id, "listen stopped"),
-            Err(error) => self.library.store_mut().fail_listen(id, &error),
+                .interrupt_listen(id, "listen stopped")?,
+            Err(error) => self.library.store_mut().fail_listen(id, &error)?,
         }
+        self.schedule()
     }
 
     pub(super) fn attach_listen(&self, listen: &mut super::super::ListenView) {
