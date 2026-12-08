@@ -391,3 +391,139 @@ fn parse_errors_are_static_and_diagnostics_are_bounded_ascii() -> Result<(), Str
     assert!(diagnostic.starts_with(r"\u{1b}[31mFORGED\n\r\u{202e}"));
     Ok(())
 }
+
+#[test]
+fn calibration_replay_keeps_frozen_point_rates_and_emits_seeded_intervals() -> Result<(), String> {
+    let partition = Partition::Calibration;
+    let (selection, references, mut candidates) = fixtures(partition)?;
+    // Label every recognized clip with its expected primary language except one miss on hi_in.
+    for candidate in &mut candidates.records {
+        let asset = selection
+            .by_id
+            .get(&candidate.clip_id)
+            .ok_or("missing asset")?;
+        let label = if asset.config == "hi_in" && asset.sentence_group_id == 1087 {
+            "ur"
+        } else {
+            crate::intervals::expected_primary_language(&asset.config).ok_or("config")?
+        };
+        candidate.outcome = Outcome::Recognized {
+            text: "synthetic reference".into(),
+            language: Language::Known {
+                label: label.to_owned(),
+            },
+        };
+    }
+    // Mark one es_419 clip abstained to mirror the 31-clip calibration-32 LID denominator.
+    let es_clip = candidates
+        .records
+        .iter_mut()
+        .find(|record| {
+            selection
+                .by_id
+                .get(&record.clip_id)
+                .is_some_and(|asset| asset.config == "es_419")
+        })
+        .ok_or("missing es_419 clip")?;
+    es_clip.outcome = Outcome::Abstained {
+        reason: "near-silent source".into(),
+    };
+    let report = crate::scoring::score_with_seed(
+        &selection,
+        partition,
+        validate(&selection, partition, references, candidates)?,
+        sha256(b"references"),
+        sha256(b"candidates"),
+        12345,
+    )?;
+    assert_eq!(report.normalization_id, NORMALIZATION_ID);
+    assert_eq!(report.bootstrap_seed, 12345);
+    assert_eq!(report.total.counts.recognized, 31);
+    assert_eq!(report.total.counts.language_expected_matches, 30);
+    let lid_ci = report
+        .total
+        .rate_intervals
+        .language_expected_match
+        .as_ref()
+        .ok_or("missing lid ci")?;
+    assert_eq!((lid_ci.successes, lid_ci.trials), (30, 31));
+    assert!((lid_ci.lower - 0.838).abs() < 0.001);
+    assert!((lid_ci.upper - 0.994).abs() < 0.001);
+    // All 31 recognized clips are exact matches -> point rate 0.0 and degenerate [0.0, 0.0] CI.
+    let rec_cer_ci = report
+        .total
+        .recognized_only_intervals
+        .cer
+        .as_ref()
+        .ok_or("missing cer ci")?;
+    assert_eq!((rec_cer_ci.lower, rec_cer_ci.upper), (0.0, 0.0));
+    Ok(())
+}
+
+#[test]
+fn paired_comparison_scores_shared_clips_and_refuses_mismatched_sets() -> Result<(), String> {
+    let partition = Partition::Calibration;
+    let (selection, references, mut candidates_a) = fixtures(partition)?;
+    let mut candidates_b = candidates_a.clone();
+    // Candidate A has 1 word deletion on every clip; Candidate B matches exactly on every clip.
+    for candidate in &mut candidates_a.records {
+        candidate.outcome = Outcome::Recognized {
+            text: "synthetic".into(),
+            language: Language::Unknown {},
+        };
+    }
+    candidates_b.profile_sha256 = sha256(b"synthetic profile b");
+    let validated_a = validate(&selection, partition, references.clone(), candidates_a)?;
+    let validated_b = validate(&selection, partition, references, candidates_b)?;
+    let report = crate::paired::compare(
+        &selection,
+        partition,
+        &validated_a,
+        &validated_b,
+        crate::paired::PairedDigests {
+            reference: sha256(b"references"),
+            first_candidate: sha256(b"a"),
+            second_candidate: sha256(b"b"),
+        },
+        777,
+    )?;
+    assert_eq!(report.bootstrap_seed, 777);
+    let wer = &report
+        .total
+        .all_clips_missing_output_as_empty
+        .whitespace_wer;
+    assert_eq!(wer.shared_reference_units, 64);
+    assert_eq!(wer.errors_a, 32);
+    assert_eq!(wer.errors_b, 0);
+    assert_eq!(wer.delta_errors, -32);
+    assert_eq!((wer.a_better, wer.tied, wer.b_better), (0, 0, 32));
+    let ci = wer.paired_ci.as_ref().ok_or("missing paired ci")?;
+    assert!((ci.lower - (-0.5)).abs() < 1e-12);
+    assert!((ci.upper - (-0.5)).abs() < 1e-12);
+
+    // Mismatched clip sets must fail closed.
+    let mut trimmed_b = validated_b;
+    let removed = trimmed_b
+        .candidates
+        .keys()
+        .next()
+        .cloned()
+        .ok_or("empty candidates")?;
+    trimmed_b.candidates.remove(&removed);
+    assert!(
+        crate::paired::compare(
+            &selection,
+            partition,
+            &validated_a,
+            &trimmed_b,
+            crate::paired::PairedDigests {
+                reference: sha256(b"references"),
+                first_candidate: sha256(b"a"),
+                second_candidate: sha256(b"b"),
+            },
+            777,
+        )
+        .is_err()
+    );
+    Ok(())
+}

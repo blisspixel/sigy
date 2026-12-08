@@ -1,7 +1,9 @@
 //! Shared offline validation contracts for bounded research tools.
+pub mod intervals;
 pub mod judge_records;
 pub mod judge_scoring;
 pub mod metrics;
+pub mod paired;
 pub mod records;
 pub mod scoring;
 pub mod selection;

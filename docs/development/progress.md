@@ -1,8 +1,29 @@
 # Implementation progress
 
-Updated: 2026-12-07. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
+Updated: 2026-12-08. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
 
 This record holds current state only. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
+
+## 2026-12-08 Wave 4.5 settlement, arrival estimator, and language-scorer hardening (#69, #68, #66)
+
+Catalog schema advances from v54 to v55 (`055-recognition-evidence-failures.sql`). Local IPC stays v59. External spend remains USD 0.
+
+- **Recognizer language evidence settlement (#69, [Decision 0127](../decisions/0127-recognition-evidence-settlement.md)):** Replaced the error-discarding `let _ =` write in `control::actor::analysis::settlement` with a dedicated `RecognitionPhase::Evidence` settlement phase that retries transient `SQLITE_BUSY`/`SQLITE_LOCKED` failures under the shared settlement attempt and deadline caps (3 attempts, 15 seconds), rechecks on uncertain I/O, and on permanent failure or retry exhaustion publishes a `failed` `LanguageEvidence` row, records an immutable row in `recognition_evidence_failures` (schema v55, audited on `Store::open` and preserved through backup/verify/restore), and retains a bounded in-memory fallback count on `Actor` if the catalog itself is unwritable. Surfaced missing or failed recognizer language evidence as `DoctorState::Attention` on `sigy doctor`'s `recognition` check while keeping `DoctorState::Ok` text unchanged when zero failures exist.
+- **Doctor arrival renewal estimator (#68, [Decision 0055](../decisions/0055-recognition-arrival.md)):** Fixed the off-by-one `n / (n - 1)` overestimate in `storage::recognition::arrival::relation()` by comparing exact checked 192-bit integer products for `(n - 1)` inter-arrival intervals across `span_ms` (`audio_us * busy.wall_ms * (n - 1)` vs `span_ms * busy.audio_us * n`), rejecting `jobs < 2`, and adding overflow-free boundary and regular-arrival tests for `n in [2, 3, 5, 10, 11, 256]`.
+- **Offline Linux capture-dispatch snapshot fix:** Stopped `control::snapshot` (offline service-stopped reads) from probing `/proc/self/cgroup` of the non-delegated CLI process on Linux and falsely reporting `containment_blocked` before a delegated service unit exists. Live `Actor::apply_capture_dispatch` continues to enforce `NativeAudioGroup::for_decoder()` inside the service process, and `sigy doctor` continues to report exact containment status directly.
+- **Language scorer statistical intervals, paired comparisons, and locked Unicode identity (#66):** Added `build.rs` to derive `unicode_normalization_version()` from `unicode_normalization::UNICODE_VERSION` plus the locked `Cargo.lock` crate version (`18.0.0 via unicode-normalization 0.1.26`) while keeping `NORMALIZATION_ID` (`nfc17-fixed-white-space-v1`) untouched. Added deterministic `SplitMix64` clip-level bootstrap 95% confidence intervals (WER/CER, chrF++), exact closed-form Wilson 95% binomial intervals (LID and judge sensitivity/FPR/abstention), a `compare` subcommand computing paired bootstrap differences (`delta = candidate - baseline`, failing closed on clip-set mismatch), and non-gating supplementary `loose-v1` and `grapheme-cer-v1` (`unicode-segmentation = "=1.13.3"`) metrics alongside the frozen `nfc17-fixed-white-space-v1` gate. Updated `source_bundle_digest` to cover all 21 scorer source/manifest files. Note: raw Windows calibration-32 prediction archives from `.agents/` are not stored in git; Wave 6 will regenerate and score fresh CPU calibration-32 and paired runs end-to-end with the upgraded scorer.
+- **CI coverage expansion:** Added `storage::recognition::arrival::tests`, `storage::languages::tests`, and `language-scorer` Clippy and test runs to the Unix CI job in `.github/workflows/verify.yml`.
+
+Local Linux verification on this revision (Omarchy Linux 7.3.6, Rust 1.100.1, `cargo-audit` 0.23.0, delegated `systemd --user` cgroup v2):
+- `cargo fmt --all -- --check`, `sh -n scripts/install.sh`, `sh -n scripts/ci-ffmpeg.sh`: passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings`, plus warnings-denied Clippy on `research/experiments/language-scorer` and `research/experiments/local-mt/judge-runner`: passed.
+- `language-scorer`: 21 library tests and 54 binary tests passed; `sigy-judge-runner`: 9 passed, 1 ignored native fixture.
+- `sigy-service --lib` inside a delegated `systemd-run --user` (`DelegateSubgroup=sigy-control`) unit: 797 passed, 0 failed, 4 ignored (plus re-verified 15/15 `storage::languages::tests` and 2/2 `control::dispatch_tests` after final edits).
+- `sigy-xtask` (all tests), `sigy-core` (39 passed), `sigy-test-recognizer` (3 passed single-threaded), `sigy-service` integration tests (`captures` 9, `http_acquisition` 16, `http_redirects` 5, `ledger` 10, `library` 4, `sources`), `sigy` tests (`service` 32 passed / 18 FFmpeg-ignored, `tasks_cli` 2 passed, `journey` 1 passed, `mcp_output_schemas` 4 passed + 1 delegated ignored test passed): passed.
+- `sigy-service --test linux_native delegated_native_contracts -- --ignored --nocapture --test-threads=1`: passed (`threads`, `task-limit`, `cpu`, `memory`, `process admission and cancellation`, `owner SIGKILL`).
+- `cargo build --workspace --exclude sigy-xtask --locked`: passed.
+- `cargo audit --deny warnings` across all six repository lockfiles (1,627 advisories): passed with 0 warnings/vulnerabilities.
+- `cargo verify-media`, `cargo verify-coverage`, and Windows `cargo verify` were not run locally on Linux; Windows `cargo verify`, Ubuntu 26.04, and macOS CI run on the PR before merging. No roadmap stage exit or language qualification is claimed.
 
 ## 2026-12-07 dev-flow roadmap refresh and prerelease checkpoint
 

@@ -90,7 +90,11 @@ jobs:
         run: |
           cargo test --locked -p sigy-service --lib storage::recognition::tests::settlement -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::tests::translation::settlement -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::recognition::arrival::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::languages::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::actor::analysis::tests::settlement_tests::restart_process -- --test-threads=1
+          cargo clippy --manifest-path research/experiments/language-scorer/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path research/experiments/language-scorer/Cargo.toml --locked -- --test-threads=2
       - name: Prepare the disposable Linux user manager
         if: runner.os == 'Linux'
         run: |

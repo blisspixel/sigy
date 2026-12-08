@@ -101,9 +101,13 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         task_cursor: None,
         task_processing: super::super::task::ProcessingPass::default(),
         settlement_clock: super::settlement::SettlementClock::system(),
+        unrecorded_evidence_failures: std::collections::BTreeMap::new(),
         settlement_override: None,
+        evidence_override: None,
+        evidence_fallback_override: None,
         settlement_rendezvous: None,
         settlement_attempts: 0,
+        evidence_attempts: 0,
     })
 }
 

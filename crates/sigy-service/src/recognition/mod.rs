@@ -340,11 +340,20 @@ impl ReapedLocalAsr {
 
     #[cfg(test)]
     pub(crate) fn synthetic_fixture(work: &LocalAsrWork, outcome: LocalAsrOutcome) -> Self {
+        Self::synthetic_fixture_with_languages(work, outcome, Vec::new())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn synthetic_fixture_with_languages(
+        work: &LocalAsrWork,
+        outcome: LocalAsrOutcome,
+        languages: Vec<ChunkLanguage>,
+    ) -> Self {
         Self {
             request: work.job.request.clone(),
             generation: work.job.generation,
             outcome,
-            languages: Vec::new(),
+            languages,
             observations: Vec::new(),
         }
     }

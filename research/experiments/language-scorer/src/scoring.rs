@@ -2,8 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::intervals::{
+    BootstrapInterval, DEFAULT_BOOTSTRAP_SAMPLES, DEFAULT_BOOTSTRAP_SEED, MetricIntervals,
+    RateIntervals, bootstrap_ratio, language_matches_expected, wilson_95,
+};
 use crate::metrics::{
-    MAX_ALIGNMENT_CELLS, Metrics, NORMALIZATION_ID, Rule, alignment_cells, normalize, rule,
+    GRAPHEME_CER_ID, LOOSE_NORMALIZATION_ID, MAX_ALIGNMENT_CELLS, Metric, Metrics,
+    NORMALIZATION_ID, Rule, SupplementaryMetrics, alignment_cells, normalize, rule,
 };
 use crate::records::{Language, Outcome, Validated};
 use crate::selection::{CONFIGS, DATASET_REVISION, MANIFEST_SHA256, Partition, Selection, sha256};
@@ -22,6 +27,9 @@ pub struct Report {
     pub declared_profile_sha256: String,
     pub declared_tuning_partition: Partition,
     pub normalization_id: &'static str,
+    pub supplementary_rules: [&'static str; 2],
+    pub bootstrap_seed: u64,
+    pub bootstrap_samples: usize,
     pub interpretation: &'static str,
     pub limits: &'static str,
     pub total: Aggregate,
@@ -38,6 +46,7 @@ pub struct Counts {
     pub failed: usize,
     pub unsupported: usize,
     pub language_known: usize,
+    pub language_expected_matches: usize,
     pub language_mixed: usize,
     pub language_unknown: usize,
     pub empty_reference: usize,
@@ -47,10 +56,23 @@ pub struct Counts {
 }
 
 #[derive(Default, Serialize)]
+pub struct SupplementaryAggregate {
+    pub loose_v1: Metrics,
+    pub loose_v1_intervals: MetricIntervals,
+    pub grapheme_cer_v1: Metric,
+    pub grapheme_cer_v1_ci: Option<BootstrapInterval>,
+}
+
+#[derive(Default, Serialize)]
 pub struct Aggregate {
     pub counts: Counts,
     pub all_clips_missing_output_as_empty: Metrics,
+    pub all_clips_intervals: MetricIntervals,
     pub recognized_only: Metrics,
+    pub recognized_only_intervals: MetricIntervals,
+    pub rate_intervals: RateIntervals,
+    pub supplementary_all_clips: SupplementaryAggregate,
+    pub supplementary_recognized_only: SupplementaryAggregate,
 }
 
 #[derive(Serialize)]
@@ -69,12 +91,19 @@ pub struct ClipReport {
     pub normalized_candidate: String,
     pub absent_output_scored_as_empty: bool,
     pub metrics: Metrics,
+    pub supplementary: SupplementaryMetrics,
 }
 
 impl Aggregate {
     fn add(&mut self, clip: &ClipReport) {
         self.counts.clips += 1;
         self.all_clips_missing_output_as_empty.add(&clip.metrics);
+        self.supplementary_all_clips
+            .loose_v1
+            .add(&clip.supplementary.loose_v1);
+        self.supplementary_all_clips
+            .grapheme_cer_v1
+            .add(&clip.supplementary.grapheme_cer_v1);
         self.counts.exact_normalized_matches_all_clips += usize::from(clip.metrics.cer.errors == 0);
         if clip.normalized_reference.is_empty() {
             self.counts.empty_reference += 1;
@@ -87,8 +116,18 @@ impl Aggregate {
                 self.counts.exact_normalized_matches_recognized +=
                     usize::from(clip.metrics.cer.errors == 0);
                 self.recognized_only.add(&clip.metrics);
+                self.supplementary_recognized_only
+                    .loose_v1
+                    .add(&clip.supplementary.loose_v1);
+                self.supplementary_recognized_only
+                    .grapheme_cer_v1
+                    .add(&clip.supplementary.grapheme_cer_v1);
                 match language {
-                    Language::Known { .. } => self.counts.language_known += 1,
+                    Language::Known { .. } => {
+                        self.counts.language_known += 1;
+                        self.counts.language_expected_matches +=
+                            usize::from(language_matches_expected(&clip.config, language));
+                    }
                     Language::Mixed { .. } => self.counts.language_mixed += 1,
                     Language::Unknown {} => self.counts.language_unknown += 1,
                 }
@@ -98,9 +137,89 @@ impl Aggregate {
             Outcome::Unsupported { .. } => self.counts.unsupported += 1,
         }
     }
+
+    fn finish_intervals(&mut self, clips: &[&ClipReport], seed: u64) {
+        let recognized: Vec<&ClipReport> = clips
+            .iter()
+            .copied()
+            .filter(|clip| matches!(clip.outcome, Outcome::Recognized { .. }))
+            .collect();
+        self.all_clips_intervals = metric_intervals(clips, seed);
+        self.recognized_only_intervals = metric_intervals(&recognized, seed);
+        self.supplementary_all_clips.loose_v1_intervals = loose_intervals(clips, seed);
+        self.supplementary_all_clips.grapheme_cer_v1_ci = grapheme_ci(clips, seed);
+        self.supplementary_recognized_only.loose_v1_intervals = loose_intervals(&recognized, seed);
+        self.supplementary_recognized_only.grapheme_cer_v1_ci = grapheme_ci(&recognized, seed);
+        self.rate_intervals = RateIntervals {
+            recognized: wilson_95(self.counts.recognized, self.counts.clips),
+            language_known: wilson_95(self.counts.language_known, self.counts.recognized),
+            language_expected_match: wilson_95(
+                self.counts.language_expected_matches,
+                self.counts.recognized,
+            ),
+        };
+    }
 }
 
-/// Validate or score bounded offline artifacts.
+fn metric_intervals(clips: &[&ClipReport], seed: u64) -> MetricIntervals {
+    let cer: Vec<(usize, usize)> = clips
+        .iter()
+        .map(|clip| (clip.metrics.cer.errors, clip.metrics.cer.reference_units))
+        .collect();
+    let wer: Vec<(usize, usize)> = clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.metrics.whitespace_wer.errors,
+                clip.metrics.whitespace_wer.reference_units,
+            )
+        })
+        .collect();
+    MetricIntervals {
+        cer: bootstrap_ratio(&cer, DEFAULT_BOOTSTRAP_SAMPLES, seed),
+        whitespace_wer: bootstrap_ratio(&wer, DEFAULT_BOOTSTRAP_SAMPLES, seed),
+    }
+}
+
+fn loose_intervals(clips: &[&ClipReport], seed: u64) -> MetricIntervals {
+    let cer: Vec<(usize, usize)> = clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.supplementary.loose_v1.cer.errors,
+                clip.supplementary.loose_v1.cer.reference_units,
+            )
+        })
+        .collect();
+    let wer: Vec<(usize, usize)> = clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.supplementary.loose_v1.whitespace_wer.errors,
+                clip.supplementary.loose_v1.whitespace_wer.reference_units,
+            )
+        })
+        .collect();
+    MetricIntervals {
+        cer: bootstrap_ratio(&cer, DEFAULT_BOOTSTRAP_SAMPLES, seed),
+        whitespace_wer: bootstrap_ratio(&wer, DEFAULT_BOOTSTRAP_SAMPLES, seed),
+    }
+}
+
+fn grapheme_ci(clips: &[&ClipReport], seed: u64) -> Option<BootstrapInterval> {
+    let pairs: Vec<(usize, usize)> = clips
+        .iter()
+        .map(|clip| {
+            (
+                clip.supplementary.grapheme_cer_v1.errors,
+                clip.supplementary.grapheme_cer_v1.reference_units,
+            )
+        })
+        .collect();
+    bootstrap_ratio(&pairs, DEFAULT_BOOTSTRAP_SAMPLES, seed)
+}
+
+/// Validate or score bounded offline artifacts using the default recorded bootstrap seed.
 ///
 /// # Errors
 /// Rejects invalid identities, references, partitions, text bounds or evidence.
@@ -110,6 +229,28 @@ pub fn score(
     validated: Validated,
     reference_digest: String,
     candidate_digest: String,
+) -> Result<Report, String> {
+    score_with_seed(
+        selection,
+        partition,
+        validated,
+        reference_digest,
+        candidate_digest,
+        DEFAULT_BOOTSTRAP_SEED,
+    )
+}
+
+/// Validate or score bounded offline artifacts with an explicit recorded bootstrap seed.
+///
+/// # Errors
+/// Rejects invalid identities, references, partitions, text bounds or evidence.
+pub fn score_with_seed(
+    selection: &Selection,
+    partition: Partition,
+    validated: Validated,
+    reference_digest: String,
+    candidate_digest: String,
+    seed: u64,
 ) -> Result<Report, String> {
     let mut clips = prepare_clips(selection, &validated)?;
     let mut total = Aggregate::default();
@@ -125,12 +266,26 @@ pub fn score(
     }
     for clip in &mut clips {
         clip.metrics = Metrics::measured(&clip.normalized_reference, &clip.normalized_candidate);
+        clip.supplementary = SupplementaryMetrics::measured(
+            &clip.config,
+            &clip.normalized_reference,
+            &clip.normalized_candidate,
+            &clip.raw_reference,
+            clip.outcome.text().unwrap_or(""),
+        )?;
         total.add(clip);
         by_language
             .get_mut(&clip.config)
             .ok_or("missing language aggregation rule")?
             .scores
             .add(clip);
+    }
+    let all_refs: Vec<&ClipReport> = clips.iter().collect();
+    total.finish_intervals(&all_refs, seed);
+    for (config, language) in &mut by_language {
+        let lang_refs: Vec<&ClipReport> =
+            clips.iter().filter(|clip| clip.config == *config).collect();
+        language.scores.finish_intervals(&lang_refs, seed);
     }
     Ok(Report {
         schema_version: 1,
@@ -145,7 +300,10 @@ pub fn score(
         declared_profile_sha256: validated.profile_sha256,
         declared_tuning_partition: Partition::Calibration,
         normalization_id: NORMALIZATION_ID,
-        interpretation: "Rates are exact unreduced integer fractions (S+D+I)/reference units, can exceed 1, and are null for zero reference units even with insertions. Counts use per-clip alignment then micro sums. All-clips scores include absent outputs as empty strings; recognized-only scores are conditional and must be read with coverage/outcome counts. Mixed and unknown language labels do not exclude recognized text. Language labels are opaque provider assertions, not validated tags or measured language accuracy. Overall micro scores are descriptive, not a multilingual pass/fail criterion. Raw and normalized text in this report are evaluator-only. Partition checks do not prove worker isolation, prior model exposure, honest tuning declarations or profile contents.",
+        supplementary_rules: [LOOSE_NORMALIZATION_ID, GRAPHEME_CER_ID],
+        bootstrap_seed: seed,
+        bootstrap_samples: DEFAULT_BOOTSTRAP_SAMPLES,
+        interpretation: "Rates are exact unreduced integer fractions (S+D+I)/reference units, can exceed 1, and are null for zero reference units even with insertions. Counts use per-clip alignment then micro sums. All-clips scores include absent outputs as empty strings; recognized-only scores are conditional and must be read with coverage/outcome counts. Mixed and unknown language labels do not exclude recognized text. Language labels are opaque provider assertions, not validated tags or measured language accuracy. Overall micro scores are descriptive, not a multilingual pass/fail criterion. Bootstrap 95 percent intervals resample clips with the recorded fixed seed; Wilson 95 percent intervals report binomial proportion uncertainty. Raw and normalized text in this report are evaluator-only. Partition checks do not prove worker isolation, prior model exposure, honest tuning declarations or profile contents.",
         limits: "2 MiB per input artifact; 8192 UTF-8 bytes, 1024 raw/normalized Unicode scalars and 512 normalized tokens per text; 32000000 alignment cells per run; 2 dynamic-programming rows; no network client, audio/model processing, process launch or file output. Mapped filesystems, reparse points and UNC input paths can cause operating-system network access; this is not network isolation.",
         total,
         by_language,
@@ -155,16 +313,19 @@ pub fn score(
 
 #[must_use]
 pub fn source_bundle_digest() -> String {
-    let files: [(&str, &[u8]); 18] = [
+    let files: [(&str, &[u8]); 21] = [
         ("Cargo.toml", include_bytes!("../Cargo.toml")),
         ("Cargo.lock", include_bytes!("../Cargo.lock")),
+        ("build.rs", include_bytes!("../build.rs")),
         (
             "rust-toolchain.toml",
             include_bytes!("../rust-toolchain.toml"),
         ),
         ("src/main.rs", include_bytes!("main.rs")),
         ("src/lib.rs", include_bytes!("lib.rs")),
+        ("src/intervals.rs", include_bytes!("intervals.rs")),
         ("src/metrics.rs", include_bytes!("metrics.rs")),
+        ("src/paired.rs", include_bytes!("paired.rs")),
         ("src/records.rs", include_bytes!("records.rs")),
         ("src/scoring.rs", include_bytes!("scoring.rs")),
         ("src/selection.rs", include_bytes!("selection.rs")),
@@ -232,6 +393,7 @@ fn prepare_clips(selection: &Selection, validated: &Validated) -> Result<Vec<Cli
             normalized_candidate,
             absent_output_scored_as_empty: candidate.outcome.text().is_none(),
             metrics: Metrics::default(),
+            supplementary: SupplementaryMetrics::default(),
         });
     }
     Ok(clips)

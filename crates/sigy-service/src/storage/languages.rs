@@ -1,6 +1,6 @@
 //! Immutable, bounded language evidence. Worker dispatch is not implemented by this storage boundary.
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, ffi, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -10,12 +10,30 @@ use crate::{
         LANGUAGE_PAGE_SIZE, LanguageEvidence, LanguageMethod, LanguageSpan, MAX_EVIDENCE_BYTES,
         TranscriptReference,
     },
+    recognition::LocalAsrJob,
 };
 
 use super::{Store, analysis::AnalysisRecord, validate_key};
 
 const MAX_CATALOG_EVIDENCE_BYTES: i64 = 64 * 1024 * 1024;
 const MAX_EVIDENCE_TRACKS: i64 = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RecognitionEvidenceFailure {
+    pub job_id: String,
+    pub analysis_id: String,
+    pub analysis_revision: i64,
+    pub transcript_id: String,
+    pub transcript_revision: i64,
+    pub reason: String,
+    pub created_ms: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct MissingEvidenceSummary {
+    pub count: usize,
+    pub latest: Option<RecognitionEvidenceFailure>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LanguagePublication {
@@ -107,6 +125,188 @@ impl Store {
         insert_evidence(&transaction, &evidence, &payload, now)?;
         transaction.commit()?;
         Ok((LanguagePublication::Created, evidence))
+    }
+
+    /// Publish language evidence with bounded retries on transient SQLite busy/locked errors.
+    ///
+    /// Returns the stored evidence on success or the final error after retries are exhausted.
+    /// # Errors
+    /// Returns validation, conflict, capacity, or exhausted database errors without discarding them.
+    pub fn publish_language_evidence_retrying(
+        &mut self,
+        evidence: &LanguageEvidence,
+        now: i64,
+        max_attempts: u32,
+    ) -> Result<(LanguagePublication, LanguageEvidence)> {
+        let attempts = max_attempts.max(1);
+        for attempt in 1..=attempts {
+            match self.publish_language_evidence(evidence.clone(), now) {
+                Ok(saved) => return Ok(saved),
+                Err(error) if attempt < attempts && is_retryable_sqlite(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::StorageIntegrity)
+    }
+
+    /// Durably record a permanent or retry-exhausted recognizer language evidence write failure.
+    ///
+    /// Exact replays for the same job ID and reason succeed idempotently.
+    /// # Errors
+    /// Rejects invalid keys, negative clocks, non-succeeded jobs, or conflicting replays.
+    pub(crate) fn record_recognition_evidence_failure(
+        &mut self,
+        job: &LocalAsrJob,
+        reason: &str,
+        now: i64,
+    ) -> Result<()> {
+        validate_key(&job.request.id, "analysis job ID")?;
+        validate_key(&job.request.analysis_id, "analysis input ID")?;
+        validate_key(reason, "language evidence failure reason")?;
+        if now < 0 || job.state != "succeeded" {
+            return Err(Error::InvalidInput("recognition evidence failure"));
+        }
+        let transcript_revision = job
+            .request
+            .parent_revision
+            .checked_add(1)
+            .ok_or(Error::StorageIntegrity)?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let existing: Option<(String, i64, String, i64, String)> = tx
+            .query_row(
+                "SELECT analysis_id, analysis_revision, transcript_id, transcript_revision, reason FROM recognition_evidence_failures WHERE job_id = ?1",
+                [&job.request.id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        if let Some((
+            analysis_id,
+            analysis_revision,
+            transcript_id,
+            stored_revision,
+            stored_reason,
+        )) = existing
+        {
+            if analysis_id != job.request.analysis_id
+                || analysis_revision != job.request.analysis_revision
+                || transcript_id != job.request.analysis_id
+                || stored_revision != transcript_revision
+                || stored_reason != reason
+            {
+                return Err(Error::InvalidInput(
+                    "recognition evidence failure replay conflicts",
+                ));
+            }
+            tx.commit()?;
+            return Ok(());
+        }
+        tx.execute(
+            "INSERT INTO recognition_evidence_failures(job_id, analysis_id, analysis_revision, transcript_id, transcript_revision, reason, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                job.request.id,
+                job.request.analysis_id,
+                job.request.analysis_revision,
+                job.request.analysis_id,
+                transcript_revision,
+                reason,
+                now
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Count succeeded recognition transcripts with recorded missing/failed recognizer evidence.
+    ///
+    /// A transcript that later received succeeded recognizer evidence is excluded.
+    /// # Errors
+    /// Returns catalog read or integrity errors.
+    pub(crate) fn missing_recognition_evidence(&self) -> Result<MissingEvidenceSummary> {
+        let mut statement = self.connection.prepare(
+            "SELECT job_id, analysis_id, analysis_revision, transcript_id, transcript_revision, reason, created_ms
+             FROM (
+                 SELECT f.job_id, f.analysis_id, f.analysis_revision, f.transcript_id, f.transcript_revision, f.reason, f.created_ms
+                 FROM recognition_evidence_failures f
+                 UNION ALL
+                 SELECT le.id AS job_id, le.analysis_id, le.analysis_revision, le.transcript_id, le.transcript_revision,
+                        coalesce(json_extract(le.payload_json, '$.reason'), 'evidence-write-failed') AS reason, le.created_ms
+                 FROM language_evidence le
+                 WHERE le.transcript_id IS NOT NULL
+                   AND le.transcript_revision IS NOT NULL
+                   AND json_extract(le.payload_json, '$.method.origin') = 'recognizer'
+                   AND json_extract(le.payload_json, '$.outcome') = 'failed'
+             ) missing
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM language_evidence ok
+                 WHERE ok.transcript_id = missing.transcript_id
+                   AND ok.transcript_revision = missing.transcript_revision
+                   AND json_extract(ok.payload_json, '$.method.origin') = 'recognizer'
+                   AND json_extract(ok.payload_json, '$.outcome') = 'succeeded'
+             )
+             ORDER BY created_ms DESC, job_id DESC",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(RecognitionEvidenceFailure {
+                job_id: row.get(0)?,
+                analysis_id: row.get(1)?,
+                analysis_revision: row.get(2)?,
+                transcript_id: row.get(3)?,
+                transcript_revision: row.get(4)?,
+                reason: row.get(5)?,
+                created_ms: row.get(6)?,
+            })
+        })?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut latest = None;
+        for row in rows {
+            let entry = row?;
+            if seen.insert((entry.transcript_id.clone(), entry.transcript_revision))
+                && latest.is_none()
+            {
+                latest = Some(entry);
+            }
+        }
+        Ok(MissingEvidenceSummary {
+            count: seen.len(),
+            latest,
+        })
+    }
+
+    pub(crate) fn audit_recognition_evidence_failures(&self) -> Result<()> {
+        let invalid: bool = self.connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM recognition_evidence_failures f
+                WHERE f.created_ms < 0
+                   OR NOT EXISTS (
+                       SELECT 1 FROM analysis_jobs j
+                       JOIN transcripts t
+                         ON t.id = f.transcript_id
+                        AND t.revision = f.transcript_revision
+                        AND t.job_id = j.id
+                       WHERE j.id = f.job_id
+                         AND j.kind = 'local_asr'
+                         AND j.state = 'succeeded'
+                         AND j.analysis_id = f.analysis_id
+                         AND j.analysis_revision = f.analysis_revision
+                   )
+            )",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid {
+            return Err(Error::CatalogIntegrity);
+        }
+        Ok(())
     }
 
     /// Read historical evidence even when its original recording has expired.
@@ -355,6 +555,40 @@ fn insert_evidence(
         params![evidence.id, evidence.revision, evidence.analysis_id, evidence.analysis_revision,
             evidence.transcript.as_ref().map(|value| &value.id), evidence.transcript.as_ref().map(|value| value.revision), payload, now],
     )?;
+    Ok(())
+}
+
+fn is_retryable_sqlite(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Database(rusqlite::Error::SqliteFailure(sqlite, _))
+            if matches!(
+                sqlite.code,
+                ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// Removes an unused failure table so older fixtures can replay migration 55.
+#[cfg(test)]
+pub(crate) fn revert_055_for_tests(connection: &Connection) -> Result<()> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recognition_evidence_failures')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(());
+    }
+    let used: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM recognition_evidence_failures)",
+        [],
+        |row| row.get(0),
+    )?;
+    if used {
+        return Err(Error::RequestState);
+    }
+    connection.execute_batch("DROP TABLE IF EXISTS recognition_evidence_failures;")?;
     Ok(())
 }
 

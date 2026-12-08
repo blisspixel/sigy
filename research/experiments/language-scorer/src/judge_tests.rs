@@ -391,5 +391,20 @@ fn all_abstained_preserves_both_denominators_and_fails() -> Result<(), String> {
     assert_eq!(arabic.counts.abstained_critical, 5);
     assert_eq!(arabic.counts.abstained_acceptable, 4);
     assert!(!arabic.declared_control_criteria_pass);
+    let sensitivity_ci = arabic
+        .rate_intervals
+        .sensitivity
+        .as_ref()
+        .ok_or("missing sensitivity ci")?;
+    assert_eq!((sensitivity_ci.successes, sensitivity_ci.trials), (0, 5));
+    assert_eq!(sensitivity_ci.lower, 0.0);
+    assert!(sensitivity_ci.upper > 0.0 && sensitivity_ci.upper < 1.0);
+    let abstention_ci = arabic
+        .rate_intervals
+        .abstention_rate
+        .as_ref()
+        .ok_or("missing abstention ci")?;
+    assert_eq!((abstention_ci.successes, abstention_ci.trials), (9, 9));
+    assert!(abstention_ci.lower > 0.5 && (abstention_ci.upper - 1.0).abs() < 1e-12);
     Ok(())
 }

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::intervals::{WilsonInterval, wilson_95};
 use crate::judge_records::{
     CATEGORIES, CalibrationSet, Category, Criteria, JudgmentOutcome, Judgments,
 };
@@ -37,8 +38,16 @@ impl Counts {
 }
 
 #[derive(Default, Serialize)]
+pub struct JudgeRateIntervals {
+    pub sensitivity: Option<WilsonInterval>,
+    pub false_positive_rate: Option<WilsonInterval>,
+    pub abstention_rate: Option<WilsonInterval>,
+}
+
+#[derive(Default, Serialize)]
 pub struct LanguageReport {
     pub counts: Counts,
+    pub rate_intervals: JudgeRateIntervals,
     pub by_category: BTreeMap<Category, Counts>,
     pub checks: BTreeMap<&'static str, bool>,
     pub declared_control_criteria_pass: bool,
@@ -57,10 +66,21 @@ impl LanguageReport {
         let false_positive_rate = criteria
             .maximum_false_positive_rate
             .at_most(self.counts.false_positive, self.counts.expected_acceptable);
-        let abstention_rate = criteria.maximum_abstention_rate.at_most(
-            self.counts.abstained_critical + self.counts.abstained_acceptable,
-            self.counts.controls,
-        );
+        let abstained = self.counts.abstained_critical + self.counts.abstained_acceptable;
+        let abstention_rate = criteria
+            .maximum_abstention_rate
+            .at_most(abstained, self.counts.controls);
+        self.rate_intervals = JudgeRateIntervals {
+            sensitivity: wilson_95(
+                self.counts.true_positive as usize,
+                self.counts.expected_critical as usize,
+            ),
+            false_positive_rate: wilson_95(
+                self.counts.false_positive as usize,
+                self.counts.expected_acceptable as usize,
+            ),
+            abstention_rate: wilson_95(abstained as usize, self.counts.controls as usize),
+        };
         self.checks = BTreeMap::from([
             ("category_coverage", category_coverage),
             ("sensitivity", sensitivity),

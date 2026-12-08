@@ -720,6 +720,182 @@ async fn a_stored_translation_hold_publishes_after_restart() -> TestResult {
     Ok(())
 }
 
+fn succeeded_with_language(
+    work: &crate::recognition::LocalAsrWork,
+    code: &str,
+) -> Result<ReapedLocalAsr> {
+    let chunk = work
+        .input
+        .chunks
+        .first()
+        .ok_or(Error::StorageIntegrity)?
+        .clone();
+    let duration = chunk.end_us.saturating_sub(chunk.start_us);
+    let output = RecognitionOutput {
+        profile_sha256: work.job.request.profile_sha256.clone(),
+        manifest_sha256: work.job.manifest_sha256.clone(),
+        coverages: vec![RecognitionCoverage {
+            ordinal: 0,
+            interval_ordinal: chunk.interval_ordinal,
+            start_us: chunk.start_us,
+            end_us: chunk.end_us,
+            source_sha256: chunk.source_sha256.clone(),
+            decoded_sha256: "c".repeat(64),
+            sample_rate: 16_000,
+            sample_count: duration.saturating_mul(16_000) / 1_000_000,
+        }],
+        cues: vec![RecognitionCue {
+            ordinal: 0,
+            start_us: chunk.start_us,
+            end_us: chunk.end_us,
+            script: "eau".into(),
+        }],
+    };
+    let languages = vec![crate::recognition::ChunkLanguage {
+        ordinal: 0,
+        interval_ordinal: chunk.interval_ordinal,
+        start_us: chunk.start_us,
+        end_us: chunk.end_us,
+        code: code.to_owned(),
+    }];
+    Ok(ReapedLocalAsr::synthetic_fixture_with_languages(
+        work,
+        LocalAsrOutcome::Succeeded(output),
+        languages,
+    ))
+}
+
+#[tokio::test]
+async fn evidence_write_busy_retries_and_stores_recognizer_language_evidence() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (sender, _receiver) = mpsc::channel(4);
+    let mut actor = actor(root.path(), &sender)?;
+    let work = claimed(&mut actor)?;
+    let reaped = succeeded_with_language(&work, "fr")?;
+    actor.evidence_override = Some(SettlementOverride::Busy);
+    assert_eq!(actor.park_recognition(work, reaped)?, Step::Pending);
+    assert_eq!(
+        actor.library.store().local_asr_job("asr")?.state,
+        "succeeded"
+    );
+    assert_eq!(actor.pool.recognition_slots.len(), 1);
+    assert_eq!(actor.pool.recognition_evidence_tries("asr"), Some(1));
+    assert_eq!(actor.evidence_attempts, 1);
+    assert!(matches!(
+        actor.library.store().language_evidence("asr", 1),
+        Err(Error::NotFound)
+    ));
+    actor.evidence_override = None;
+    actor.drive_settlement()?;
+    assert!(actor.pool.recognition_slots.is_empty());
+    let stored = actor.library.store().language_evidence("asr", 1)?;
+    assert_eq!(stored.outcome, "succeeded");
+    assert_eq!(stored.method.origin, "recognizer");
+    assert_eq!(stored.spans.len(), 1);
+    assert_eq!(stored.spans[0].languages[0].tag, "fr");
+    assert_eq!(
+        actor.library.store().missing_recognition_evidence()?.count,
+        0
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn permanent_evidence_write_failure_records_failed_evidence_and_doctor_attention()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let (sender, _receiver) = mpsc::channel(4);
+    let mut actor = actor(root.path(), &sender)?;
+    let work = claimed(&mut actor)?;
+    let reaped = succeeded_with_language(&work, "en")?;
+    actor.evidence_override = Some(SettlementOverride::Constraint);
+    assert_eq!(actor.park_recognition(work, reaped)?, Step::Exhausted);
+    assert!(actor.pool.recognition_slots.is_empty());
+    assert_eq!(actor.evidence_attempts, 1);
+    assert_eq!(
+        actor.library.store().local_asr_job("asr")?.state,
+        "succeeded"
+    );
+    let evidence = actor.library.store().language_evidence("asr", 1)?;
+    assert_eq!(evidence.outcome, "failed");
+    assert_eq!(evidence.reason.as_deref(), Some("evidence-write-database"));
+    assert_eq!(evidence.spans, []);
+    let missing = actor.library.store().missing_recognition_evidence()?;
+    assert_eq!(missing.count, 1);
+    let latest = missing.latest.ok_or("missing latest failure")?;
+    assert_eq!(latest.job_id, "asr");
+    assert_eq!(latest.reason, "evidence-write-database");
+    let doctor = crate::control::doctor::apply(actor.library.store())?
+        .doctor
+        .ok_or("doctor")?;
+    let check = doctor
+        .checks
+        .iter()
+        .find(|item| item.name == "recognition")
+        .ok_or("recognition check")?;
+    assert_eq!(check.state, crate::control::DoctorState::Attention);
+    assert!(
+        check
+            .detail
+            .contains("missing recognizer language evidence")
+    );
+    assert!(check.detail.contains("asr"));
+    assert!(check.detail.contains("evidence-write-database"));
+    // Survives catalog reopen and audit.
+    let catalog_path = root.path().join("catalog.sqlite3");
+    drop(actor);
+    let reopened = crate::storage::Store::open(&catalog_path)?;
+    assert_eq!(reopened.missing_recognition_evidence()?.count, 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn busy_exhaustion_on_evidence_write_records_visible_missing_evidence() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (sender, _receiver) = mpsc::channel(4);
+    let mut actor = actor(root.path(), &sender)?;
+    let work = claimed(&mut actor)?;
+    let reaped = succeeded_with_language(&work, "fr")?;
+    actor.evidence_override = Some(SettlementOverride::Busy);
+    assert_eq!(actor.park_recognition(work, reaped)?, Step::Pending);
+    actor.drive_settlement()?;
+    assert_eq!(actor.pool.recognition_evidence_tries("asr"), Some(2));
+    actor.drive_settlement()?;
+    assert!(actor.pool.recognition_slots.is_empty());
+    assert_eq!(actor.evidence_attempts, 3);
+    let missing = actor.library.store().missing_recognition_evidence()?;
+    assert_eq!(missing.count, 1);
+    assert_eq!(
+        missing.latest.as_ref().map(|item| item.reason.as_str()),
+        Some("evidence-write-busy")
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn unwritable_fallback_keeps_evidence_failure_visible_in_actor_doctor() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let (sender, _receiver) = mpsc::channel(4);
+    let mut actor = actor(root.path(), &sender)?;
+    let work = claimed(&mut actor)?;
+    let reaped = succeeded_with_language(&work, "fr")?;
+    actor.evidence_override = Some(SettlementOverride::Constraint);
+    actor.evidence_fallback_override = Some(SettlementOverride::Busy);
+    assert_eq!(actor.park_recognition(work, reaped)?, Step::Exhausted);
+    assert!(actor.unrecorded_evidence_failures.contains_key("asr"));
+    let snapshot = actor.apply(crate::control::Operation::Doctor {})?;
+    let doctor = snapshot.doctor.ok_or("doctor")?;
+    let check = doctor
+        .checks
+        .iter()
+        .find(|item| item.name == "recognition")
+        .ok_or("recognition check")?;
+    assert_eq!(check.state, crate::control::DoctorState::Attention);
+    assert!(check.detail.contains("failed without a durable record"));
+    assert!(check.detail.contains("asr"));
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_finish_without_a_hold_still_publishes_the_cue() -> TestResult {
     let root = tempfile::tempdir()?;
