@@ -28,6 +28,7 @@ fn admit_tasks(actor: &mut Actor, count: u32) -> Result<()> {
             total_audio_seconds: 60,
             recognition_profile: None,
             translation_profile: None,
+            translation_target: None,
             capture: None,
         },
         now,

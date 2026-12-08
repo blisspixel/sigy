@@ -5,8 +5,9 @@ use rusqlite::{Connection, Row, params, types::ValueRef};
 use super::{Heard, MonitorTerm, QueryWork, micros};
 use crate::{
     Error, Result,
-    monitor::{MATCH_PAGE, searches_english, term_matches},
+    monitor::{MATCH_PAGE, searches_translation, term_matches},
     task::TaskCitation,
+    translation::DEFAULT_TARGET,
 };
 
 const VALUE_BYTES: usize = 4_096;
@@ -78,16 +79,21 @@ impl<'a> Matching<'a> {
         source: &str,
         recording: &str,
         heard: &Heard,
-        translation: Option<i64>,
+        translation: Option<(i64, &str)>,
     ) -> Result<()> {
         if self.more || !self.available() {
             return Ok(());
         }
+        let translation_revision = translation.map(|(rev, _)| rev);
+        let translation_target = translation.map_or(DEFAULT_TARGET, |(_, target)| target);
         let mut statement = connection.prepare(
             "SELECT c.ordinal, c.start_us, c.end_us, CASE WHEN typeof(c.script) = 'text' AND length(CAST(c.script AS BLOB)) BETWEEN 1 AND 4096 THEN c.script END, CASE WHEN e.english IS NULL OR (typeof(e.english) = 'text' AND length(CAST(e.english AS BLOB)) BETWEEN 1 AND 4096) THEN e.english END, typeof(e.english), length(CAST(e.english AS BLOB)) FROM transcript_cues c LEFT JOIN translation_cues e ON e.transcript_id = c.transcript_id AND e.transcript_revision = c.revision AND e.revision = ?3 AND e.ordinal = c.ordinal AND e.state = 'translated' WHERE c.transcript_id = ?1 AND c.revision = ?2 ORDER BY c.ordinal",
         )?;
-        let mut rows =
-            statement.query(params![heard.transcript_id, heard.revision, translation])?;
+        let mut rows = statement.query(params![
+            heard.transcript_id,
+            heard.revision,
+            translation_revision
+        ])?;
         loop {
             if !self.available() {
                 break;
@@ -124,7 +130,7 @@ impl<'a> Matching<'a> {
             self.text_bytes = total;
             let matched = self.terms.iter().any(|term| {
                 term_matches(&term.text, script)
-                    || (searches_english(&term.language)
+                    || (searches_translation(&term.language, translation_target)
                         && english.is_some_and(|value| term_matches(&term.text, value)))
             });
             if !matched {
@@ -145,7 +151,7 @@ impl<'a> Matching<'a> {
                 recording_id: recording.into(),
                 transcript_id: heard.transcript_id.clone(),
                 transcript_revision: heard.revision,
-                translation_revision: translation,
+                translation_revision,
                 cue_ordinal: ordinal,
                 start_us: start,
                 end_us: end,

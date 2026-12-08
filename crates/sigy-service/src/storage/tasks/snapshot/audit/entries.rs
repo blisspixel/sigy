@@ -195,9 +195,13 @@ fn validate_translation(
         .is_some_and(|s| s.job_state.as_deref() == Some("succeeded"))
     {
         let translated = job(snapshot, entry.ordinal, "translation")?;
+        let target = translated
+            .target
+            .as_deref()
+            .unwrap_or(crate::translation::DEFAULT_TARGET);
         let result:Option<(i64,u32,u32,i64)>=connection.query_row(
-            "SELECT revision,cue_count,translated_count,created_ms FROM translations WHERE job_id=?1 AND job_generation=?2 AND transcript_id=?3 AND transcript_revision=?4 AND profile_sha256=?5 AND target='en'",
-            params![translated.job_id,translated.observed_generation,transcript,revision,translated.profile_sha256],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+            "SELECT revision,cue_count,translated_count,created_ms FROM translations WHERE job_id=?1 AND job_generation=?2 AND transcript_id=?3 AND transcript_revision=?4 AND profile_sha256=?5 AND target=?6",
+            params![translated.job_id,translated.observed_generation,transcript,revision,translated.profile_sha256,target],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
         ).optional()?;
         match result {
             Some((revision, cues, done, created))

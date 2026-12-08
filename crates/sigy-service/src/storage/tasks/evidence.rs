@@ -65,13 +65,13 @@ fn heard(connection: &Connection, job: &str) -> Result<Option<Heard>> {
     }))
 }
 
-/// Revision, cue count and translated count published by one translation job.
-fn translated(connection: &Connection, job: &str) -> Result<Option<(i64, u32, u32)>> {
+/// Revision, target, cue count and translated count published by one translation job.
+fn translated(connection: &Connection, job: &str) -> Result<Option<(i64, String, u32, u32)>> {
     Ok(connection
         .query_row(
-            "SELECT revision, cue_count, translated_count FROM translations WHERE job_id = ?1",
+            "SELECT revision, target, cue_count, translated_count FROM translations WHERE job_id = ?1",
             [job],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
         .optional()?)
 }
@@ -382,17 +382,19 @@ impl Store {
             &entry.source_revision,
             recording,
             &heard,
-            translation,
+            translation
+                .as_ref()
+                .map(|(rev, target)| (*rev, target.as_str())),
         )
     }
 
-    /// The translation revision this task's job published, or why there is none yet.
+    /// The translation revision and target this task's job published, or why there is none yet.
     fn translated_entry(
         &self,
         step: &TaskProcessingStep,
         entry: &mut TaskEvidenceEntry,
         draft: &mut Draft,
-    ) -> Result<Option<i64>> {
+    ) -> Result<Option<(i64, String)>> {
         let (Some(job), Some(state)) = (&step.job_id, &step.job_state) else {
             draft.reason("translation-skipped");
             return Ok(None);
@@ -405,7 +407,7 @@ impl Store {
             draft.reason(format!("translation-{state}"));
             return Ok(None);
         }
-        let Some((revision, cues, done)) = translated(&self.connection, job)? else {
+        let Some((revision, target, cues, done)) = translated(&self.connection, job)? else {
             draft.reason("no-translation");
             return Ok(None);
         };
@@ -415,7 +417,7 @@ impl Store {
         if done < cues {
             draft.reason("untranslated-cues");
         }
-        Ok(Some(revision))
+        Ok(Some((revision, target)))
     }
 }
 

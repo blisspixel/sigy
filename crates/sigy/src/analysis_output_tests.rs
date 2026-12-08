@@ -14,6 +14,7 @@ fn translation() -> TranslationPage {
         job_id: "translation".into(),
         profile: "cpu".into(),
         profile_sha256: "ab".repeat(32),
+        target: "en".into(),
         cue_count: 3,
         translated_count: 1,
         amount_usd: "0.000000".into(),
@@ -75,6 +76,15 @@ fn translation_output_keeps_scripts_times_and_untranslated_reasons_without_contr
     assert!(text.contains("--transcript-revision 2 --revision 3 --after 2"));
     assert!(text.contains("unreviewed"));
     assert_eq!(page, original, "presentation changed stored evidence");
+
+    let mut fr_ca = translation();
+    fr_ca.target = "fr-CA".into();
+    let mut fr_out = Vec::new();
+    render_recognition(&mut fr_out, &RecognitionView::Translation { page: fr_ca })?;
+    let fr_text = String::from_utf8(fr_out)?;
+    assert!(fr_text.contains("| target fr-CA |"));
+    assert!(fr_text.contains("Machine translation into fr-CA, unreviewed."));
+    assert!(fr_text.contains("    fr-CA: Reports about a dam"));
     Ok(())
 }
 
@@ -87,6 +97,7 @@ fn a_queued_translation_is_not_reported_as_a_completed_transcript() -> TestResul
             transcript_revision: 2,
             profile: "cpu".into(),
             profile_sha256: "ab".repeat(32),
+            target: "en".into(),
         },
         generation: 4,
         state: "queued".into(),

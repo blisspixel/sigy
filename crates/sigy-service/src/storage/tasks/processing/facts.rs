@@ -117,12 +117,14 @@ impl Store {
                 translation_recorded,
             });
         }
+        let translation_target = grant.spec.effective_translation_target().to_owned();
         Ok(Some(ProcessingFacts {
             task_id: id.to_owned(),
             hold,
             remaining_audio_us: grant.spec.maximum_audio_us().saturating_sub(charged),
             recognition_profile: grant.spec.recognition_profile,
             translation_profile: grant.spec.translation_profile,
+            translation_target,
             captures,
         }))
     }

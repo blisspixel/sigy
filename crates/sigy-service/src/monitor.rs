@@ -48,6 +48,10 @@ pub struct MonitorSpec {
     pub recognition_profile: Option<String>,
     #[serde(default)]
     pub translation_profile: Option<String>,
+    /// Canonical BCP 47 target language tag for automatic translation.
+    /// Absent means `en`, preserving the serialized identity of old versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     /// Explicit bounds for newly created monitor-owned recording schedules.
     /// Absent preserves the serialized identity and independent schedules of old versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -166,7 +170,25 @@ impl MonitorSpec {
         {
             validate_key(profile, "monitor profile")?;
         }
+        if let Some(target) = &self.translation_target {
+            if self.translation_profile.is_none() {
+                return Err(Error::InvalidInput(
+                    "monitor translation target requires a translation profile",
+                ));
+            }
+            if !crate::translation::target_valid(target) {
+                return Err(Error::InvalidInput("monitor translation target"));
+            }
+        }
         Ok(())
+    }
+
+    /// Effective translation target for this monitor version, defaulting to `en`.
+    #[must_use]
+    pub fn effective_translation_target(&self) -> &str {
+        self.translation_target
+            .as_deref()
+            .unwrap_or(crate::translation::DEFAULT_TARGET)
     }
 
     /// The version identity: a hash of the canonical specification.
@@ -352,7 +374,15 @@ pub fn term_matches(term: &str, text: &str) -> bool {
 /// translation and the original; other terms only with the original script; `und` with both.
 #[must_use]
 pub fn searches_english(language: &str) -> bool {
-    matches!(language, "en" | "und")
+    searches_translation(language, crate::translation::DEFAULT_TARGET)
+}
+
+/// Whether a monitor term in `term_language` should also match translated text in `target`.
+/// `und` matches any target; otherwise the term's language must accept `target` (e.g. `fr`
+/// matches `fr` and `fr-CA`, `en` matches `en`).
+#[must_use]
+pub fn searches_translation(term_language: &str, target: &str) -> bool {
+    term_language == "und" || crate::archive::ArchiveQuery::language_accepts(term_language, target)
 }
 
 /// Stage counts for one followed source in one window. Each stage is counted on its own;
@@ -431,6 +461,8 @@ pub struct PassageMatch {
     pub field: String,
     pub original: String,
     pub translation_revision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     pub english: Option<String>,
 }
 
@@ -479,6 +511,8 @@ pub struct FindingPage {
     pub transcript_id: String,
     pub transcript_revision: i64,
     pub translation_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     pub cue_ordinal: u32,
     pub original: FindingOriginal,
     pub recording_id: String,
@@ -500,6 +534,8 @@ pub struct BriefingMember {
     pub finding_id: String,
     pub group_ordinal: u32,
     pub original_script: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     pub english: Option<String>,
     pub untranslated_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

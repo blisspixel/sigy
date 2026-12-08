@@ -47,6 +47,7 @@ fn fresh_scope(
     scope: &MonitorJobScope<'_>,
     profile: &str,
     hash: &str,
+    target: Option<&str>,
     stage: &str,
     now: i64,
 ) -> Result<()> {
@@ -73,7 +74,7 @@ fn fresh_scope(
     if paused(connection, scope.monitor_id)? {
         return Err(Error::Analysis("monitor-paused"));
     }
-    check_profile(connection, &policy.spec, profile, hash, stage)?;
+    check_profile(connection, &policy.spec, profile, hash, target, stage)?;
     let (source, starts, decoded, retained): (String, i64, Option<i64>, String) = connection.query_row("SELECT c.source_revision, c.starts_ms, r.decoded_microseconds, r.storage_state FROM capture_jobs c JOIN recordings r ON r.id = c.id WHERE c.id = ?1 AND c.state = 'completed'", [scope.recording_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))).optional()?.ok_or(Error::NotFound)?;
     if !active_sources(connection, &policy)?.contains(&source) {
         return Err(Error::Analysis("monitor-source-not-followed"));
@@ -114,6 +115,7 @@ fn check_profile(
     policy: &crate::monitor::MonitorSpec,
     profile: &str,
     hash: &str,
+    target: Option<&str>,
     stage: &str,
 ) -> Result<()> {
     let (configured, sql) = if stage == "recognition" {
@@ -122,6 +124,9 @@ fn check_profile(
             "SELECT profile_sha256 FROM recognition_profiles WHERE id = ?1",
         )
     } else {
+        if target != Some(policy.effective_translation_target()) {
+            return Err(Error::Analysis("monitor-profile-changed"));
+        }
         (
             &policy.translation_profile,
             "SELECT profile_sha256 FROM translation_profiles WHERE id = ?1",
@@ -170,6 +175,7 @@ impl Store {
             scope,
             &request.profile,
             &request.profile_sha256,
+            None,
             "recognition",
             now,
         )?;
@@ -207,6 +213,7 @@ impl Store {
             scope,
             &request.profile,
             &request.profile_sha256,
+            Some(&request.target),
             "translation",
             now,
         )?;

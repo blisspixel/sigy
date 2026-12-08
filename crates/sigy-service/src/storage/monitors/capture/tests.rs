@@ -22,6 +22,7 @@ fn spec(daily: u32, total: u64, bytes: u64) -> MonitorSpec {
         total_audio_seconds: 3600,
         recognition_profile: None,
         translation_profile: None,
+        translation_target: None,
         capture: Some(MonitorCaptureBounds {
             daily_seconds: daily,
             total_seconds: total,

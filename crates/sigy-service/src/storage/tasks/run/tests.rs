@@ -34,6 +34,7 @@ fn fixture(path: &std::path::Path) -> Result<Store> {
             total_audio_seconds: 60,
             recognition_profile: None,
             translation_profile: None,
+            translation_target: None,
             capture: None,
         },
         1,

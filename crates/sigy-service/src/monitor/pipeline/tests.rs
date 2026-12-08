@@ -21,6 +21,7 @@ fn facts() -> Facts {
         used_total_us: 0,
         recognition_profile: Some("asr".into()),
         translation_profile: Some("mt".into()),
+        translation_target: "en".into(),
         candidates: Vec::new(),
         recognized: Vec::new(),
     }
@@ -116,6 +117,7 @@ fn translation_follows_only_recognized_text() {
             analysis_id: pin_id("text"),
             transcript_revision: 2,
             profile: "mt".into(),
+            target: "en".into(),
         }
     );
     assert_eq!(

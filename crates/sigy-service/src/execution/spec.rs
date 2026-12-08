@@ -10,7 +10,10 @@ use crate::{
         block_language_valid, is_sha256, sha256_hex,
     },
     storage::validate_key,
-    translation::{HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, MAX_CUE_DEADLINE_MS, languages_valid},
+    translation::{
+        DEFAULT_TARGET, HY_MT2_DIRECTED, HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, MAX_CUE_DEADLINE_MS,
+        languages_valid, target_valid, targets_valid,
+    },
 };
 
 pub(crate) const SPEC_VERSION: &str = "sigy-task-spec-v1";
@@ -132,6 +135,10 @@ pub(crate) struct TranslationParams {
     pub source_language: Option<String>,
     /// The profile's declared source languages, canonical and comma separated.
     pub declared_languages: String,
+    /// The profile's declared target languages for directed templates.
+    /// Absent for legacy `hy-mt2-plain-v1` English-only specs so their canonical hash stays intact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_targets: Option<String>,
     pub target: String,
     pub threads: u32,
 }
@@ -335,7 +342,10 @@ fn params_valid(params: &TaskParams) -> bool {
                 .as_deref()
                 .is_none_or(block_language_valid)
                 && languages_valid(&params.declared_languages)
-                && params.target == "en"
+                && target_valid(&params.target)
+                && params.declared_targets.as_deref().is_none_or(|targets| {
+                    targets_valid(targets) && targets.split(',').any(|tag| tag == params.target)
+                })
                 && (1..=MAX_WORKER_THREADS).contains(&params.threads)
         }
     }
@@ -368,10 +378,20 @@ fn execution_valid(spec: &TaskSpec) -> bool {
             )
         }
         TaskParams::Translation(params) => {
-            if spec.engine != LLAMA_CPP_COMPLETION
-                || spec.template != HY_MT2_PLAIN
-                || limits.decoder.is_some()
-            {
+            let template_ok = match spec.template.as_str() {
+                HY_MT2_PLAIN => {
+                    params.target == DEFAULT_TARGET
+                        && params
+                            .declared_targets
+                            .as_deref()
+                            .is_none_or(|targets| targets == DEFAULT_TARGET)
+                }
+                HY_MT2_DIRECTED => params.declared_targets.as_deref().is_some_and(|targets| {
+                    targets_valid(targets) && targets.split(',').any(|tag| tag == params.target)
+                }),
+                _ => false,
+            };
+            if spec.engine != LLAMA_CPP_COMPLETION || !template_ok || limits.decoder.is_some() {
                 return false;
             }
             (

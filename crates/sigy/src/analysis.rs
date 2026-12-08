@@ -97,7 +97,7 @@ pub enum AnalysisCommand {
         #[command(subcommand)]
         command: ProfileCommand,
     },
-    /// Translate a recognized transcript into English with a local profile. Runs in the service.
+    /// Translate a recognized transcript into a declared target language with a local profile. Runs in the service.
     Translate {
         /// Job ID. Repeating the same request returns the same job and never reruns it.
         id: String,
@@ -110,14 +110,20 @@ pub enum AnalysisCommand {
         /// Translation profile ID.
         #[arg(long)]
         profile: String,
+        /// Canonical BCP 47 target language tag, such as en or fr-CA. Defaults to en.
+        #[arg(long)]
+        target: Option<String>,
     },
-    /// Show original and English text side by side. Machine translation, unreviewed.
+    /// Show original and translated text side by side. Machine translation, unreviewed.
     Translation {
         id: String,
         #[arg(long)]
         transcript_revision: Option<i64>,
         #[arg(long)]
         revision: Option<i64>,
+        /// Canonical BCP 47 target language tag, such as en or fr-CA. Defaults to en when revision is omitted.
+        #[arg(long)]
+        target: Option<String>,
         #[arg(long)]
         after: Option<u32>,
     },
@@ -149,6 +155,10 @@ pub enum TranslationProfileCommand {
         /// Other detected languages are left untranslated with a reason.
         #[arg(long)]
         languages: String,
+        /// Target BCP 47 language tags the profile declares, comma-separated, such as en or en,fr-CA.
+        /// Defaults to en. Non-English target sets select the directed template.
+        #[arg(long)]
+        targets: Option<String>,
         #[arg(long)]
         threads: Option<u32>,
         /// Committed-memory ceiling for one translator process, in MiB.
@@ -291,21 +301,25 @@ impl AnalysisCommand {
                 input,
                 transcript_revision,
                 profile,
+                target,
             } => AnalysisOperation::Translate {
                 id: id.clone(),
                 input: input.clone(),
                 transcript_revision: *transcript_revision,
                 profile: profile.clone(),
+                target: target.clone(),
             },
             Self::Translation {
                 id,
                 transcript_revision,
                 revision,
+                target,
                 after,
             } => AnalysisOperation::Translation {
                 id: id.clone(),
                 transcript_revision: *transcript_revision,
                 revision: *revision,
+                target: target.clone(),
                 after: *after,
             },
             Self::TranslationProfile { command } => AnalysisOperation::TranslationProfile {
@@ -326,24 +340,34 @@ impl TranslationProfileCommand {
                 executable,
                 model,
                 languages,
+                targets,
                 threads,
                 memory_mib,
                 cue_deadline_seconds,
             } => {
-                let profile = sigy_service::recognizer::translate::describe_translation_profile(
-                    id,
-                    &std::path::absolute(runtime_dir)?,
-                    executable,
-                    &std::path::absolute(model)?,
-                    languages,
-                    threads.unwrap_or_else(default_threads),
-                    memory_mib
-                        .checked_mul(1024 * 1024)
-                        .ok_or("memory limit is too large")?,
-                    cue_deadline_seconds
-                        .checked_mul(1000)
-                        .ok_or("deadline is too large")?,
-                )?;
+                let runtime_abs = std::path::absolute(runtime_dir)?;
+                let model_abs = std::path::absolute(model)?;
+                let target_list = targets
+                    .as_deref()
+                    .unwrap_or(sigy_service::translation::DEFAULT_TARGET);
+                let profile =
+                    sigy_service::recognizer::translate::describe_translation_profile_for_targets(
+                        &sigy_service::recognizer::translate::TranslationProfileDraft {
+                            id,
+                            runtime_dir: &runtime_abs,
+                            executable,
+                            model: &model_abs,
+                            languages,
+                            targets: target_list,
+                            threads: threads.unwrap_or_else(default_threads),
+                            memory_bytes: memory_mib
+                                .checked_mul(1024 * 1024)
+                                .ok_or("memory limit is too large")?,
+                            cue_deadline_ms: cue_deadline_seconds
+                                .checked_mul(1000)
+                                .ok_or("deadline is too large")?,
+                        },
+                    )?;
                 TranslationProfileOperation::Add {
                     profile: Box::new(profile),
                 }
@@ -457,11 +481,12 @@ fn render_translation_profile(
 ) -> io::Result<()> {
     writeln!(
         writer,
-        "{} | {} | {} | declared languages {} | {} threads | {} MiB | {} s per cue | profile sha256 {}.",
+        "{} | {} | {} | declared languages {} | declared targets {} | {} threads | {} MiB | {} s per cue | profile sha256 {}.",
         profile.id,
         profile.engine,
         profile.template,
         profile.languages,
+        profile.targets,
         profile.threads,
         profile.memory_bytes / (1024 * 1024),
         profile.cue_deadline_ms / 1000,
@@ -469,7 +494,7 @@ fn render_translation_profile(
     )?;
     writeln!(
         writer,
-        "Runtime {} ({} files, sha256 {}). Model sha256 {} ({} bytes). Declared languages are not measured quality.",
+        "Runtime {} ({} files, sha256 {}). Model sha256 {} ({} bytes). Declared languages and targets are not measured quality.",
         sanitize(&profile.runtime_dir, 1024),
         profile.runtime_files,
         profile.runtime_sha256,
@@ -487,9 +512,10 @@ fn render_translation_job(writer: &mut impl Write, job: &TranslationJob) -> io::
     render_queue(writer, &job.state, "translation")?;
     writeln!(
         writer,
-        "Transcript {} revision {} | profile {} | {} USD.",
+        "Transcript {} revision {} | target {} | profile {} | {} USD.",
         job.request.transcript_id,
         job.request.transcript_revision,
+        sanitize(&job.request.target, 64),
         job.request.profile,
         job.amount_usd
     )?;
@@ -497,22 +523,33 @@ fn render_translation_job(writer: &mut impl Write, job: &TranslationJob) -> io::
         writeln!(writer, "Reason {}.", sanitize(reason, 512))?;
     }
     if job.state == "succeeded" {
-        writeln!(
-            writer,
-            "Read it with: sigy analysis translation {}",
-            job.request.transcript_id
-        )?;
+        if job.request.target == sigy_service::translation::DEFAULT_TARGET {
+            writeln!(
+                writer,
+                "Read it with: sigy analysis translation {}",
+                job.request.transcript_id
+            )?;
+        } else {
+            writeln!(
+                writer,
+                "Read it with: sigy analysis translation {} --target {}",
+                job.request.transcript_id,
+                sanitize(&job.request.target, 64)
+            )?;
+        }
     }
     Ok(())
 }
 
 fn render_translation(writer: &mut impl Write, page: &TranslationPage) -> io::Result<()> {
+    let target = sanitize(&page.target, 64);
     writeln!(
         writer,
-        "Translation {} of transcript {} revision {} | profile {} | {} of {} cues translated | {} USD.",
+        "Translation {} of transcript {} revision {} | target {} | profile {} | {} of {} cues translated | {} USD.",
         page.revision,
         page.transcript_id,
         page.transcript_revision,
+        target,
         page.profile,
         page.translated_count,
         page.cue_count,
@@ -520,7 +557,12 @@ fn render_translation(writer: &mut impl Write, page: &TranslationPage) -> io::Re
     )?;
     writeln!(
         writer,
-        "Machine translation into English, unreviewed. It can be wrong; the original is the evidence."
+        "Machine translation into {}, unreviewed. It can be wrong; the original is the evidence.",
+        if page.target == sigy_service::translation::DEFAULT_TARGET {
+            "English"
+        } else {
+            target.as_str()
+        }
     )?;
     if page.stale == Some(true) {
         writeln!(
@@ -537,11 +579,17 @@ fn render_translation(writer: &mut impl Write, page: &TranslationPage) -> io::Re
             sanitize(&pair.original, 4096)
         )?;
         match (&pair.english, &pair.reason) {
-            (Some(english), _) => writeln!(writer, "    en: {}", sanitize(english, 4096))?,
-            (None, Some(reason)) => {
-                writeln!(writer, "    en: (untranslated: {})", sanitize(reason, 512))?;
+            (Some(translated), _) => {
+                writeln!(writer, "    {target}: {}", sanitize(translated, 4096))?;
             }
-            (None, None) => writeln!(writer, "    en: (untranslated)")?,
+            (None, Some(reason)) => {
+                writeln!(
+                    writer,
+                    "    {target}: (untranslated: {})",
+                    sanitize(reason, 512)
+                )?;
+            }
+            (None, None) => writeln!(writer, "    {target}: (untranslated)")?,
         }
     }
     if let Some(next) = page.next_after_ordinal {
@@ -968,6 +1016,7 @@ mod tests {
             job_id: "mt-1".into(),
             profile: "mt".into(),
             profile_sha256: "ab".repeat(32),
+            target: "en".into(),
             cue_count: 1,
             translated_count: 1,
             amount_usd: "0.000000".into(),

@@ -62,8 +62,8 @@ pub enum AnalysisOperation {
     Profile {
         command: ProfileOperation,
     },
-    /// Translate one recognized transcript revision into English with a local profile.
-    /// Runs in the service. The job ID is the idempotency key. No paid request is made.
+    /// Translate one recognized transcript revision into a declared target language with a
+    /// local profile. Runs in the service. The job ID is the idempotency key. No paid request is made.
     Translate {
         id: String,
         input: String,
@@ -71,14 +71,20 @@ pub enum AnalysisOperation {
         #[serde(default)]
         transcript_revision: Option<i64>,
         profile: String,
+        /// Canonical BCP 47 target tag. Defaults to `en`.
+        #[serde(default)]
+        target: Option<String>,
     },
-    /// Read the original and English cue pairs of a stored translation.
+    /// Read the original and translated cue pairs of a stored translation.
     Translation {
         id: String,
         #[serde(default)]
         transcript_revision: Option<i64>,
         #[serde(default)]
         revision: Option<i64>,
+        /// Canonical BCP 47 target tag. Defaults to `en` when `revision` is omitted.
+        #[serde(default)]
+        target: Option<String>,
         #[serde(default)]
         after: Option<u32>,
     },
@@ -301,8 +307,18 @@ pub(super) fn apply(store: &mut Store, command: AnalysisOperation) -> Result<Sna
             id,
             transcript_revision,
             revision,
+            target,
             after,
-        } => return translation(store, &id, transcript_revision, revision, after),
+        } => {
+            return translation(
+                store,
+                &id,
+                transcript_revision,
+                revision,
+                target.as_deref(),
+                after,
+            );
+        }
         AnalysisOperation::TranslationProfile { command } => {
             return translation_profile(store, command, now);
         }
@@ -369,22 +385,36 @@ fn translation(
     id: &str,
     transcript_revision: Option<i64>,
     revision: Option<i64>,
+    target: Option<&str>,
     after: Option<u32>,
 ) -> Result<Snapshot> {
+    let target = target
+        .map(crate::translation::canonical_target)
+        .transpose()?;
     let transcript_revision = match transcript_revision {
         Some(value) => value,
         None => store.latest_transcript_revision(id)?,
     };
     let revision = match revision {
         Some(value) => value,
-        None => store.latest_translation_revision(id, transcript_revision)?,
+        None => store.latest_translation_revision_for(
+            id,
+            transcript_revision,
+            target
+                .as_deref()
+                .unwrap_or(crate::translation::DEFAULT_TARGET),
+        )?,
     };
     let view = if revision == 0 {
         RecognitionView::Empty { id: id.to_owned() }
     } else {
-        RecognitionView::Translation {
-            page: store.translation_page(id, transcript_revision, revision, after)?,
+        let page = store.translation_page(id, transcript_revision, revision, after)?;
+        if let Some(expected) = &target
+            && page.target != *expected
+        {
+            return Err(Error::NotFound);
         }
+        RecognitionView::Translation { page }
     };
     let mut snapshot = super::snapshot(store)?;
     snapshot.recognition = Some(Box::new(view));

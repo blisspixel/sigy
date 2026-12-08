@@ -294,6 +294,7 @@ impl Store {
         let grant = fresh(&tx, scope, now)?;
         if grant.spec.translation_profile.as_deref() != Some(request.profile.as_str())
             || grant.translation_sha256.as_deref() != Some(request.profile_sha256.as_str())
+            || request.target != grant.spec.effective_translation_target()
             || !profile_current(
                 &tx,
                 "SELECT profile_sha256 FROM translation_profiles WHERE id = ?1",

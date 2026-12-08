@@ -53,6 +53,7 @@ fn translation_profile() -> Result<TranslationProfile> {
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "fr".into(),
+        targets: "en".into(),
         threads: 1,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -314,7 +315,7 @@ async fn direct_recognition_and_translation_replays_never_dispatch_a_waiting_job
     transcribed(&mut actor)?;
     let pin = pipeline::pin_id("one");
     actor.pool.accepting = false;
-    actor.start_translation("direct-mt", &pin, Some(1), "mt")?;
+    actor.start_translation("direct-mt", &pin, Some(1), "mt", None)?;
     let profile = recognition_profile()?;
     let request = || TranscribeRequest {
         id: "direct-asr".into(),
@@ -325,7 +326,7 @@ async fn direct_recognition_and_translation_replays_never_dispatch_a_waiting_job
     };
     actor.start_recognition(request())?;
     actor.pool.accepting = true;
-    actor.start_translation("direct-mt", &pin, None, "mt")?;
+    actor.start_translation("direct-mt", &pin, None, "mt", None)?;
     actor.start_recognition(request())?;
     assert!(actor.idle());
     assert_eq!(

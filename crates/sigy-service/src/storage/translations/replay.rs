@@ -29,8 +29,8 @@ pub(super) fn validate_succeeded_cues(
     let request = &job.request;
     let count = i64::try_from(cues.len()).map_err(|_| Error::StorageIntegrity)?;
     let header: Option<(i64, bool)> = connection.query_row(
-        "SELECT revision, transcript_id = ?2 AND transcript_revision = ?3 AND job_generation = ?4 AND profile = ?5 AND profile_sha256 = ?6 AND target = 'en' AND cue_count = ?7 AND translated_count = (SELECT count(*) FROM translation_cues c WHERE c.transcript_id = t.transcript_id AND c.transcript_revision = t.transcript_revision AND c.revision = t.revision AND c.state = 'translated') AND amount_micros = 0 AND created_ms = ?8 FROM translations t WHERE job_id = ?1",
-        params![request.id, request.transcript_id, request.transcript_revision, job.generation, request.profile, request.profile_sha256, count, job.finished_ms],
+        "SELECT revision, transcript_id = ?2 AND transcript_revision = ?3 AND job_generation = ?4 AND profile = ?5 AND profile_sha256 = ?6 AND target = ?9 AND cue_count = ?7 AND translated_count = (SELECT count(*) FROM translation_cues c WHERE c.transcript_id = t.transcript_id AND c.transcript_revision = t.transcript_revision AND c.revision = t.revision AND c.state = 'translated') AND amount_micros = 0 AND created_ms = ?8 FROM translations t WHERE job_id = ?1",
+        params![request.id, request.transcript_id, request.transcript_revision, job.generation, request.profile, request.profile_sha256, count, job.finished_ms, request.target],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional()?;
     let Some((revision, true)) = header else {

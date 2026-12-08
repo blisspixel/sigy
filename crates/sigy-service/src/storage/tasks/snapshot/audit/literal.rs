@@ -2,8 +2,9 @@
 
 use crate::{
     Error, Result,
-    monitor::{MonitorTerm, searches_english, term_matches},
+    monitor::{MonitorTerm, searches_translation, term_matches},
     task::{TaskCitation, evidence::TaskEvidenceEntry, snapshot::TaskEvidenceSnapshot},
+    translation::DEFAULT_TARGET,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params, types::ValueRef};
 
@@ -26,19 +27,20 @@ pub(super) fn validate(
     citation: &TaskCitation,
 ) -> Result<()> {
     let valid = connection.prepare(
-        "SELECT c.source_revision,c.starts_ms,cue.start_us,cue.end_us,cue.script,e.english FROM transcripts t JOIN capture_jobs c ON c.id=t.recording_id JOIN transcript_cues cue ON cue.transcript_id=t.id AND cue.revision=t.revision LEFT JOIN translation_cues e ON e.transcript_id=t.id AND e.transcript_revision=t.revision AND e.revision=?4 AND e.ordinal=cue.ordinal AND e.state='translated' WHERE t.id=?1 AND t.revision=?2 AND cue.ordinal=?3 AND t.recording_id=?5 AND t.kind='recognition' AND t.outcome='text'",
+        "SELECT c.source_revision,c.starts_ms,cue.start_us,cue.end_us,cue.script,e.english,tr.target FROM transcripts t JOIN capture_jobs c ON c.id=t.recording_id JOIN transcript_cues cue ON cue.transcript_id=t.id AND cue.revision=t.revision LEFT JOIN translations tr ON tr.transcript_id=t.id AND tr.transcript_revision=t.revision AND tr.revision=?4 LEFT JOIN translation_cues e ON e.transcript_id=t.id AND e.transcript_revision=t.revision AND e.revision=?4 AND e.ordinal=cue.ordinal AND e.state='translated' WHERE t.id=?1 AND t.revision=?2 AND cue.ordinal=?3 AND t.recording_id=?5 AND t.kind='recognition' AND t.outcome='text'",
     )?.query_row(
         params![citation.transcript_id,citation.transcript_revision,citation.cue_ordinal,citation.translation_revision,citation.recording_id],
         |row| {
             let script=text(row,4,false)?.ok_or(rusqlite::Error::InvalidQuery)?;
             let english=text(row,5,true)?;
+            let target=text(row,6,true)?.unwrap_or(DEFAULT_TARGET);
             let source=row.get_ref(0)?.as_str()?;
             let capture:i64=row.get(1)?;
             let start:i64=row.get(2)?;
             let end:i64=row.get(3)?;
             Ok(source==citation.source && capture>=snapshot.scope.from_ms && capture<snapshot.scope.to_ms
                 && u64::try_from(start).ok()==Some(citation.start_us) && u64::try_from(end).ok()==Some(citation.end_us) && end>start
-                && terms.iter().any(|term|term_matches(&term.text,script)||(searches_english(&term.language)&&english.is_some_and(|value|term_matches(&term.text,value)))))
+                && terms.iter().any(|term|term_matches(&term.text,script)||(searches_translation(&term.language,target)&&english.is_some_and(|value|term_matches(&term.text,value)))))
         },
     ).optional()?.unwrap_or(false);
     if !valid {
@@ -58,7 +60,7 @@ pub(super) fn validate_membership(
     }
     let mut scanned = Membership::default();
     let mut statement = connection.prepare(
-        "SELECT t.id,c.ordinal,c.start_us,c.end_us,c.script,e.english,r.source_revision,r.starts_ms FROM transcripts t JOIN capture_jobs r ON r.id=t.recording_id JOIN transcript_cues c ON c.transcript_id=t.id AND c.revision=t.revision LEFT JOIN translation_cues e ON e.transcript_id=t.id AND e.transcript_revision=t.revision AND e.revision=?2 AND e.ordinal=c.ordinal AND e.state='translated' WHERE t.job_id=?1 AND t.revision=?3 AND t.recording_id=?4 AND t.kind='recognition' AND t.outcome='text' ORDER BY c.ordinal",
+        "SELECT t.id,c.ordinal,c.start_us,c.end_us,c.script,e.english,r.source_revision,r.starts_ms,tr.target FROM transcripts t JOIN capture_jobs r ON r.id=t.recording_id JOIN transcript_cues c ON c.transcript_id=t.id AND c.revision=t.revision LEFT JOIN translations tr ON tr.transcript_id=t.id AND tr.transcript_revision=t.revision AND tr.revision=?2 LEFT JOIN translation_cues e ON e.transcript_id=t.id AND e.transcript_revision=t.revision AND e.revision=?2 AND e.ordinal=c.ordinal AND e.state='translated' WHERE t.job_id=?1 AND t.revision=?3 AND t.recording_id=?4 AND t.kind='recognition' AND t.outcome='text' ORDER BY c.ordinal",
     )?;
     for entry in &snapshot.evidence.entries {
         if entry.transcript_outcome.as_deref() != Some("text") {
@@ -130,9 +132,10 @@ fn check_member(
     if scanned.examined > 4 * 1024 * 1024 {
         return Err(Error::StorageIntegrity);
     }
+    let target = text(row, 8, true)?.unwrap_or(DEFAULT_TARGET);
     if !terms.iter().any(|term| {
         term_matches(&term.text, script)
-            || (searches_english(&term.language)
+            || (searches_translation(&term.language, target)
                 && english.is_some_and(|value| term_matches(&term.text, value)))
     }) {
         return Ok(());

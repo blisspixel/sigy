@@ -23,7 +23,10 @@ use super::{
 };
 use crate::{
     Result,
-    translation::{HY_MT2_PLAIN, MAX_TRANSLATION_MODEL_BYTES, TranslatedCue, TranslationResult},
+    translation::{
+        DEFAULT_TARGET, HY_MT2_DIRECTED, HY_MT2_PLAIN, MAX_TRANSLATION_MODEL_BYTES, TranslatedCue,
+        TranslationResult, target_valid,
+    },
 };
 
 const MAX_ENGLISH_BYTES: usize = 4096;
@@ -32,10 +35,20 @@ const HY_MT2_PROMPT: &str = "Translate the following text into English. Note tha
 struct Plan<'a> {
     spec: &'a TaskSpec,
     params: &'a TranslationParams,
-    prompt: &'static str,
+    prompt: String,
     runtime: PathBuf,
     executable: &'a str,
     model: PathBuf,
+}
+
+fn prompt_for(template: &str, target: &str) -> Option<String> {
+    match template {
+        HY_MT2_PLAIN if target == DEFAULT_TARGET => Some(HY_MT2_PROMPT.to_owned()),
+        HY_MT2_DIRECTED if target_valid(target) => Some(format!(
+            "Translate the following text into the target language identified by BCP 47 tag {target}. Note that you should only output the translated result without any additional explanation:\n\n"
+        )),
+        _ => None,
+    }
 }
 
 fn plan<'a>(spec: &'a TaskSpec, stage: &'a LocalStage) -> Option<Plan<'a>> {
@@ -47,7 +60,7 @@ fn plan<'a>(spec: &'a TaskSpec, stage: &'a LocalStage) -> Option<Plan<'a>> {
     Some(Plan {
         spec,
         params,
-        prompt: (spec.template == HY_MT2_PLAIN).then_some(HY_MT2_PROMPT)?,
+        prompt: prompt_for(&spec.template, &params.target)?,
         runtime: stage.asset_path(runtime)?.to_path_buf(),
         executable: runtime.entry.as_deref()?,
         model: stage.asset_path(model)?.to_path_buf(),
@@ -119,7 +132,13 @@ async fn attempt(
             .any(|declared| declared == code)
     };
     let skip = match plan.params.source_language.as_deref() {
-        Some("en") => Some("source-english"),
+        Some(code) if code.eq_ignore_ascii_case(&plan.params.target) => {
+            if plan.params.target == DEFAULT_TARGET {
+                Some("source-english")
+            } else {
+                Some("source-matches-target")
+            }
+        }
         Some(code) if !declares(code) => Some("unsupported-language"),
         _ => None,
     };

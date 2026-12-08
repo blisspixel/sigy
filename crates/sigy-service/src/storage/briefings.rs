@@ -13,7 +13,7 @@ use crate::{
     monitor::{BriefingMember, BriefingPage, MonitorCoverage, check_window},
 };
 
-const MEMBER_SQL: &str = "SELECT m.finding_id, m.group_ordinal, c.script, tc.english, tc.reason, EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text'), EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.revision > f.translation_revision) FROM monitor_briefing_members AS m JOIN monitor_findings AS f ON f.monitor_id = m.monitor_id AND f.id = m.finding_id JOIN transcript_cues AS c ON c.transcript_id = f.transcript_id AND c.revision = f.transcript_revision AND c.ordinal = f.cue_ordinal JOIN translation_cues AS tc ON tc.transcript_id = f.transcript_id AND tc.transcript_revision = f.transcript_revision AND tc.revision = f.translation_revision AND tc.ordinal = f.cue_ordinal WHERE m.monitor_id = ?1 AND m.briefing_id = ?2 ORDER BY m.group_ordinal, m.finding_id";
+const MEMBER_SQL: &str = "SELECT m.finding_id, m.group_ordinal, c.script, cur.target, tc.english, tc.reason, EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text'), EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.target = cur.target AND tr.revision > f.translation_revision) FROM monitor_briefing_members AS m JOIN monitor_findings AS f ON f.monitor_id = m.monitor_id AND f.id = m.finding_id JOIN transcript_cues AS c ON c.transcript_id = f.transcript_id AND c.revision = f.transcript_revision AND c.ordinal = f.cue_ordinal JOIN translations AS cur ON cur.transcript_id = f.transcript_id AND cur.transcript_revision = f.transcript_revision AND cur.revision = f.translation_revision JOIN translation_cues AS tc ON tc.transcript_id = f.transcript_id AND tc.transcript_revision = f.transcript_revision AND tc.revision = f.translation_revision AND tc.ordinal = f.cue_ordinal WHERE m.monitor_id = ?1 AND m.briefing_id = ?2 ORDER BY m.group_ordinal, m.finding_id";
 
 struct Request<'a> {
     monitor: &'a str,
@@ -310,14 +310,15 @@ fn members(connection: &Connection, monitor: &str, id: &str) -> Result<Vec<Brief
 }
 
 fn member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BriefingMember> {
-    let stale_transcript: bool = row.get(5)?;
-    let stale_translation: bool = row.get(6)?;
+    let stale_transcript: bool = row.get(6)?;
+    let stale_translation: bool = row.get(7)?;
     Ok(BriefingMember {
         finding_id: row.get(0)?,
         group_ordinal: row.get(1)?,
         original_script: row.get(2)?,
-        english: row.get(3)?,
-        untranslated_reason: row.get(4)?,
+        translation_target: Some(row.get(3)?),
+        english: row.get(4)?,
+        untranslated_reason: row.get(5)?,
         stale_transcript: stale_transcript.then_some(true),
         stale_translation: stale_translation.then_some(true),
     })

@@ -617,6 +617,7 @@ mod tests {
                 transcript_id: "pin".into(),
                 transcript_revision: 1,
                 translation_revision: 1,
+                translation_target: Some("en".into()),
                 cue_ordinal: 0,
                 start_us: 0,
                 end_us: 1_000_000,
@@ -664,6 +665,7 @@ mod tests {
                 transcript_id: "pin".into(),
                 transcript_revision: 1,
                 translation_revision: 1,
+                translation_target: Some("en".into()),
                 cue_ordinal: 0,
                 start_us: 0,
                 end_us: 1_000_000,
@@ -787,6 +789,7 @@ mod tests {
             transcript_id: Some("pin".into()),
             transcript_revision: Some(1),
             translation_revision: Some(1),
+            translation_target: Some("en".into()),
             cue_ordinal: Some(0),
         });
         let text = rendered(claim.clone())?;

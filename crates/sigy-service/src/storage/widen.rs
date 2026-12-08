@@ -6,7 +6,7 @@
 //! verbatim. Child foreign keys are deferred for the enclosing transaction and checked
 //! again after commit by the catalog open path.
 
-use rusqlite::Transaction;
+use rusqlite::{Connection, Transaction};
 
 use crate::{Error, Result};
 
@@ -22,7 +22,17 @@ pub(super) fn rebuild(
     replacements: &[(&str, &str)],
     added: &[(&str, &str)],
 ) -> Result<()> {
-    let definition: String = tx.query_row(
+    rebuild_in(tx, table, replacements, added)
+}
+
+/// Same table rebuild over an active transaction or savepoint on `connection`.
+pub(super) fn rebuild_in(
+    connection: &Connection,
+    table: &'static str,
+    replacements: &[(&str, &str)],
+    added: &[(&str, &str)],
+) -> Result<()> {
+    let definition: String = connection.query_row(
         "SELECT sql FROM main.sqlite_schema WHERE type = 'table' AND name = ?1",
         [table],
         |row| row.get(0),
@@ -35,23 +45,24 @@ pub(super) fn rebuild(
         rebuilt = rebuilt.replacen(old, new, 1);
     }
     let dependents = {
-        let mut statement = tx.prepare(
+        let mut statement = connection.prepare(
             "SELECT sql FROM main.sqlite_schema WHERE tbl_name = ?1 AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY rowid",
         )?;
         statement
             .query_map([table], |row| row.get::<_, String>(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?
     };
-    let columns = column_names(tx, table)?;
+    let columns = column_names(connection, table)?;
     let list = columns.join(", ");
-    let before: i64 = tx.query_row(&format!("SELECT count(*) FROM main.{table}"), [], |row| {
-        row.get(0)
-    })?;
-    tx.execute_batch(&format!(
+    let before: i64 =
+        connection.query_row(&format!("SELECT count(*) FROM main.{table}"), [], |row| {
+            row.get(0)
+        })?;
+    connection.execute_batch(&format!(
         "CREATE TEMP TABLE widen_copy AS SELECT rowid AS widen_rowid, {list} FROM main.{table}; DROP TABLE main.{table};"
     ))?;
-    tx.execute_batch(&rebuilt)?;
-    let targets = column_names(tx, table)?;
+    connection.execute_batch(&rebuilt)?;
+    let targets = column_names(connection, table)?;
     let sources = targets
         .iter()
         .map(
@@ -62,17 +73,18 @@ pub(super) fn rebuild(
             },
         )
         .collect::<Result<Vec<_>>>()?;
-    tx.execute_batch(&format!(
+    connection.execute_batch(&format!(
         "INSERT INTO main.{table}(rowid, {}) SELECT widen_rowid, {} FROM temp.widen_copy ORDER BY widen_rowid; DROP TABLE temp.widen_copy;",
         targets.join(", "),
         sources.join(", ")
     ))?;
     for statement in &dependents {
-        tx.execute_batch(statement)?;
+        connection.execute_batch(statement)?;
     }
-    let after: i64 = tx.query_row(&format!("SELECT count(*) FROM main.{table}"), [], |row| {
-        row.get(0)
-    })?;
+    let after: i64 =
+        connection.query_row(&format!("SELECT count(*) FROM main.{table}"), [], |row| {
+            row.get(0)
+        })?;
     if before != after {
         return Err(Error::CatalogIntegrity);
     }
@@ -80,8 +92,9 @@ pub(super) fn rebuild(
 }
 
 /// The table's column names in order, each a plain lowercase identifier.
-fn column_names(tx: &Transaction<'_>, table: &str) -> Result<Vec<String>> {
-    let mut statement = tx.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
+fn column_names(connection: &Connection, table: &str) -> Result<Vec<String>> {
+    let mut statement =
+        connection.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")?;
     let columns = statement
         .query_map([table], |row| row.get::<_, String>(0))?
         .collect::<std::result::Result<Vec<_>, _>>()?;

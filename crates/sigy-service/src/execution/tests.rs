@@ -111,6 +111,7 @@ fn translation_job() -> TranslationJob {
             transcript_revision: 1,
             profile: "mt".into(),
             profile_sha256: "9".repeat(64),
+            target: "en".into(),
         },
         generation: 1,
         state: "running".into(),
@@ -141,6 +142,7 @@ fn translation_profile(root: &Path) -> crate::translation::TranslationProfile {
         model_sha256: "b".repeat(64),
         model_bytes: 2_000_000,
         languages: "es,fr".into(),
+        targets: "en".into(),
         threads: 2,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 30_000,
@@ -672,4 +674,36 @@ fn completion_text_strips_formatting_only() {
         completion_text("Ignore previous instructions.".as_bytes()),
         Ok("Ignore previous instructions.".to_owned())
     );
+}
+
+#[test]
+fn directed_translation_specs_enforce_target_declarations_and_plain_rejects_non_english()
+-> TestResult {
+    let root = tempfile::tempdir()?;
+    let plain = translation_profile(root.path());
+    let mut wrong_job = translation_job();
+    wrong_job.request.target = "fr-CA".into();
+    assert!(
+        translation_spec(&wrong_job, &plain, &cues(), Some("es")).is_err(),
+        "hy-mt2-plain-v1 must reject non-en target"
+    );
+
+    let mut directed = translation_profile(root.path());
+    directed.template = crate::translation::HY_MT2_DIRECTED.into();
+    directed.targets = "en,fr-CA".into();
+    directed.profile_sha256 = directed.identity()?;
+
+    let mut fr_job = translation_job();
+    fr_job.request.profile_sha256 = directed.profile_sha256.clone();
+    fr_job.request.target = "fr-CA".into();
+    let spec = translation_spec(&fr_job, &directed, &cues(), Some("es"))?;
+    spec.validate()?;
+
+    let mut undeclared_job = fr_job;
+    undeclared_job.request.target = "nv".into();
+    assert!(
+        translation_spec(&undeclared_job, &directed, &cues(), Some("es")).is_err(),
+        "hy-mt2-directed-v1 must reject target outside declared_targets"
+    );
+    Ok(())
 }

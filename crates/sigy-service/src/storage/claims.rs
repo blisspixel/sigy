@@ -246,6 +246,7 @@ impl Store {
                 transcript_id: hit.transcript_id.clone(),
                 transcript_revision: hit.transcript_revision,
                 translation_revision,
+                translation_target: hit.translation_target.clone(),
                 cue_ordinal: hit.cue_ordinal,
                 start_us: hit.start_us,
                 end_us: hit.end_us,
@@ -689,7 +690,7 @@ fn load(connection: &rusqlite::Connection, id: &str) -> Result<ClaimView> {
     })
 }
 
-const BASIS_SQL: &str = "SELECT e.sighting_id, s.finding_id, COALESCE(f.original_state, s.original_state), CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind = 'correction' AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind = 'correction' AND n.outcome = 'text') END, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind = 'recognition' AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind = 'recognition' AND n.outcome = 'text') END, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.revision > f.translation_revision) ELSE EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = s.transcript_id AND tr.transcript_revision = s.transcript_revision AND tr.revision > s.translation_revision) END FROM claim_evidence AS e JOIN claim_sightings AS s ON s.claim_id = e.claim_id AND s.id = e.sighting_id LEFT JOIN monitor_findings AS f ON f.monitor_id = s.monitor_id AND f.id = s.finding_id WHERE e.claim_id = ?1 AND e.id = ?2";
+const BASIS_SQL: &str = "SELECT e.sighting_id, s.finding_id, COALESCE(f.original_state, s.original_state), CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind = 'correction' AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind = 'correction' AND n.outcome = 'text') END, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind = 'recognition' AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind = 'recognition' AND n.outcome = 'text') END, CASE WHEN cur.target IS NOT NULL THEN EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = cur.transcript_id AND tr.transcript_revision = cur.transcript_revision AND tr.target = cur.target AND tr.revision > cur.revision) ELSE 0 END FROM claim_evidence AS e JOIN claim_sightings AS s ON s.claim_id = e.claim_id AND s.id = e.sighting_id LEFT JOIN monitor_findings AS f ON f.monitor_id = s.monitor_id AND f.id = s.finding_id LEFT JOIN translations AS cur ON cur.transcript_id = COALESCE(f.transcript_id, s.transcript_id) AND cur.transcript_revision = COALESCE(f.transcript_revision, s.transcript_revision) AND cur.revision = COALESCE(f.translation_revision, s.translation_revision) WHERE e.claim_id = ?1 AND e.id = ?2";
 
 struct BasisFacts {
     sighting_id: String,
@@ -774,7 +775,7 @@ fn load_revisions(connection: &rusqlite::Connection, id: &str) -> Result<Vec<Cla
 
 fn load_sightings(connection: &rusqlite::Connection, id: &str) -> Result<Vec<ClaimSighting>> {
     let mut statement = connection.prepare(
-        "SELECT s.id, s.monitor_id, s.finding_id, COALESCE(f.recording_id, s.recording_id), COALESCE(f.original_state, s.original_state), COALESCE(f.start_us, s.start_us), COALESCE(f.end_us, s.end_us), j.source_revision, src.name, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') END, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.revision > f.translation_revision) ELSE EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = s.transcript_id AND tr.transcript_revision = s.transcript_revision AND tr.revision > s.translation_revision) END, s.transcript_id, s.transcript_revision, s.translation_revision, s.cue_ordinal FROM claim_sightings AS s LEFT JOIN monitor_findings AS f ON f.monitor_id = s.monitor_id AND f.id = s.finding_id LEFT JOIN capture_jobs AS j ON j.id = COALESCE(f.recording_id, s.recording_id) LEFT JOIN source_revisions AS src ON src.id = j.source_revision WHERE s.claim_id = ?1 ORDER BY s.created_ms, s.id",
+        "SELECT s.id, s.monitor_id, s.finding_id, COALESCE(f.recording_id, s.recording_id), COALESCE(f.original_state, s.original_state), COALESCE(f.start_us, s.start_us), COALESCE(f.end_us, s.end_us), j.source_revision, src.name, CASE WHEN s.finding_id IS NOT NULL THEN EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') ELSE EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = s.transcript_id AND n.revision > s.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') END, CASE WHEN cur.target IS NOT NULL THEN EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = cur.transcript_id AND tr.transcript_revision = cur.transcript_revision AND tr.target = cur.target AND tr.revision > cur.revision) ELSE 0 END, s.transcript_id, s.transcript_revision, s.translation_revision, cur.target, s.cue_ordinal FROM claim_sightings AS s LEFT JOIN monitor_findings AS f ON f.monitor_id = s.monitor_id AND f.id = s.finding_id LEFT JOIN translations AS cur ON cur.transcript_id = COALESCE(f.transcript_id, s.transcript_id) AND cur.transcript_revision = COALESCE(f.transcript_revision, s.transcript_revision) AND cur.revision = COALESCE(f.translation_revision, s.translation_revision) LEFT JOIN capture_jobs AS j ON j.id = COALESCE(f.recording_id, s.recording_id) LEFT JOIN source_revisions AS src ON src.id = j.source_revision WHERE s.claim_id = ?1 ORDER BY s.created_ms, s.id",
     )?;
     let rows = statement.query_map([id], stored_sighting)?;
     rows.collect::<std::result::Result<Vec<_>, _>>()
@@ -791,7 +792,7 @@ fn stored_sighting(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClaimSighting> {
     let source: Option<String> = row.get(7)?;
     let stale_transcript: bool = row.get(9)?;
     let stale_translation: bool = row.get(10)?;
-    let cue_ordinal = match row.get::<_, Option<i64>>(14)? {
+    let cue_ordinal = match row.get::<_, Option<i64>>(15)? {
         None => None,
         Some(value) => Some(u32::try_from(value).map_err(|_| rusqlite::Error::InvalidQuery)?),
     };
@@ -813,6 +814,7 @@ fn stored_sighting(row: &rusqlite::Row<'_>) -> rusqlite::Result<ClaimSighting> {
         transcript_id: row.get(11)?,
         transcript_revision: row.get(12)?,
         translation_revision: row.get(13)?,
+        translation_target: row.get(14)?,
         cue_ordinal,
     })
 }

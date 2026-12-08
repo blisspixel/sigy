@@ -1,5 +1,5 @@
-//! Local English translation of one exact transcript revision.
-//! Each source cue maps to at most one English cue with the same ordinal. No word
+//! Local target-aware translation of one exact transcript revision.
+//! Each source cue maps to at most one translated cue with the same ordinal. No word
 //! alignment is invented. A translation is model output, not support for its claims.
 
 use serde::{Deserialize, Serialize};
@@ -8,9 +8,18 @@ use crate::{Error, Result, recognition::is_sha256, storage::validate_key};
 
 pub const LLAMA_CPP_COMPLETION: &str = "llama-cpp-completion-v1";
 pub const HY_MT2_PLAIN: &str = "hy-mt2-plain-v1";
+pub const HY_MT2_DIRECTED: &str = "hy-mt2-directed-v1";
+pub const DEFAULT_TARGET: &str = "en";
+pub const MAX_TARGET_TAG_BYTES: usize = 35;
+pub const MAX_DECLARED_TARGETS: usize = 32;
+pub const MAX_TARGETS_BYTES: usize = 512;
 pub const MAX_TRANSLATION_MODEL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const TRANSLATION_PAGE_ITEMS: usize = 16;
 pub(crate) const MAX_CUE_DEADLINE_MS: u64 = 600_000;
+
+fn default_target() -> String {
+    DEFAULT_TARGET.to_owned()
+}
 
 /// One immutable local translator configuration. Paths locate files; hashes identify them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +39,10 @@ pub struct TranslationProfile {
     /// Declared source languages as a sorted, comma-separated list of primary subtags.
     /// A declaration, not a measured capability.
     pub languages: String,
+    /// Declared canonical BCP 47 target tags as a sorted, unique, comma-separated list.
+    /// Absent in historical payloads means `en`. A declaration, not a measured capability.
+    #[serde(default = "default_target")]
+    pub targets: String,
     pub threads: u32,
     pub memory_bytes: u64,
     pub cue_deadline_ms: u64,
@@ -38,11 +51,29 @@ pub struct TranslationProfile {
 
 impl TranslationProfile {
     /// The identity recorded on every translation produced with this profile.
+    /// Historical `hy-mt2-plain-v1` profiles with `targets == "en"` keep their v1 digest.
     /// # Errors
     /// Fails only if serialization fails.
     pub fn identity(&self) -> Result<String> {
+        if self.template == HY_MT2_PLAIN && self.targets == DEFAULT_TARGET {
+            return Ok(crate::recognition::sha256_hex(&serde_json::to_vec(&(
+                "sigy-translation-profile-v1",
+                &self.engine,
+                &self.template,
+                &self.executable,
+                &self.runtime_sha256,
+                self.runtime_files,
+                self.runtime_bytes,
+                &self.model_sha256,
+                self.model_bytes,
+                &self.languages,
+                self.threads,
+                self.memory_bytes,
+                self.cue_deadline_ms,
+            ))?));
+        }
         Ok(crate::recognition::sha256_hex(&serde_json::to_vec(&(
-            "sigy-translation-profile-v1",
+            "sigy-translation-profile-v2",
             &self.engine,
             &self.template,
             &self.executable,
@@ -52,21 +83,28 @@ impl TranslationProfile {
             &self.model_sha256,
             self.model_bytes,
             &self.languages,
+            &self.targets,
             self.threads,
             self.memory_bytes,
             self.cue_deadline_ms,
         ))?))
     }
 
-    /// Whether the profile declares this primary language subtag.
+    /// Whether the profile declares this primary source language subtag.
     #[must_use]
     pub fn declares(&self, language: &str) -> bool {
         self.languages.split(',').any(|code| code == language)
     }
 
+    /// Whether the profile declares this canonical target language tag.
+    #[must_use]
+    pub fn declares_target(&self, target: &str) -> bool {
+        self.targets.split(',').any(|code| code == target)
+    }
+
     /// Validate bounds and the derived identity. Files are checked by the worker.
     /// # Errors
-    /// Refuses invalid names, paths, hashes, languages, limits or a mismatched identity.
+    /// Refuses invalid names, paths, hashes, languages, targets, limits or a mismatched identity.
     pub fn validate(&self) -> Result<()> {
         validate_key(&self.id, "translation profile")?;
         let invalid = Error::InvalidInput("translation profile");
@@ -83,8 +121,13 @@ impl TranslationProfile {
                 .executable
                 .chars()
                 .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'));
+        let template_ok = match self.template.as_str() {
+            HY_MT2_PLAIN => self.targets == DEFAULT_TARGET,
+            HY_MT2_DIRECTED => targets_valid(&self.targets),
+            _ => false,
+        };
         if self.engine != LLAMA_CPP_COMPLETION
-            || self.template != HY_MT2_PLAIN
+            || !template_ok
             || !path(&self.runtime_dir)
             || !path(&self.model_path)
             || !executable
@@ -94,6 +137,7 @@ impl TranslationProfile {
             || !(1..=1024 * 1024 * 1024).contains(&self.runtime_bytes)
             || !(1..=MAX_TRANSLATION_MODEL_BYTES).contains(&self.model_bytes)
             || !languages_valid(&self.languages)
+            || !targets_valid(&self.targets)
             || !(1..=crate::recognition::MAX_WORKER_THREADS).contains(&self.threads)
             || !(crate::recognition::MIN_WORKER_MEMORY..=crate::recognition::MAX_WORKER_MEMORY)
                 .contains(&self.memory_bytes)
@@ -107,6 +151,74 @@ impl TranslationProfile {
         }
         Ok(())
     }
+}
+
+/// Normalize one user-supplied BCP 47 translation target tag without claiming registry
+/// alias rewrites. Preserves meaningful script and region distinctions such as `fr-CA`.
+/// # Errors
+/// Refuses malformed, special (`und`, `mul`, `zxx`), non-ASCII or overlong tags.
+pub fn canonical_target(value: &str) -> Result<String> {
+    if value.chars().any(char::is_control) {
+        return Err(Error::InvalidInput("translation target"));
+    }
+    let trimmed = value.trim();
+    if !(2..=MAX_TARGET_TAG_BYTES).contains(&trimmed.len())
+        || !trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(Error::InvalidInput("translation target"));
+    }
+    let normalized = crate::languages::normalize_tag(trimmed)
+        .map_err(|_| Error::InvalidInput("translation target"))?;
+    if !(2..=MAX_TARGET_TAG_BYTES).contains(&normalized.len())
+        || !normalized
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(Error::InvalidInput("translation target"));
+    }
+    Ok(normalized)
+}
+
+/// Whether `value` is already in canonical single target-tag form.
+#[must_use]
+pub fn target_valid(value: &str) -> bool {
+    canonical_target(value).is_ok_and(|canonical| canonical == value)
+}
+
+/// Whether `value` is a canonical sorted, unique, comma-separated target-tag list.
+#[must_use]
+pub fn targets_valid(value: &str) -> bool {
+    if value.len() > MAX_TARGETS_BYTES {
+        return false;
+    }
+    let tags: Vec<&str> = value.split(',').collect();
+    !tags.is_empty()
+        && tags.len() <= MAX_DECLARED_TARGETS
+        && tags.windows(2).all(|pair| pair[0] < pair[1])
+        && tags.iter().all(|tag| target_valid(tag))
+}
+
+/// Normalize a comma-separated list of target language tags into canonical sorted unique form.
+/// # Errors
+/// Refuses an empty list, too many targets or any invalid tag.
+pub fn canonical_targets(value: &str) -> Result<String> {
+    let mut tags = Vec::new();
+    for raw in value.split(',') {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        tags.push(canonical_target(trimmed)?);
+    }
+    tags.sort();
+    tags.dedup();
+    let joined = tags.join(",");
+    if !targets_valid(&joined) {
+        return Err(Error::InvalidInput("translation targets"));
+    }
+    Ok(joined)
 }
 
 /// Canonical form: sorted, unique, lowercase two or three letter subtags, comma separated.
@@ -147,6 +259,9 @@ pub struct TranslationRequest {
     pub transcript_revision: i64,
     pub profile: String,
     pub profile_sha256: String,
+    /// Canonical BCP 47 target language tag. Defaults to `en`.
+    #[serde(default = "default_target")]
+    pub target: String,
 }
 
 impl TranslationRequest {
@@ -154,7 +269,10 @@ impl TranslationRequest {
         validate_key(&self.id, "translation job ID")?;
         validate_key(&self.transcript_id, "transcript ID")?;
         validate_key(&self.profile, "translation profile")?;
-        if !(1..=64).contains(&self.transcript_revision) || !is_sha256(&self.profile_sha256) {
+        if !(1..=64).contains(&self.transcript_revision)
+            || !is_sha256(&self.profile_sha256)
+            || !target_valid(&self.target)
+        {
             return Err(Error::InvalidInput("translation request"));
         }
         Ok(())
@@ -282,6 +400,9 @@ pub struct TranslationPage {
     pub job_id: String,
     pub profile: String,
     pub profile_sha256: String,
+    /// Canonical BCP 47 target language tag of this revision.
+    #[serde(default = "default_target")]
+    pub target: String,
     pub cue_count: u32,
     pub translated_count: u32,
     pub amount_usd: String,

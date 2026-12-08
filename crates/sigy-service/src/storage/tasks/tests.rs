@@ -28,6 +28,7 @@ fn monitor_spec() -> MonitorSpec {
         total_audio_seconds: 1200,
         recognition_profile: None,
         translation_profile: None,
+        translation_target: None,
         capture: None,
     }
 }

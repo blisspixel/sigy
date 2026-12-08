@@ -43,8 +43,8 @@ fn translation_bound(
         return Ok(false);
     };
     Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM translation_jobs j JOIN transcripts t ON t.id = j.transcript_id AND t.revision = j.transcript_revision WHERE j.id = ?1 AND j.transcript_id = ?2 AND j.transcript_revision = ?3 AND j.profile = ?4 AND j.profile_sha256 = ?5 AND j.created_ms <= ?6 AND t.job_id = ?7 AND t.recording_id = ?8 AND t.kind = 'recognition' AND t.outcome = 'text')",
-        params![step.job_id, step.input_id, step.input_revision, profile, sha, step.created_ms, recognition_job, step.recording_id],
+        "SELECT EXISTS(SELECT 1 FROM translation_jobs j JOIN transcripts t ON t.id = j.transcript_id AND t.revision = j.transcript_revision WHERE j.id = ?1 AND j.transcript_id = ?2 AND j.transcript_revision = ?3 AND j.profile = ?4 AND j.profile_sha256 = ?5 AND j.target = ?9 AND j.created_ms <= ?6 AND t.job_id = ?7 AND t.recording_id = ?8 AND t.kind = 'recognition' AND t.outcome = 'text')",
+        params![step.job_id, step.input_id, step.input_revision, profile, sha, step.created_ms, recognition_job, step.recording_id, grant.spec.effective_translation_target()],
         |row| row.get(0),
     )?)
 }

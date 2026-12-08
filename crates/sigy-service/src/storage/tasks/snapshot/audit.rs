@@ -303,9 +303,13 @@ impl Store {
                     .iter()
                     .find(|j| j.ordinal == entry.ordinal && j.stage == "translation")
                     .ok_or(Error::StorageIntegrity)?;
+                let target = translated
+                    .target
+                    .as_deref()
+                    .unwrap_or(crate::translation::DEFAULT_TARGET);
                 let valid: bool = self.connection.prepare(
-                    "SELECT EXISTS(SELECT 1 FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND revision = ?3 AND job_id = ?4 AND target = 'en')",
-                )?.query_row(params![citation.transcript_id, citation.transcript_revision, revision, translated.job_id], |row| row.get(0))?;
+                    "SELECT EXISTS(SELECT 1 FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND revision = ?3 AND job_id = ?4 AND target = ?5)",
+                )?.query_row(params![citation.transcript_id, citation.transcript_revision, revision, translated.job_id, target], |row| row.get(0))?;
                 if !valid {
                     return Err(Error::StorageIntegrity);
                 }

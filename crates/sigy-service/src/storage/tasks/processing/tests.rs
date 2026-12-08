@@ -73,6 +73,7 @@ fn translation_profile() -> Result<TranslationProfile> {
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "ar,es,fr".into(),
+        targets: "en".into(),
         threads: 1,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -103,6 +104,7 @@ fn policy(monitor_processing: bool) -> MonitorSpec {
         total_audio_seconds: 600,
         recognition_profile: monitor_processing.then(|| "asr".into()),
         translation_profile: monitor_processing.then(|| "mt".into()),
+        translation_target: None,
         capture: Some(MonitorCaptureBounds {
             daily_seconds: 120,
             total_seconds: 120,
@@ -220,6 +222,7 @@ fn spec(seconds: u32, translation: bool) -> TaskProcessingSpec {
     TaskProcessingSpec {
         recognition_profile: "asr".into(),
         translation_profile: translation.then(|| "mt".into()),
+        translation_target: None,
         maximum_audio_seconds: seconds,
     }
 }
@@ -253,6 +256,7 @@ fn translation(store: &Store, recording: &str, revision: i64) -> Result<Translat
         transcript_revision: revision,
         profile: profile.id,
         profile_sha256: profile.profile_sha256,
+        target: "en".into(),
     })
 }
 

@@ -122,6 +122,7 @@ fn translator(actor: &mut Actor) -> Result<TranslationProfile> {
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "fr".into(),
+        targets: "en".into(),
         threads: 1,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -142,6 +143,7 @@ fn translation_request(profile: &TranslationProfile) -> TranslationRequest {
         transcript_revision: 1,
         profile: profile.id.clone(),
         profile_sha256: profile.profile_sha256.clone(),
+        target: "en".into(),
     }
 }
 

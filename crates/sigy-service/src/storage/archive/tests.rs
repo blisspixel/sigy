@@ -45,6 +45,7 @@ pub(super) fn profile() -> Result<TranslationProfile> {
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "ar,es,fr,hi,zh".into(),
+        targets: "en".into(),
         threads: 2,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -184,6 +185,7 @@ pub(super) fn translate(
         transcript_revision: revision,
         profile: profile.id,
         profile_sha256: profile.profile_sha256,
+        target: "en".into(),
     };
     let (admitted, work) = store.admit_translation(&request, 30)?;
     let work = work.ok_or(Error::StorageIntegrity)?;
@@ -451,6 +453,7 @@ fn follow(store: &mut Store, terms: &[(&str, &str)]) -> Result<()> {
             total_audio_seconds: 7200,
             recognition_profile: None,
             translation_profile: None,
+            translation_target: None,
             capture: None,
         },
         40,
@@ -921,6 +924,7 @@ fn the_largest_hit_fits_an_empty_page() -> TestResult {
         field: ArchiveField::English,
         original: "\u{1}".repeat(4096),
         translation_revision: Some(64),
+        translation_target: Some(format!("x-{}", "a".repeat(33))),
         english: Some("\u{1}".repeat(4096)),
         untranslated_reason: Some("r".repeat(128)),
         stale_transcript: true,

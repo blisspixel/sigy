@@ -43,6 +43,9 @@ pub struct SearchArgs {
     /// Only cues that stored language evidence labels with this tag, such as fr or fr-CA.
     #[arg(long)]
     language: Option<String>,
+    /// Only translations into this canonical BCP 47 target tag, such as en or fr-CA.
+    #[arg(long)]
+    target: Option<String>,
     /// Most hits, 1 to 64. Defaults to 16.
     #[arg(long)]
     limit: Option<u32>,
@@ -87,6 +90,7 @@ impl SearchArgs {
             from_ms: self.from_ms,
             to_ms: self.to_ms,
             language: self.language.clone(),
+            target: self.target.clone(),
             limit: self.limit,
             scan_rows: self.scan_rows,
             deadline_ms: self.deadline_ms,
@@ -125,6 +129,9 @@ fn scope(query: &ArchiveQuery) -> String {
     }
     if let Some(language) = &query.language {
         parts.push(format!("language label {}", sanitize(language, 128)));
+    }
+    if let Some(target) = &query.target {
+        parts.push(format!("target {}", sanitize(target, 64)));
     }
     parts.join(", ")
 }
@@ -242,6 +249,10 @@ fn render_english(writer: &mut impl Write, hit: &ArchiveHit) -> io::Result<()> {
     } else {
         ""
     };
+    let label = match hit.translation_target.as_deref() {
+        None | Some("en") => "English".to_owned(),
+        Some(target) => format!("Translation [{}]", sanitize(target, 64)),
+    };
     match (
         &hit.english,
         &hit.untranslated_reason,
@@ -249,15 +260,15 @@ fn render_english(writer: &mut impl Write, hit: &ArchiveHit) -> io::Result<()> {
     ) {
         (Some(english), _, Some(revision)) => writeln!(
             writer,
-            "   English (translation {revision}{stale}, machine output): {}",
+            "   {label} (translation {revision}{stale}, machine output): {}",
             sanitize(english, 4096)
         ),
         (None, Some(reason), Some(revision)) => writeln!(
             writer,
-            "   English: untranslated in translation {revision}{stale}: {}",
+            "   {label}: untranslated in translation {revision}{stale}: {}",
             sanitize(reason, 128)
         ),
-        _ => writeln!(writer, "   English: no translation of this revision."),
+        _ => writeln!(writer, "   {label}: no translation of this revision."),
     }
 }
 
@@ -313,6 +324,7 @@ mod tests {
             field: ArchiveField::Original,
             original: "سد\u{1b}[2J النهضة\u{202e}".into(),
             translation_revision: Some(2),
+            translation_target: Some("en".into()),
             english: Some("The \u{1b}]0;pwned\u{7}dam".into()),
             untranslated_reason: None,
             stale_transcript: true,
@@ -449,6 +461,7 @@ mod tests {
             from_ms: Some(1),
             to_ms: Some(2),
             language: Some("fr".into()),
+            target: None,
             limit: Some(3),
             scan_rows: Some(4),
             deadline_ms: Some(50),
@@ -481,6 +494,7 @@ mod tests {
                 from_ms: None,
                 to_ms: None,
                 language: None,
+                target: None,
                 limit: None,
                 scan_rows: None,
                 deadline_ms: None,

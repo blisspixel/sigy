@@ -123,6 +123,7 @@ type GrantRow = (
     String,
     Option<String>,
     Option<String>,
+    String,
     i64,
     String,
     String,
@@ -134,9 +135,9 @@ type GrantRow = (
 
 fn read_grant(connection: &Connection, id: &str) -> Result<Option<Grant>> {
     let row: Option<GrantRow> = connection.query_row(
-        "SELECT request_id, spec_json, recognition_profile, recognition_profile_sha256, translation_profile, translation_profile_sha256, maximum_audio_us, collection_sha256, scope_sha256, grant_sha256, template, amount_micros, created_ms FROM task_processing WHERE task_id = ?1",
+        "SELECT request_id, spec_json, recognition_profile, recognition_profile_sha256, translation_profile, translation_profile_sha256, translation_target, maximum_audio_us, collection_sha256, scope_sha256, grant_sha256, template, amount_micros, created_ms FROM task_processing WHERE task_id = ?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?, row.get(12)?, row.get(13)?)),
     ).optional()?;
     let Some((
         request_id,
@@ -145,6 +146,7 @@ fn read_grant(connection: &Connection, id: &str) -> Result<Option<Grant>> {
         recognition_sha256,
         translation,
         translation_sha256,
+        translation_target,
         maximum,
         collection_sha256,
         scope_sha256,
@@ -185,6 +187,7 @@ fn read_grant(connection: &Connection, id: &str) -> Result<Option<Grant>> {
         || json.len() > 1024
         || spec.recognition_profile != recognition
         || spec.translation_profile != translation
+        || spec.effective_translation_target() != translation_target
         || u64::try_from(maximum).ok() != Some(spec.maximum_audio_us())
         || scope_sha256 != task_scope
         || collection_sha256 != collection
@@ -397,12 +400,18 @@ impl Store {
         let recognition = self
             .recognition_profile(&spec.recognition_profile)?
             .profile_sha256;
-        let translation = spec
-            .translation_profile
-            .as_deref()
-            .map(|profile| self.translation_profile(profile))
-            .transpose()?
-            .map(|profile| profile.profile_sha256);
+        let translation = match spec.translation_profile.as_deref() {
+            Some(profile_id) => {
+                let profile = self.translation_profile(profile_id)?;
+                if !profile.declares_target(spec.effective_translation_target()) {
+                    return Err(Error::InvalidInput(
+                        "task translation profile does not declare target",
+                    ));
+                }
+                Some(profile.profile_sha256)
+            }
+            None => None,
+        };
         let json = serde_json::to_string(spec)?;
         let digest = grant_hash(Hashed {
             id,
@@ -427,8 +436,8 @@ impl Store {
             return Err(Error::InvalidInput("task processing clock"));
         }
         tx.execute(
-            "INSERT INTO task_processing(task_id, request_id, spec_json, recognition_profile, recognition_profile_sha256, translation_profile, translation_profile_sha256, maximum_audio_us, collection_sha256, scope_sha256, grant_sha256, template, amount_micros, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)",
-            params![id, request_id, json, spec.recognition_profile, recognition, spec.translation_profile, translation, i64::try_from(spec.maximum_audio_us()).map_err(|_| Error::StorageIntegrity)?, collection.grant_sha256, task.scope_sha256, digest, PROCESSING_TEMPLATE, now],
+            "INSERT INTO task_processing(task_id, request_id, spec_json, recognition_profile, recognition_profile_sha256, translation_profile, translation_profile_sha256, translation_target, maximum_audio_us, collection_sha256, scope_sha256, grant_sha256, template, amount_micros, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14)",
+            params![id, request_id, json, spec.recognition_profile, recognition, spec.translation_profile, translation, spec.effective_translation_target(), i64::try_from(spec.maximum_audio_us()).map_err(|_| Error::StorageIntegrity)?, collection.grant_sha256, task.scope_sha256, digest, PROCESSING_TEMPLATE, now],
         )?;
         tx.commit()?;
         self.task_processing(id)?.ok_or(Error::StorageIntegrity)

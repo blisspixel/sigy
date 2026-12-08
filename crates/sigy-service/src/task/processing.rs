@@ -30,6 +30,10 @@ pub const STEPS_PER_PASS: usize = 4;
 pub struct TaskProcessingSpec {
     pub recognition_profile: String,
     pub translation_profile: Option<String>,
+    /// Canonical BCP 47 target language tag for task-owned translation.
+    /// Absent means `en`, preserving the serialized digest of historical grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     /// Lifetime recognition audio across every collected recording. Never refilled.
     pub maximum_audio_seconds: u32,
 }
@@ -42,10 +46,28 @@ impl TaskProcessingSpec {
         if let Some(profile) = &self.translation_profile {
             crate::storage::validate_key(profile, "task translation profile")?;
         }
+        if let Some(target) = &self.translation_target {
+            if self.translation_profile.is_none() {
+                return Err(Error::InvalidInput(
+                    "task translation target requires a translation profile",
+                ));
+            }
+            if !crate::translation::target_valid(target) {
+                return Err(Error::InvalidInput("task translation target"));
+            }
+        }
         if !(1..=MAX_PROCESSING_AUDIO_SECONDS).contains(&self.maximum_audio_seconds) {
             return Err(Error::InvalidInput("task processing allowance"));
         }
         Ok(())
+    }
+
+    /// Effective translation target for this task grant, defaulting to `en`.
+    #[must_use]
+    pub fn effective_translation_target(&self) -> &str {
+        self.translation_target
+            .as_deref()
+            .unwrap_or(crate::translation::DEFAULT_TARGET)
     }
 
     #[must_use]
@@ -128,6 +150,7 @@ pub struct ProcessingFacts {
     pub remaining_audio_us: u64,
     pub recognition_profile: String,
     pub translation_profile: Option<String>,
+    pub translation_target: String,
     pub captures: Vec<CaptureFacts>,
 }
 

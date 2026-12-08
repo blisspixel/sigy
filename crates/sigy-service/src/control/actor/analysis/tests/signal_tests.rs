@@ -40,6 +40,7 @@ fn translation_work() -> crate::translation::TranslationWork {
                 transcript_revision: 1,
                 profile: "fixture".into(),
                 profile_sha256: "1".repeat(64),
+                target: "en".into(),
             },
             generation: 1,
             state: "running".into(),

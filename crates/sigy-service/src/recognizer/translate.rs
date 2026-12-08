@@ -21,12 +21,13 @@ use crate::{
         TranslationParams, hash_file, runtime_manifest,
     },
     translation::{
-        HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, MAX_TRANSLATION_MODEL_BYTES, SourceCue, TranslationJob,
-        TranslationOutcome, TranslationProfile, canonical_languages,
+        DEFAULT_TARGET, HY_MT2_DIRECTED, HY_MT2_PLAIN, LLAMA_CPP_COMPLETION,
+        MAX_TRANSLATION_MODEL_BYTES, SourceCue, TranslationJob, TranslationOutcome,
+        TranslationProfile, canonical_languages, canonical_targets,
     },
 };
 
-/// Hash a local llama.cpp runtime directory and model into a translation profile.
+/// Hash a local llama.cpp runtime directory and model into an English translation profile.
 /// Reads only the named local files. Runs on the calling thread.
 /// # Errors
 /// Refuses missing files, links, oversized inputs, invalid languages or limits.
@@ -41,30 +42,72 @@ pub fn describe_translation_profile(
     memory_bytes: u64,
     cue_deadline_ms: u64,
 ) -> Result<TranslationProfile> {
+    describe_translation_profile_for_targets(&TranslationProfileDraft {
+        id,
+        runtime_dir,
+        executable,
+        model,
+        languages,
+        targets: DEFAULT_TARGET,
+        threads,
+        memory_bytes,
+        cue_deadline_ms,
+    })
+}
+
+/// Inputs for hashing a local translation profile with explicit declared target languages.
+#[derive(Debug, Clone, Copy)]
+pub struct TranslationProfileDraft<'a> {
+    pub id: &'a str,
+    pub runtime_dir: &'a Path,
+    pub executable: &'a str,
+    pub model: &'a Path,
+    pub languages: &'a str,
+    pub targets: &'a str,
+    pub threads: u32,
+    pub memory_bytes: u64,
+    pub cue_deadline_ms: u64,
+}
+
+/// Hash a local llama.cpp runtime directory and model into a target-aware translation profile.
+/// Single-target `en` keeps the `hy-mt2-plain-v1` template and v1 identity; any other target
+/// set selects `hy-mt2-directed-v1` and includes declared targets in its v2 identity.
+/// # Errors
+/// Refuses missing files, links, oversized inputs, invalid languages/targets or limits.
+pub fn describe_translation_profile_for_targets(
+    draft: &TranslationProfileDraft<'_>,
+) -> Result<TranslationProfile> {
     let text = |path: &Path| {
         path.to_str()
             .map(str::to_owned)
             .ok_or(Error::InvalidInput("profile path is not valid Unicode"))
     };
     let never = AtomicBool::new(false);
-    let runtime = runtime_manifest(runtime_dir, executable, &never)?;
-    let (model_sha256, model_bytes) = hash_file(model, MAX_TRANSLATION_MODEL_BYTES, &never)?;
+    let runtime = runtime_manifest(draft.runtime_dir, draft.executable, &never)?;
+    let (model_sha256, model_bytes) = hash_file(draft.model, MAX_TRANSLATION_MODEL_BYTES, &never)?;
+    let targets = canonical_targets(draft.targets)?;
+    let template = if targets == DEFAULT_TARGET {
+        HY_MT2_PLAIN
+    } else {
+        HY_MT2_DIRECTED
+    };
     let mut profile = TranslationProfile {
-        id: id.to_owned(),
+        id: draft.id.to_owned(),
         engine: LLAMA_CPP_COMPLETION.to_owned(),
-        template: HY_MT2_PLAIN.to_owned(),
-        runtime_dir: text(runtime_dir)?,
-        executable: executable.to_owned(),
+        template: template.to_owned(),
+        runtime_dir: text(draft.runtime_dir)?,
+        executable: draft.executable.to_owned(),
         runtime_sha256: runtime.sha256,
         runtime_files: runtime.files,
         runtime_bytes: runtime.bytes,
-        model_path: text(model)?,
+        model_path: text(draft.model)?,
         model_sha256,
         model_bytes,
-        languages: canonical_languages(languages)?,
-        threads,
-        memory_bytes,
-        cue_deadline_ms,
+        languages: canonical_languages(draft.languages)?,
+        targets,
+        threads: draft.threads,
+        memory_bytes: draft.memory_bytes,
+        cue_deadline_ms: draft.cue_deadline_ms,
         profile_sha256: String::new(),
     };
     profile.profile_sha256 = profile.identity()?;
@@ -122,7 +165,10 @@ pub(crate) fn translation_spec(
         params: TaskParams::Translation(TranslationParams {
             source_language: language.map(str::to_owned),
             declared_languages: profile.languages.clone(),
-            target: "en".to_owned(),
+            declared_targets: (profile.template != HY_MT2_PLAIN
+                || profile.targets != DEFAULT_TARGET)
+                .then(|| profile.targets.clone()),
+            target: job.request.target.clone(),
             threads: profile.threads,
         }),
         limits: TaskLimits {
@@ -164,6 +210,9 @@ pub(crate) async fn run(
     };
     if task.profile.identity().ok().as_deref() != Some(task.profile.profile_sha256.as_str()) {
         return refuse("profile-unavailable");
+    }
+    if !task.profile.declares_target(&job.request.target) {
+        return refuse("unsupported-target");
     }
     let Ok(spec) = translation_spec(job, &task.profile, &task.cues, task.language.as_deref())
     else {

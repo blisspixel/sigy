@@ -400,6 +400,7 @@ async fn translation_pre_hold_death_drops_outcome_and_follows_platform_recovery(
                 id: "pin".into(),
                 transcript_revision: Some(1),
                 revision: None,
+                target: None,
                 after: None,
             },
         },
@@ -552,6 +553,7 @@ async fn assert_translation_survives(mode: &str) -> TestResult {
                 input: "pin".into(),
                 transcript_revision: Some(1),
                 profile: "slot-mt".into(),
+                target: None,
             },
         },
     )
@@ -569,6 +571,7 @@ async fn assert_translation_survives(mode: &str) -> TestResult {
                     id: "pin".into(),
                     transcript_revision: Some(1),
                     revision,
+                    target: None,
                     after: None,
                 },
             },
