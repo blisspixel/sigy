@@ -91,6 +91,8 @@ jobs:
           cargo test --locked -p sigy-service --lib storage::recognition::tests::settlement -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::tests::translation::settlement -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::arrival::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib recognition::cut::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib execution::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::languages::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::resources::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::actor::analysis::tests::host_resource_deferral_preserves_fair_turn_and_wakes_on_release -- --test-threads=1

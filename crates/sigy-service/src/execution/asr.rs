@@ -548,8 +548,13 @@ async fn recognize(
     wav: &Path,
     signal: &mut watch::Receiver<bool>,
 ) -> Result<Stage<Vec<u8>>> {
-    let stop = AtomicBool::new(false);
-    if !matches!(verify_assets(plan).check(&stop), Ok(true)) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = verify_assets(plan);
+    let assets = blocking(&stop, signal, move |stop| check.check(stop)).await?;
+    if stop.load(Ordering::Acquire) || stopped(signal) {
+        return Ok(Stage::Stopped(RecognitionResult::Cancelled, None));
+    }
+    if !matches!(assets, Ok(true)) {
         return Ok(stop_with(ProfileUnavailable));
     }
     let limits = plan.spec.limits;
