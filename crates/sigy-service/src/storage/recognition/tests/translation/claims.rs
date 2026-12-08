@@ -1179,6 +1179,7 @@ fn a_v53_finding_sighting_keeps_its_evidence_and_status() -> TestResult {
         "INSERT INTO claim_status(claim_id, revision, status, evidence_id, setter, created_ms) VALUES ('dam', 1, 'corroborated', 'note', 'user', 46)",
         [],
     )?;
+    crate::storage::languages::revert_055_for_tests(&store.connection)?;
     store.connection.pragma_update(None, "user_version", 53)?;
     drop(store);
     let store = Store::open(&path)?;

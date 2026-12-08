@@ -473,3 +473,310 @@ fn a_malformed_stored_payload_is_refused_on_read_and_reopen() -> TestResult {
     assert!(matches!(Store::open(&path), Err(Error::CatalogIntegrity)));
     Ok(())
 }
+
+#[test]
+fn language_evidence_retries_once_after_real_sqlite_busy_and_stores() -> TestResult {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    };
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("catalog.sqlite3");
+    let mut store = setup(&path)?;
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let (released_tx, released_rx) = mpsc::channel();
+    let blocker_path = path.clone();
+    let blocker = std::thread::spawn(move || -> std::result::Result<(), String> {
+        let conn = Connection::open(&blocker_path).map_err(|error| error.to_string())?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|error| error.to_string())?;
+        locked_tx.send(()).map_err(|error| error.to_string())?;
+        release_rx.recv().map_err(|error| error.to_string())?;
+        conn.execute_batch("ROLLBACK;")
+            .map_err(|error| error.to_string())?;
+        released_tx.send(()).map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    locked_rx.recv()?;
+    let saw_busy = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&saw_busy);
+    store.connection.busy_handler(Some(move |_retries| {
+        if !flag.swap(true, Ordering::SeqCst) {
+            let _ = release_tx.send(());
+            let _ = released_rx.recv();
+        }
+        false
+    }))?;
+    let (publication, saved) =
+        store.publish_language_evidence_retrying(&fixture("busy-once"), 20, 3)?;
+    store.connection.busy_handler(None::<fn(i32) -> bool>)?;
+    blocker
+        .join()
+        .map_err(|_| "blocker thread panicked")?
+        .map_err(|error| format!("blocker failed: {error}"))?;
+    assert!(saw_busy.load(Ordering::SeqCst));
+    assert_eq!(publication, LanguagePublication::Created);
+    assert_eq!(saved.id, "busy-once");
+    assert_eq!(store.language_evidence("busy-once", 1)?, saved);
+    Ok(())
+}
+
+#[test]
+fn language_evidence_retry_exhaustion_returns_sqlite_busy_without_discarding() -> TestResult {
+    use std::sync::mpsc;
+
+    let root = tempfile::tempdir()?;
+    let path = root.path().join("catalog.sqlite3");
+    let mut store = setup(&path)?;
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let blocker_path = path.clone();
+    let blocker = std::thread::spawn(move || -> std::result::Result<(), String> {
+        let conn = Connection::open(&blocker_path).map_err(|error| error.to_string())?;
+        conn.execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|error| error.to_string())?;
+        locked_tx.send(()).map_err(|error| error.to_string())?;
+        release_rx.recv().map_err(|error| error.to_string())?;
+        conn.execute_batch("ROLLBACK;")
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    });
+    locked_rx.recv()?;
+    store.connection.busy_handler(Some(|_| false))?;
+    let error = store
+        .publish_language_evidence_retrying(&fixture("always-busy"), 20, 3)
+        .err()
+        .ok_or("expected SQLITE_BUSY failure")?;
+    store.connection.busy_handler(None::<fn(i32) -> bool>)?;
+    release_tx.send(())?;
+    blocker
+        .join()
+        .map_err(|_| "blocker thread panicked")?
+        .map_err(|err| format!("blocker failed: {err}"))?;
+    assert!(is_retryable_sqlite(&error), "unexpected error: {error}");
+    assert!(matches!(
+        store.language_evidence("always-busy", 1),
+        Err(Error::NotFound)
+    ));
+    Ok(())
+}
+
+fn setup_succeeded_asr_library(
+    root: &Path,
+    library_dir: &Path,
+) -> Result<(crate::library::Library, crate::recognition::LocalAsrJob)> {
+    let mut library = crate::library::Library::open(library_dir, true)?;
+    crate::recordings::checked_directory(library_dir, true)?;
+    let media_bytes = vec![0x5a_u8; 100];
+    let media_sha = crate::recognition::sha256_hex(&media_bytes);
+    let executable = std::env::current_exe()?;
+    let store = library.store_mut();
+    store.configure_dvr(
+        10_000,
+        64 * 1024 * 1024,
+        14,
+        executable.to_str().ok_or(Error::StorageIntegrity)?,
+    )?;
+    store.register_source(
+        "radio:v1",
+        &HttpSource::new(
+            "Fixture",
+            "https://example.com/audio",
+            NetworkScope::PublicInternet {},
+        )?,
+    )?;
+    let recording = store
+        .admit_recording("one", "radio:v1", 60, 600, Retention::Temporary, false)?
+        .ok_or(Error::StorageIntegrity)?;
+    store.publish_recording(
+        &recording.version,
+        &Publication {
+            bytes: 100,
+            sha256: media_sha,
+            format: "wav",
+            decoded_microseconds: 1_000_000,
+            end_reason: "end_of_body",
+            http_route: vec![HttpHop {
+                origin: "https://example.com".into(),
+                peer: ([8, 8, 8, 8], 443).into(),
+                status: 200,
+            }],
+            observations: Vec::new(),
+            segments_sealed: false,
+            gap: None,
+        },
+    )?;
+    let key = store
+        .recording("one")?
+        .intervals
+        .first()
+        .ok_or(Error::StorageIntegrity)?
+        .object_key
+        .clone();
+    std::fs::write(
+        crate::recordings::media_path(library_dir, &key)?,
+        &media_bytes,
+    )?;
+    store.admit_analysis("pin", "one", false, 10)?;
+    store.publish_analysis("pin", 1)?;
+    let job = finish_fixture_asr(store, root)?;
+    Ok((library, job))
+}
+
+fn finish_fixture_asr(store: &mut Store, root: &Path) -> Result<crate::recognition::LocalAsrJob> {
+    let mut profile = crate::recognition::RecognitionProfile {
+        id: "fixture-asr".into(),
+        engine: crate::recognition::WHISPER_CPP_CLI.into(),
+        runtime_dir: root.display().to_string(),
+        executable: "whisper".into(),
+        runtime_sha256: "1".repeat(64),
+        runtime_files: 1,
+        runtime_bytes: 100,
+        model_path: root.join("model.bin").display().to_string(),
+        model_sha256: "2".repeat(64),
+        model_bytes: 100,
+        vad_path: root.join("vad.bin").display().to_string(),
+        vad_sha256: "3".repeat(64),
+        vad_bytes: 100,
+        threads: 1,
+        memory_bytes: crate::recognition::MIN_WORKER_MEMORY,
+        deadline_ms: 10_000,
+        profile_sha256: String::new(),
+    };
+    profile.profile_sha256 = profile.identity()?;
+    store.add_recognition_profile(&profile, 15)?;
+    let req = crate::recognition::LocalAsrRequest {
+        id: "asr-fail-test".into(),
+        analysis_id: "pin".into(),
+        analysis_revision: 1,
+        profile: profile.id.clone(),
+        profile_sha256: profile.profile_sha256.clone(),
+        parent_revision: 0,
+    };
+    store.enqueue_local_asr(&req, 16)?;
+    let work = store
+        .claim_local_asr("asr-fail-test", "owner", 17)?
+        .ok_or(Error::StorageIntegrity)?;
+    let chunk = work
+        .input
+        .chunks
+        .first()
+        .ok_or(Error::StorageIntegrity)?
+        .clone();
+    let output = crate::recognition::RecognitionOutput {
+        profile_sha256: work.job.request.profile_sha256.clone(),
+        manifest_sha256: work.job.manifest_sha256.clone(),
+        coverages: vec![crate::recognition::RecognitionCoverage {
+            ordinal: 0,
+            interval_ordinal: chunk.interval_ordinal,
+            start_us: chunk.start_us,
+            end_us: chunk.end_us,
+            source_sha256: chunk.source_sha256.clone(),
+            decoded_sha256: "c".repeat(64),
+            sample_rate: 16_000,
+            sample_count: 16_000,
+        }],
+        cues: vec![crate::recognition::RecognitionCue {
+            ordinal: 0,
+            start_us: chunk.start_us,
+            end_us: chunk.end_us,
+            script: "hello".into(),
+        }],
+    };
+    let reaped = crate::recognition::ReapedLocalAsr::synthetic_fixture(
+        &work,
+        crate::recognition::LocalAsrOutcome::Succeeded(output),
+    );
+    store.finish_local_asr(&work, &reaped, 18)
+}
+
+#[test]
+fn recognition_evidence_failures_are_immutable_audited_and_restored() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let library_dir = root.path().join("lib");
+    let (mut library, job) = setup_succeeded_asr_library(root.path(), &library_dir)?;
+    let store = library.store_mut();
+    store.record_recognition_evidence_failure(&job, "evidence-write-capacity", 18)?;
+    store.record_recognition_evidence_failure(&job, "evidence-write-capacity", 19)?;
+    assert!(
+        store
+            .record_recognition_evidence_failure(&job, "evidence-write-busy", 19)
+            .is_err()
+    );
+    assert!(
+        store
+            .connection
+            .execute(
+                "UPDATE recognition_evidence_failures SET reason = 'other' WHERE job_id = 'asr-fail-test'",
+                []
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .connection
+            .execute(
+                "DELETE FROM recognition_evidence_failures WHERE job_id = 'asr-fail-test'",
+                []
+            )
+            .is_err()
+    );
+    store.audit_recognition_evidence_failures()?;
+    let missing = store.missing_recognition_evidence()?;
+    assert_eq!(missing.count, 1);
+    assert_eq!(
+        missing.latest.as_ref().map(|item| item.reason.as_str()),
+        Some("evidence-write-capacity")
+    );
+    let backup_dir = root.path().join("backup");
+    crate::backup::backup(&library, &backup_dir)?;
+    crate::backup::verify(&backup_dir)?;
+    let restored_dir = root.path().join("restored");
+    crate::backup::restore(&backup_dir, &restored_dir)?;
+    let restored = Store::open(&restored_dir.join("catalog.sqlite3"))?;
+    assert_eq!(restored.missing_recognition_evidence()?.count, 1);
+    Ok(())
+}
+
+#[test]
+fn v54_catalog_migrates_to_v55_preserving_evidence_and_rolling_back_conflicts() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let library_dir = root.path().join("lib");
+    let (mut library, job) = setup_succeeded_asr_library(root.path(), &library_dir)?;
+    let catalog = library_dir.join("catalog.sqlite3");
+    let saved = library
+        .store_mut()
+        .publish_language_evidence(fixture("legacy-v54"), 20)?
+        .1;
+    super::revert_055_for_tests(&library.store().connection)?;
+    library
+        .store()
+        .connection
+        .execute_batch("CREATE TABLE recognition_evidence_failures(conflict INTEGER);")?;
+    library
+        .store()
+        .connection
+        .pragma_update(None, "user_version", 54)?;
+    drop(library);
+
+    assert!(Store::open(&catalog).is_err());
+    let connection = rusqlite::Connection::open(&catalog)?;
+    let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(version, 54);
+    connection.execute_batch("DROP TABLE recognition_evidence_failures;")?;
+    drop(connection);
+
+    let mut reopened = Store::open(&catalog)?;
+    let migrated_version: u32 =
+        reopened
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(migrated_version, crate::storage::SCHEMA_VERSION);
+    assert_eq!(reopened.language_evidence("legacy-v54", 1)?, saved);
+    reopened.record_recognition_evidence_failure(&job, "evidence-write-busy", 25)?;
+    assert_eq!(reopened.missing_recognition_evidence()?.count, 1);
+    Ok(())
+}

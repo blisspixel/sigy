@@ -153,14 +153,26 @@ struct Actor {
     task_processing: task::ProcessingPass,
     /// Monotonic clock for completed-slot deadlines. Production does not advance it.
     settlement_clock: analysis::settlement::SettlementClock,
+    /// Permanent recognizer evidence failures that also failed durable catalog recording.
+    unrecorded_evidence_failures:
+        std::collections::BTreeMap<String, crate::storage::languages::RecognitionEvidenceFailure>,
     /// Replaces the next finish call in tests. Production always uses the catalog.
     #[cfg(test)]
     settlement_override: Option<analysis::settlement::SettlementOverride>,
+    /// Replaces the next recognizer language-evidence write in tests.
+    #[cfg(test)]
+    evidence_override: Option<analysis::settlement::SettlementOverride>,
+    /// Replaces durable fallback writes when testing permanently unwritable catalogs.
+    #[cfg(test)]
+    evidence_fallback_override: Option<analysis::settlement::SettlementOverride>,
     #[cfg(test)]
     pub(crate) settlement_rendezvous: Option<analysis::settlement::SettlementRendezvous>,
     /// Finish calls served by `settlement_override`, not real catalog commits.
     #[cfg(test)]
     settlement_attempts: u32,
+    /// Evidence write calls served by `evidence_override`, not real catalog commits.
+    #[cfg(test)]
+    evidence_attempts: u32,
 }
 
 impl Actor {
@@ -263,6 +275,16 @@ impl Actor {
             if created != Some(false) {
                 self.attach_listen(listen);
             }
+        }
+        if let Some(doctor) = snapshot.doctor.as_mut()
+            && !self.unrecorded_evidence_failures.is_empty()
+        {
+            let failures: Vec<_> = self
+                .unrecorded_evidence_failures
+                .values()
+                .cloned()
+                .collect();
+            super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
         }
         self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
@@ -566,6 +588,16 @@ impl Actor {
             let mut page = super::schedule::show(self.library.store(), &id)?;
             page.newly_created = created;
             snapshot.schedule = Some(page);
+        }
+        if let Some(doctor) = snapshot.doctor.as_mut()
+            && !self.unrecorded_evidence_failures.is_empty()
+        {
+            let failures: Vec<_> = self
+                .unrecorded_evidence_failures
+                .values()
+                .cloned()
+                .collect();
+            super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
         }
         self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
@@ -922,12 +954,19 @@ pub(super) fn spawn(
         task_cursor: None,
         task_processing: task::ProcessingPass::default(),
         settlement_clock: analysis::settlement::SettlementClock::system(),
+        unrecorded_evidence_failures: std::collections::BTreeMap::new(),
         #[cfg(test)]
         settlement_override: None,
+        #[cfg(test)]
+        evidence_override: None,
+        #[cfg(test)]
+        evidence_fallback_override: None,
         #[cfg(test)]
         settlement_rendezvous: None,
         #[cfg(test)]
         settlement_attempts: 0,
+        #[cfg(test)]
+        evidence_attempts: 0,
     };
     let thread = thread::Builder::new()
         .name("sigy-catalog".into())

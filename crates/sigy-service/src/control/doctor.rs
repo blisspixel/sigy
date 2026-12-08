@@ -1,5 +1,7 @@
 //! Read-only preflight. It does not refresh, delete, or contact a network.
 
+use std::fmt::Write;
+
 use serde::{Deserialize, Serialize};
 
 use super::Snapshot;
@@ -105,6 +107,7 @@ fn inspect(
             &store.recognition_queue()?,
             &store.recognition_arrival()?,
             &store.recognition_worker_cost()?,
+            &store.missing_recognition_evidence()?,
         ),
     ];
     Ok(DoctorReport { checks })
@@ -371,6 +374,7 @@ fn recognition(
     queue: &crate::storage::recognition::RecognitionQueue,
     arrival: &crate::storage::recognition::ArrivalReport,
     cost: &crate::storage::recognition::WorkerCost,
+    missing_evidence: &crate::storage::languages::MissingEvidenceSummary,
 ) -> DoctorCheck {
     let mut detail = crate::storage::recognition::describe_recognition(
         &crate::storage::recognition::describe(pace),
@@ -380,7 +384,64 @@ fn recognition(
     detail.push_str(&crate::storage::recognition::describe_arrival(arrival));
     detail.push(' ');
     detail.push_str(&crate::storage::recognition::describe_cost(cost));
-    check("recognition", DoctorState::Ok, detail, None)
+    let mut state = DoctorState::Ok;
+    if missing_evidence.count > 0 {
+        state = DoctorState::Attention;
+        append_missing_evidence(&mut detail, missing_evidence);
+    }
+    check("recognition", state, detail, None)
+}
+
+fn append_missing_evidence(
+    detail: &mut String,
+    missing: &crate::storage::languages::MissingEvidenceSummary,
+) {
+    let noun = if missing.count == 1 {
+        "transcript is"
+    } else {
+        "transcripts are"
+    };
+    if let Some(latest) = &missing.latest {
+        let _ = write!(
+            detail,
+            " {} succeeded recognition {noun} missing recognizer language evidence (latest: {}, {}). Translation without a recognizer label is attempted without language routing.",
+            missing.count, latest.job_id, latest.reason
+        );
+    }
+}
+
+/// Surface in-memory recognizer evidence write failures that could not be persisted to SQLite.
+pub(crate) fn note_unrecorded_evidence_failures(
+    report: &mut DoctorReport,
+    unrecorded: &[crate::storage::languages::RecognitionEvidenceFailure],
+) {
+    if unrecorded.is_empty() {
+        return;
+    }
+    let Some(check) = report
+        .checks
+        .iter_mut()
+        .find(|item| item.name == "recognition")
+    else {
+        return;
+    };
+    if check.state == DoctorState::Ok {
+        check.state = DoctorState::Attention;
+    }
+    if let Some(latest) = unrecorded.last() {
+        let noun = if unrecorded.len() == 1 {
+            "write"
+        } else {
+            "writes"
+        };
+        let _ = write!(
+            check.detail,
+            " {} recognizer language evidence {noun} failed without a durable record (latest: {}, {}).",
+            unrecorded.len(),
+            latest.job_id,
+            latest.reason
+        );
+    }
 }
 
 fn captures(interrupted: u64) -> DoctorCheck {

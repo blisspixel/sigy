@@ -145,6 +145,19 @@ enum TranslationEvidence {
     Held(HeldTranslation),
 }
 
+enum RecognitionPhase {
+    /// Waiting to commit the completion hold and terminal recognition publication.
+    Publication,
+    /// Recognition committed as `succeeded`; retrying recognizer language evidence publication.
+    Evidence {
+        job: Box<LocalAsrJob>,
+        tries: u32,
+        taken: Instant,
+        hold: bool,
+        last_reason: &'static str,
+    },
+}
+
 pub(super) struct ParkedRecognition {
     work: LocalAsrWork,
     evidence: RecognitionEvidence,
@@ -154,6 +167,22 @@ pub(super) struct ParkedRecognition {
     hold: bool,
     /// The publication body is in `completion_holds` for this claim.
     stored: bool,
+    phase: RecognitionPhase,
+}
+
+impl ParkedRecognition {
+    const fn pace_fields(&self) -> (u32, bool, Instant) {
+        match &self.phase {
+            RecognitionPhase::Publication => (self.tries, self.hold, self.taken),
+            RecognitionPhase::Evidence {
+                tries, hold, taken, ..
+            } => (*tries, *hold, *taken),
+        }
+    }
+
+    const fn in_evidence_phase(&self) -> bool {
+        matches!(self.phase, RecognitionPhase::Evidence { .. })
+    }
 }
 
 pub(super) struct ParkedTranslation {
@@ -273,13 +302,13 @@ impl super::Pool {
         let due = |tries, hold, taken| {
             matches!(pace(tries, hold, taken, now), Pace::Attempt | Pace::Exhaust)
         };
-        self.recognition_slots
+        self.recognition_slots.values().any(|slot| {
+            let (tries, hold, taken) = slot.pace_fields();
+            due(tries, hold, taken)
+        }) || self
+            .translation_slots
             .values()
             .any(|slot| due(slot.tries, slot.hold, slot.taken))
-            || self
-                .translation_slots
-                .values()
-                .any(|slot| due(slot.tries, slot.hold, slot.taken))
     }
 
     /// `None` means there is nothing to settle, so the catalog thread may block.
@@ -301,7 +330,7 @@ impl super::Pool {
         for taken in self
             .recognition_slots
             .values()
-            .map(|slot| slot.taken)
+            .map(|slot| slot.pace_fields().2)
             .chain(self.translation_slots.values().map(|slot| slot.taken))
         {
             let left = SETTLEMENT_DEADLINE.saturating_sub(now.saturating_duration_since(taken));
@@ -315,6 +344,16 @@ impl super::Pool {
     #[cfg(test)]
     pub(super) fn recognition_tries(&self, id: &str) -> Option<u32> {
         self.recognition_slots.get(id).map(|slot| slot.tries)
+    }
+
+    #[cfg(test)]
+    pub(super) fn recognition_evidence_tries(&self, id: &str) -> Option<u32> {
+        self.recognition_slots
+            .get(id)
+            .and_then(|slot| match &slot.phase {
+                RecognitionPhase::Publication => None,
+                RecognitionPhase::Evidence { tries, .. } => Some(*tries),
+            })
     }
 
     #[cfg(test)]
@@ -346,6 +385,7 @@ impl Actor {
             tries: 0,
             hold: false,
             stored: false,
+            phase: RecognitionPhase::Publication,
         };
         match self.advance_recognition(&mut parked)? {
             Step::Pending => {
@@ -405,7 +445,11 @@ impl Actor {
                 Step::Pending => {
                     self.pool.recognition_slots.insert(id, parked);
                 }
-                Step::Exhausted => {}
+                Step::Exhausted => {
+                    if parked.in_evidence_phase() {
+                        committed = true;
+                    }
+                }
             }
         }
         Ok(committed)
@@ -431,10 +475,12 @@ impl Actor {
 
     fn advance_recognition(&mut self, parked: &mut ParkedRecognition) -> Result<Step> {
         let now = self.settlement_clock.now();
+        if parked.in_evidence_phase() {
+            return Ok(self.advance_recognition_evidence(parked, now));
+        }
         match self.remember_recognition(parked, now)? {
             Remember::Stopped(Step::Committed) => {
-                self.note_parked_recognition(parked);
-                Ok(Step::Committed)
+                self.begin_parked_recognition_evidence(parked, now)
             }
             Remember::Stopped(step) => Ok(step),
             Remember::Ready => match pace(parked.tries, parked.hold, parked.taken, now) {
@@ -469,9 +515,7 @@ impl Actor {
             Ok(job) => {
                 #[cfg(test)]
                 self.park_at_rendezvous(SettlementBoundary::AfterFinishBeforeAck);
-                let languages = recognition_languages(parked).to_vec();
-                note_recognition_evidence(self, &job, &languages);
-                Ok(Step::Committed)
+                Ok(self.enter_recognition_evidence(parked, job, now))
             }
             Err(error) => match classify(&error) {
                 SettlementClass::Refuse => {
@@ -583,7 +627,7 @@ impl Actor {
             now,
         )?;
         if matches!(step, Step::Committed) {
-            self.note_parked_recognition(parked);
+            return self.begin_parked_recognition_evidence(parked, now);
         }
         Ok(step)
     }
@@ -695,6 +739,7 @@ impl Actor {
                         tries: 0,
                         hold: false,
                         stored: true,
+                        phase: RecognitionPhase::Publication,
                     },
                 );
                 Ok(())
@@ -949,12 +994,217 @@ impl Actor {
         )
     }
 
-    fn note_parked_recognition(&mut self, parked: &ParkedRecognition) {
-        let id = parked.work.job.request.id.clone();
-        let languages = recognition_languages(parked).to_vec();
-        if let Ok(job) = self.library.store().local_asr_job(&id) {
-            note_recognition_evidence(self, &job, &languages);
+    fn begin_parked_recognition_evidence(
+        &mut self,
+        parked: &mut ParkedRecognition,
+        now: Instant,
+    ) -> Result<Step> {
+        if recognition_languages(parked).is_empty() {
+            return Ok(Step::Committed);
         }
+        let id = parked.work.job.request.id.clone();
+        match self.library.store().local_asr_job(&id) {
+            Ok(job) => Ok(self.enter_recognition_evidence(parked, job, now)),
+            Err(error) => match classify(&error) {
+                SettlementClass::Retry | SettlementClass::Uncertain => {
+                    Ok(wait_step(parked.tries, parked.taken, now))
+                }
+                SettlementClass::Refuse => Err(error),
+            },
+        }
+    }
+
+    fn enter_recognition_evidence(
+        &mut self,
+        parked: &mut ParkedRecognition,
+        job: LocalAsrJob,
+        now: Instant,
+    ) -> Step {
+        let languages = recognition_languages(parked);
+        if !needs_recognition_evidence(&job, languages) {
+            return Step::Committed;
+        }
+        parked.phase = RecognitionPhase::Evidence {
+            job: Box::new(job),
+            tries: 0,
+            taken: now,
+            hold: false,
+            last_reason: "evidence-write-failed",
+        };
+        self.advance_recognition_evidence(parked, now)
+    }
+
+    fn advance_recognition_evidence(
+        &mut self,
+        parked: &mut ParkedRecognition,
+        now: Instant,
+    ) -> Step {
+        let languages = recognition_languages(parked).to_vec();
+        let RecognitionPhase::Evidence {
+            job,
+            tries,
+            taken,
+            hold,
+            last_reason,
+        } = &mut parked.phase
+        else {
+            return Step::Committed;
+        };
+        let job_snapshot = (**job).clone();
+        match pace(*tries, *hold, *taken, now) {
+            Pace::Wait => {
+                if self.recognition_evidence_present(&job_snapshot) {
+                    Step::Committed
+                } else {
+                    Step::Pending
+                }
+            }
+            Pace::Exhaust => {
+                if self.recognition_evidence_present(&job_snapshot) {
+                    return Step::Committed;
+                }
+                let reason = *last_reason;
+                self.record_evidence_failure(&job_snapshot, reason);
+                Step::Exhausted
+            }
+            Pace::Attempt => {
+                *tries = tries.saturating_add(1);
+                match self.observed_recognition_evidence(&job_snapshot, &languages) {
+                    Ok(()) => Step::Committed,
+                    Err(error) => {
+                        let reason = evidence_failure_reason(&error);
+                        *last_reason = reason;
+                        match classify(&error) {
+                            SettlementClass::Retry => {
+                                let expired =
+                                    now.saturating_duration_since(*taken) >= SETTLEMENT_DEADLINE;
+                                if *tries >= SETTLEMENT_ATTEMPTS || expired {
+                                    self.record_evidence_failure(&job_snapshot, reason);
+                                    Step::Exhausted
+                                } else {
+                                    Step::Pending
+                                }
+                            }
+                            SettlementClass::Uncertain => {
+                                if self.recognition_evidence_present(&job_snapshot) {
+                                    return Step::Committed;
+                                }
+                                *hold = true;
+                                let expired =
+                                    now.saturating_duration_since(*taken) >= SETTLEMENT_DEADLINE;
+                                if *tries >= SETTLEMENT_ATTEMPTS || expired {
+                                    self.record_evidence_failure(&job_snapshot, reason);
+                                    Step::Exhausted
+                                } else {
+                                    Step::Pending
+                                }
+                            }
+                            SettlementClass::Refuse => {
+                                self.record_evidence_failure(&job_snapshot, reason);
+                                Step::Exhausted
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn recognition_evidence_present(&self, job: &LocalAsrJob) -> bool {
+        self.library
+            .store()
+            .language_evidence(&job.request.id, 1)
+            .is_ok_and(|stored| stored.outcome == "succeeded")
+    }
+
+    fn observed_recognition_evidence(
+        &mut self,
+        job: &LocalAsrJob,
+        languages: &[ChunkLanguage],
+    ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(kind) = self.evidence_override {
+            self.evidence_attempts = self.evidence_attempts.saturating_add(1);
+            return Err(kind.error());
+        }
+        let now = job.finished_ms.ok_or(Error::InvalidInput("clock range"))?;
+        let evidence = crate::recognizer::language_evidence(job, languages);
+        let _saved = self
+            .library
+            .store_mut()
+            .publish_language_evidence(evidence, now)?;
+        Ok(())
+    }
+
+    fn record_evidence_failure(&mut self, job: &LocalAsrJob, reason: &str) {
+        let at = job.finished_ms.unwrap_or(0).max(0);
+        let failed = crate::recognizer::failed_language_evidence(job, reason);
+        let failed_evidence_written = self.try_write_failed_evidence(&failed, at).is_ok();
+        let failure_row_written = self.try_write_evidence_failure_row(job, reason, at).is_ok();
+        if !failed_evidence_written && !failure_row_written {
+            const MAX_UNRECORDED_EVIDENCE_FAILURES: usize = 256;
+            if self.unrecorded_evidence_failures.len() < MAX_UNRECORDED_EVIDENCE_FAILURES
+                || self
+                    .unrecorded_evidence_failures
+                    .contains_key(&job.request.id)
+            {
+                let transcript_revision = job.request.parent_revision.saturating_add(1);
+                self.unrecorded_evidence_failures.insert(
+                    job.request.id.clone(),
+                    crate::storage::languages::RecognitionEvidenceFailure {
+                        job_id: job.request.id.clone(),
+                        analysis_id: job.request.analysis_id.clone(),
+                        analysis_revision: job.request.analysis_revision,
+                        transcript_id: job.request.analysis_id.clone(),
+                        transcript_revision,
+                        reason: reason.to_owned(),
+                        created_ms: at,
+                    },
+                );
+            }
+        }
+    }
+
+    fn try_write_failed_evidence(
+        &mut self,
+        failed: &crate::languages::LanguageEvidence,
+        now: i64,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(kind) = self.evidence_fallback_override {
+            return Err(kind.error());
+        }
+        let _saved = self
+            .library
+            .store_mut()
+            .publish_language_evidence_retrying(failed, now, SETTLEMENT_ATTEMPTS)?;
+        Ok(())
+    }
+
+    fn try_write_evidence_failure_row(
+        &mut self,
+        job: &LocalAsrJob,
+        reason: &str,
+        now: i64,
+    ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(kind) = self.evidence_fallback_override {
+            return Err(kind.error());
+        }
+        for attempt in 1..=SETTLEMENT_ATTEMPTS {
+            match self
+                .library
+                .store_mut()
+                .record_recognition_evidence_failure(job, reason, now)
+            {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < SETTLEMENT_ATTEMPTS
+                        && matches!(classify(&error), SettlementClass::Retry) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::StorageIntegrity)
     }
 }
 
@@ -1007,16 +1257,23 @@ fn recognition_languages(parked: &ParkedRecognition) -> &[ChunkLanguage] {
     }
 }
 
-fn note_recognition_evidence(actor: &mut Actor, job: &LocalAsrJob, languages: &[ChunkLanguage]) {
-    if job.state == "succeeded"
-        && !languages.is_empty()
-        && let Some(now) = job.finished_ms
-    {
-        let evidence = crate::recognizer::language_evidence(job, languages);
-        let _ = actor
-            .library
-            .store_mut()
-            .publish_language_evidence(evidence, now);
+fn needs_recognition_evidence(job: &LocalAsrJob, languages: &[ChunkLanguage]) -> bool {
+    job.state == "succeeded" && !languages.is_empty() && job.finished_ms.is_some()
+}
+
+fn evidence_failure_reason(error: &Error) -> &'static str {
+    match error {
+        Error::Io(_) => "evidence-write-io",
+        Error::Database(rusqlite::Error::SqliteFailure(sqlite, _)) => match sqlite.code {
+            ffi::ErrorCode::DatabaseBusy | ffi::ErrorCode::DatabaseLocked => "evidence-write-busy",
+            ffi::ErrorCode::SystemIoFailure => "evidence-write-io",
+            ffi::ErrorCode::DiskFull => "evidence-write-disk-full",
+            _ => "evidence-write-database",
+        },
+        Error::InvalidInput(message) if message.contains("capacity") => "evidence-write-capacity",
+        Error::InvalidInput(message) if message.contains("conflict") => "evidence-write-conflict",
+        Error::InvalidInput(_) => "evidence-write-invalid",
+        _ => "evidence-write-failed",
     }
 }
 

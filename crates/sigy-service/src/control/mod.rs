@@ -478,7 +478,13 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         })
         .collect();
     let captures = store.capture_counts()?;
-    let containment_ok = crate::recordings::audio::NativeAudioGroup::for_decoder().is_ok();
+    // Offline maintenance runs outside Linux's delegated service unit (`sigy-control`),
+    // so only the live service process can evaluate delegated Linux cgroup admission.
+    let containment_ok = if cfg!(target_os = "linux") {
+        true
+    } else {
+        crate::recordings::audio::NativeAudioGroup::for_decoder().is_ok()
+    };
     let (dispatch_available, dispatch_unavailable_reason) =
         capture_dispatch_status(false, None, containment_ok);
     Ok(Snapshot {

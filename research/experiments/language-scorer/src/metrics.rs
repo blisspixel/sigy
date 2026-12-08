@@ -1,16 +1,29 @@
 use serde::Serialize;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{UNICODE_VERSION, UnicodeNormalization};
+use unicode_segmentation::UnicodeSegmentation;
 
 pub const NORMALIZATION_ID: &str = "nfc17-fixed-white-space-v1";
+pub const LOOSE_NORMALIZATION_ID: &str = "loose-v1";
+pub const GRAPHEME_CER_ID: &str = "grapheme-cer-v1";
+pub const LOCKED_UNICODE_NORMALIZATION_VERSION: &str = env!("LOCKED_UNICODE_NORMALIZATION_VERSION");
 pub const MAX_TEXT_BYTES: usize = 8192;
 pub const MAX_SCALARS: usize = 1024;
 pub const MAX_TOKENS: usize = 512;
 pub const MAX_ALIGNMENT_CELLS: usize = 32_000_000;
 
+/// Exact Unicode version and locked `unicode-normalization` crate version producing this receipt.
+#[must_use]
+pub fn unicode_normalization_version() -> String {
+    let (major, minor, patch) = UNICODE_VERSION;
+    format!(
+        "{major}.{minor}.{patch} via unicode-normalization {LOCKED_UNICODE_NORMALIZATION_VERSION}"
+    )
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Rule {
     pub id: &'static str,
-    pub unicode_normalization_version: &'static str,
+    pub unicode_normalization_version: String,
     pub primary_metric: &'static str,
     pub transformation: &'static str,
     pub language_note: &'static str,
@@ -67,7 +80,7 @@ pub fn rule(config: &str) -> Result<Rule, String> {
     };
     Ok(Rule {
         id: NORMALIZATION_ID,
-        unicode_normalization_version: "17.0.0 via unicode-normalization 0.1.25",
+        unicode_normalization_version: unicode_normalization_version(),
         primary_metric: primary,
         transformation: "NFC; replace fixed Unicode White_Space runs with one ASCII space; trim those runs at both ends. CER includes remaining spaces and counts Unicode scalar values. WER splits on that ASCII space. Preserve case, accents, punctuation, scripts, joiners and format characters. No NFKC, case folding, transliteration, stemming or numeral rewriting.",
         language_note: note,
@@ -116,6 +129,39 @@ pub fn normalize(text: &str) -> Result<String, String> {
     }
     if normalized.chars().count() > MAX_SCALARS || tokens(&normalized).len() > MAX_TOKENS {
         return Err("normalized text exceeds scorer scalar or token limit".into());
+    }
+    Ok(normalized)
+}
+
+/// Supplementary loose normalization (`loose-v1`): NFC, lowercase, strip punctuation.
+///
+/// For `cmn_hans_cn`, retains letters and digits only (no whitespace), matching the
+/// supplementary calibration-32 comparison. For all other configs, retains Unicode
+/// alphanumeric runs separated by single ASCII spaces.
+///
+/// # Errors
+/// Rejects raw or normalized text exceeding scorer bounds.
+pub fn normalize_loose(config: &str, text: &str) -> Result<String, String> {
+    if text.len() > MAX_TEXT_BYTES || text.chars().count() > MAX_SCALARS {
+        return Err("raw text exceeds scorer byte or scalar limit".into());
+    }
+    let lowered: String = text.nfc().flat_map(char::to_lowercase).collect();
+    let mut normalized = String::new();
+    let keep_spaces = config != "cmn_hans_cn";
+    let mut pending_space = false;
+    for character in lowered.nfc() {
+        if character.is_alphanumeric() {
+            if keep_spaces && pending_space {
+                normalized.push(' ');
+                pending_space = false;
+            }
+            normalized.push(character);
+        } else if keep_spaces && (whitespace(character) || !character.is_control()) {
+            pending_space = !normalized.is_empty();
+        }
+    }
+    if normalized.chars().count() > MAX_SCALARS || tokens(&normalized).len() > MAX_TOKENS {
+        return Err("normalized loose text exceeds scorer scalar or token limit".into());
     }
     Ok(normalized)
 }
@@ -210,7 +256,7 @@ impl Metric {
         });
     }
 
-    fn add(&mut self, other: &Self) {
+    pub fn add(&mut self, other: &Self) {
         self.edits.substitutions += other.edits.substitutions;
         self.edits.deletions += other.edits.deletions;
         self.edits.insertions += other.edits.insertions;
@@ -242,6 +288,37 @@ impl Metrics {
     pub fn add(&mut self, other: &Self) {
         self.cer.add(&other.cer);
         self.whitespace_wer.add(&other.whitespace_wer);
+    }
+}
+
+/// Supplementary versioned variants reported beside the unchanged frozen rule.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+pub struct SupplementaryMetrics {
+    pub loose_v1: Metrics,
+    pub grapheme_cer_v1: Metric,
+}
+
+impl SupplementaryMetrics {
+    /// Measure `loose-v1` (case-insensitive, punctuation-stripped) and `grapheme-cer-v1`
+    /// (extended grapheme clusters on frozen NFC-normalized text).
+    ///
+    /// # Errors
+    /// Rejects text exceeding loose normalization bounds.
+    pub fn measured(
+        config: &str,
+        frozen_reference: &str,
+        frozen_candidate: &str,
+        raw_reference: &str,
+        raw_candidate: &str,
+    ) -> Result<Self, String> {
+        let loose_reference = normalize_loose(config, raw_reference)?;
+        let loose_candidate = normalize_loose(config, raw_candidate)?;
+        let ref_graphemes: Vec<&str> = frozen_reference.graphemes(true).collect();
+        let cand_graphemes: Vec<&str> = frozen_candidate.graphemes(true).collect();
+        Ok(Self {
+            loose_v1: Metrics::measured(&loose_reference, &loose_candidate),
+            grapheme_cer_v1: Metric::measured(&ref_graphemes, &cand_graphemes),
+        })
     }
 }
 
@@ -380,5 +457,51 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unicode_normalization_identity_matches_cargo_lock_and_crate() -> Result<(), String> {
+        let lock = include_str!("../Cargo.lock");
+        let mut in_pkg = false;
+        let mut locked = None;
+        for line in lock.lines() {
+            let trimmed = line.trim();
+            if trimmed == "[[package]]" {
+                in_pkg = false;
+            } else if trimmed == "name = \"unicode-normalization\"" {
+                in_pkg = true;
+            } else if in_pkg && let Some(rest) = trimmed.strip_prefix("version = \"") {
+                locked = rest.strip_suffix('"').map(str::to_owned);
+                in_pkg = false;
+            }
+        }
+        let locked = locked.ok_or("unicode-normalization missing from Cargo.lock")?;
+        let (major, minor, patch) = UNICODE_VERSION;
+        let expected = format!("{major}.{minor}.{patch} via unicode-normalization {locked}");
+        assert_eq!(unicode_normalization_version(), expected);
+        for config in crate::selection::CONFIGS {
+            let entry = rule(config)?;
+            assert_eq!(entry.id, NORMALIZATION_ID);
+            assert_eq!(entry.unicode_normalization_version, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn supplementary_loose_and_grapheme_variants_keep_frozen_rule_separate() -> Result<(), String> {
+        assert_eq!(normalize_loose("en_us", "Hello, World!")?, "hello world");
+        assert_eq!(normalize_loose("cmn_hans_cn", "你好，世界！")?, "你好世界");
+        // Devanagari "हिन्दी" has 6 Unicode scalars but 2 extended grapheme clusters ("हि", "न्दी").
+        let hindi = normalize("हिन्दी")?;
+        assert_eq!(hindi.chars().count(), 6);
+        let supplementary =
+            SupplementaryMetrics::measured("hi_in", &hindi, &hindi, "हिन्दी", "हिन्दी")?;
+        assert_eq!(supplementary.grapheme_cer_v1.reference_units, 2);
+        assert_eq!(supplementary.grapheme_cer_v1.errors, 0);
+        let changed = normalize("हिन्द")?;
+        let diff = SupplementaryMetrics::measured("hi_in", &hindi, &changed, "हिन्दी", "हिन्द")?;
+        assert_eq!(diff.grapheme_cer_v1.reference_units, 2);
+        assert_eq!(diff.grapheme_cer_v1.errors, 1);
+        Ok(())
     }
 }

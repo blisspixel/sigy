@@ -494,6 +494,35 @@ fn cancelled(job: &LocalAsrJob) -> Result<ReapedLocalAsr> {
     ReapedLocalAsr::from_envelope(job, envelope, None)
 }
 
+/// Failed recognizer language evidence record when the evidence write failed permanently.
+pub(crate) fn failed_language_evidence(
+    job: &LocalAsrJob,
+    reason: &str,
+) -> crate::languages::LanguageEvidence {
+    use crate::languages::{LanguageEvidence, LanguageMethod, TranscriptReference};
+    let request = &job.request;
+    LanguageEvidence {
+        id: request.id.clone(),
+        revision: 1,
+        analysis_id: request.analysis_id.clone(),
+        analysis_revision: request.analysis_revision,
+        transcript: Some(TranscriptReference {
+            id: request.analysis_id.clone(),
+            revision: request.parent_revision + 1,
+        }),
+        method: LanguageMethod {
+            origin: "recognizer".into(),
+            profile: request.profile.clone(),
+            profile_sha256: request.profile_sha256.clone(),
+            resolution: "block".into(),
+            alias_map: "whisper-cpp-codes-v1".into(),
+        },
+        outcome: "failed".into(),
+        reason: Some(reason.to_owned()),
+        spans: Vec::new(),
+    }
+}
+
 /// Block language labels for the coverages that produced cues.
 /// Span ordinals count emitted spans, not silent coverages. The route stays unevaluated.
 pub(crate) fn language_evidence(

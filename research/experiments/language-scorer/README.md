@@ -137,11 +137,33 @@ declaration cannot prove isolation or prevent an operator from lying.
 
 ## Scoring contract
 
-Policy `nfc17-fixed-white-space-v1` uses Unicode 17.0.0 NFC via
-`unicode-normalization 0.1.25`. It then collapses each run of the fixed Unicode
+Policy `nfc17-fixed-white-space-v1` preserves its frozen rule identifier and
+point computation while reporting the resolved `unicode-normalization` crate
+version and its implied Unicode standard (`unicode_normalization::UNICODE_VERSION`,
+currently `18.0.0 via unicode-normalization 0.1.26`, derived from `Cargo.lock`
+and checked by unit test). It collapses each run of the fixed Unicode
 White_Space property to one ASCII space and trims those runs at the ends. The
 fixed set is U+0009..U+000D, U+0020, U+0085, U+00A0, U+1680,
 U+2000..U+200A, U+2028, U+2029, U+202F, U+205F and U+3000.
+
+Every ASR receipt reports deterministic seeded clip-level bootstrap 95 percent
+intervals (`bootstrap_seed`, `bootstrap_samples = 10000`) next to per-language
+and total WER/CER, and Wilson 95 percent score intervals for recognition and
+language-identification rates. Judge receipts report Wilson 95 percent
+intervals for sensitivity, false-positive rate, and abstention rate.
+Translation receipts report seeded clip-level bootstrap 95 percent intervals
+for corpus chrF++.
+
+The `compare` subcommand scores two candidate artifacts over identical clip
+IDs and reports paired edit differences (`candidate_b - candidate_a`) over
+shared reference units with paired clip-level bootstrap 95 percent intervals,
+refusing mismatched clip sets fail-closed.
+
+Two named, versioned supplementary views are also reported beside the unchanged
+frozen rule: `loose-v1` (NFC, lowercase, punctuation removed; letters and
+digits only for `cmn_hans_cn`) and `grapheme-cer-v1` (Unicode UAX #29 extended
+grapheme clusters over frozen NFC text via `unicode-segmentation`, addressing
+scalar vs. cluster counts such as Devanagari in `hi_in`).
 
 CER counts normalized Unicode scalar values, including remaining spaces. It is
 not grapheme-cluster error rate. WER splits only on normalized ASCII space.

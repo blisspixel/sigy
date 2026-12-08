@@ -1,6 +1,8 @@
+mod intervals;
 mod judge_records;
 mod judge_scoring;
 mod metrics;
+mod paired;
 mod records;
 mod scoring;
 mod selection;
@@ -27,7 +29,7 @@ use selection::{Partition, Selection, is_sha256, sha256};
 
 const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 512;
-const USAGE: &str = "usage: scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
+const USAGE: &str = "usage: scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 [--seed SEED]\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
 
 fn main() -> ExitCode {
     match run() {
@@ -47,7 +49,14 @@ fn run() -> Result<(), String> {
     {
         return run_judge(&arguments);
     }
-    match arguments.as_slice() {
+    if arguments
+        .first()
+        .is_some_and(|command| command == "compare")
+    {
+        return run_compare(&arguments);
+    }
+    let (positional, seed) = parse_optional_seed(&arguments)?;
+    match positional {
         [command, manifest, partition] if command == "selection" => {
             let selection = Selection::from_frozen_bytes(&read_bounded(Path::new(manifest))?)?;
             let partition = Partition::parse(partition.to_str().ok_or("partition is not UTF-8")?)?;
@@ -80,6 +89,7 @@ fn run() -> Result<(), String> {
                     &candidates,
                     reference_digest,
                     candidate_digest,
+                    seed,
                 );
             }
             let validated = records::validate(
@@ -88,16 +98,102 @@ fn run() -> Result<(), String> {
                 parse_references(&references)?,
                 parse_candidates(&candidates)?,
             )?;
-            output(&scoring::score(
-                &selection,
-                partition,
-                validated,
-                reference_digest.into(),
-                candidate_digest.into(),
-            )?)
+            let report = match seed {
+                Some(custom) => scoring::score_with_seed(
+                    &selection,
+                    partition,
+                    validated,
+                    reference_digest.into(),
+                    candidate_digest.into(),
+                    custom,
+                )?,
+                None => scoring::score(
+                    &selection,
+                    partition,
+                    validated,
+                    reference_digest.into(),
+                    candidate_digest.into(),
+                )?,
+            };
+            output(&report)
         }
         _ => Err(USAGE.into()),
     }
+}
+
+fn parse_optional_seed(
+    arguments: &[std::ffi::OsString],
+) -> Result<(&[std::ffi::OsString], Option<u64>), String> {
+    if let [rest @ .., flag, value] = arguments
+        && flag == "--seed"
+    {
+        let text = value.to_str().ok_or("seed is not UTF-8")?;
+        let seed = text
+            .parse::<u64>()
+            .map_err(|_| "seed must be an unsigned 64-bit integer")?;
+        return Ok((rest, Some(seed)));
+    }
+    Ok((arguments, None))
+}
+
+fn run_compare(arguments: &[std::ffi::OsString]) -> Result<(), String> {
+    let (positional, seed) = parse_optional_seed(arguments)?;
+    let [
+        command,
+        manifest,
+        partition,
+        references,
+        reference_digest,
+        first_path,
+        first_digest_arg,
+        second_path,
+        second_digest_arg,
+    ] = positional
+    else {
+        return Err(USAGE.into());
+    };
+    if command != "compare" {
+        return Err(USAGE.into());
+    }
+    let selection = Selection::from_frozen_bytes(&read_bounded(Path::new(manifest))?)?;
+    let partition = Partition::parse(partition.to_str().ok_or("partition is not UTF-8")?)?;
+    let reference_digest = reference_digest
+        .to_str()
+        .ok_or("reference digest is not UTF-8")?;
+    let first_digest = first_digest_arg
+        .to_str()
+        .ok_or("candidate A digest is not UTF-8")?;
+    let second_digest = second_digest_arg
+        .to_str()
+        .ok_or("candidate B digest is not UTF-8")?;
+    let references_bytes = read_pinned(Path::new(references), reference_digest)?;
+    let first_bytes = read_pinned(Path::new(first_path), first_digest)?;
+    let second_bytes = read_pinned(Path::new(second_path), second_digest)?;
+    let parsed_refs = parse_references(&references_bytes)?;
+    let validated_first = records::validate(
+        &selection,
+        partition,
+        parsed_refs.clone(),
+        parse_candidates(&first_bytes)?,
+    )?;
+    let validated_second = records::validate(
+        &selection,
+        partition,
+        parsed_refs,
+        parse_candidates(&second_bytes)?,
+    )?;
+    output(&paired::compare(
+        &selection,
+        partition,
+        &validated_first,
+        &validated_second,
+        paired::PairedDigests {
+            reference: reference_digest.into(),
+            first_candidate: first_digest.into(),
+            second_candidate: second_digest.into(),
+        },
+        seed.unwrap_or(intervals::DEFAULT_BOOTSTRAP_SEED),
+    )?)
 }
 
 fn run_judge(arguments: &[std::ffi::OsString]) -> Result<(), String> {
@@ -142,6 +238,7 @@ fn score_translation(
     candidates: &[u8],
     reference_digest: &str,
     candidate_digest: &str,
+    seed: Option<u64>,
 ) -> Result<(), String> {
     let validated = translation_records::validate(
         selection,
@@ -149,13 +246,24 @@ fn score_translation(
         serde_json::from_slice(references).map_err(|_| "invalid translation reference JSON")?,
         serde_json::from_slice(candidates).map_err(|_| "invalid translation candidate JSON")?,
     )?;
-    output(&translation_scoring::score(
-        selection,
-        partition,
-        validated,
-        reference_digest.into(),
-        candidate_digest.into(),
-    )?)
+    let report = match seed {
+        Some(custom) => translation_scoring::score_with_seed(
+            selection,
+            partition,
+            validated,
+            reference_digest.into(),
+            candidate_digest.into(),
+            custom,
+        )?,
+        None => translation_scoring::score(
+            selection,
+            partition,
+            validated,
+            reference_digest.into(),
+            candidate_digest.into(),
+        )?,
+    };
+    output(&report)
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, String> {

@@ -418,6 +418,7 @@ pub(super) fn delete_matching(
 /// Removes an unused hold table so an older fixture can replay this migration.
 #[cfg(test)]
 pub(crate) fn revert_053_for_tests(connection: &Connection) -> Result<()> {
+    super::languages::revert_055_for_tests(connection)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'completion_holds')",
         [],

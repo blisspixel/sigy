@@ -1,9 +1,11 @@
 //! Observed recognition arrivals on this library.
 //!
-//! The rate is retained audio on admitted recognition jobs divided by the span
-//! of their stored clocks. It is compared with the busy time of completed
-//! recognition. A missing span or a missing pace stays uncompared. The figure
-//! is not a host budget and it is not a clock time for an empty queue.
+//! The arrival rate uses the renewal estimator: total retained audio across the `n`
+//! admitted recognition jobs divided by the span scaled by `n / (n - 1)`, which
+//! accounts for `n - 1` inter-arrival intervals across `n` timestamps. It is compared
+//! with the busy time of completed recognition using exact checked integer arithmetic.
+//! A missing span or a missing pace stays uncompared. The figure is not a host budget
+//! and it is not a clock time for an empty queue.
 
 use std::cmp::Ordering;
 use std::fmt::Write;
@@ -156,17 +158,38 @@ fn window_from(rows: &[Admission], newest_limited: bool) -> Result<Option<Arriva
 }
 
 fn relation(window: &ArrivalWindow, busy: &BusyRecognition) -> Result<ArrivalRelation> {
-    let admitted = u128::from(window.audio_us)
-        .checked_mul(u128::from(busy.wall_ms))
-        .ok_or(Error::StorageIntegrity)?;
-    let processed = u128::from(window.span_ms)
-        .checked_mul(u128::from(busy.audio_us))
-        .ok_or(Error::StorageIntegrity)?;
+    if window.jobs < 2 {
+        return Err(Error::StorageIntegrity);
+    }
+    let intervals = window.jobs - 1;
+    // Compare (window.audio_us / window.jobs) / (window.span_ms / intervals)
+    // against busy.audio_us / busy.wall_ms without rounding or floating point.
+    let admitted = product_u192(window.audio_us, busy.wall_ms, intervals)?;
+    let processed = product_u192(window.span_ms, busy.audio_us, window.jobs)?;
     Ok(match admitted.cmp(&processed) {
         Ordering::Greater => ArrivalRelation::Faster,
         Ordering::Equal => ArrivalRelation::Same,
         Ordering::Less => ArrivalRelation::Slower,
     })
+}
+
+/// Exact product `a * b * c` as `(high_64_bits, low_128_bits)` with checked arithmetic.
+fn product_u192(a: u64, b: u64, c: u32) -> Result<(u64, u128)> {
+    let ab = u128::from(a)
+        .checked_mul(u128::from(b))
+        .ok_or(Error::StorageIntegrity)?;
+    let low_mask = u128::from(u64::MAX);
+    let factor = u128::from(c);
+    let lo = (ab & low_mask)
+        .checked_mul(factor)
+        .ok_or(Error::StorageIntegrity)?;
+    let hi = (ab >> 64)
+        .checked_mul(factor)
+        .and_then(|value| value.checked_add(lo >> 64))
+        .ok_or(Error::StorageIntegrity)?;
+    let top = u64::try_from(hi >> 64).map_err(|_| Error::StorageIntegrity)?;
+    let low128 = ((hi & low_mask) << 64) | (lo & low_mask);
+    Ok((top, low128))
 }
 
 fn uncompared(window: &ArrivalWindow) -> String {
@@ -281,13 +304,15 @@ mod tests {
 
     #[test]
     fn the_comparison_uses_the_products_and_does_not_round() -> TestResult {
+        // Two jobs across a 10 ms span have 1 inter-arrival gap, so mean audio 500 us
+        // per 10 ms gap equals 50 us/ms.
         let window = ArrivalWindow {
             jobs: 2,
             audio_us: 1_000,
             span_ms: 10,
             newest_limited: false,
         };
-        let same = report(Some(window.clone()), Some(busy(1, 100, 1)))?;
+        let same = report(Some(window.clone()), Some(busy(1, 50, 1)))?;
         assert!(matches!(
             same,
             ArrivalReport::Compared {
@@ -295,7 +320,14 @@ mod tests {
                 ..
             }
         ));
-        let faster = report(Some(window.clone()), Some(busy(1, 100, 2)))?;
+        let faster = report(Some(window.clone()), Some(busy(1, 50, 2)))?;
+        assert!(matches!(
+            faster,
+            ArrivalReport::Compared {
+                relation: ArrivalRelation::Faster,
+                ..
+            }
+        ));
         assert!(describe_arrival(&same).contains(
             "Admissions brought the same audio per wall millisecond as that completed work processed."
         ));
@@ -311,6 +343,70 @@ mod tests {
             describe_arrival(&slower),
             "Observed recognition arrivals: 2 jobs, 1000 us of audio over 10 ms. Completed recognition processed 1000 us in 1 ms of busy wall time across 4 jobs. Admissions brought less audio per wall millisecond than that completed work processed. This is not a clock time for an empty queue and it is not a host budget. Observed on this library."
         );
+        Ok(())
+    }
+
+    #[test]
+    fn renewal_estimator_reports_consistent_relations_for_small_and_large_samples() -> TestResult {
+        // Two jobs 1000 ms apart of 1 s audio at true load 0.6 (600 ms busy per 1 s audio)
+        // must report Slower rather than overstating arrival rate by 2x.
+        let two = window_from(
+            &[admission(0, 1_000_000), admission(1_000, 1_000_000)],
+            false,
+        )?
+        .ok_or("two-job window")?;
+        let load_60 = report(Some(two), Some(busy(1, 1_000_000, 600)))?;
+        assert!(matches!(
+            load_60,
+            ArrivalReport::Compared {
+                relation: ArrivalRelation::Slower,
+                ..
+            }
+        ));
+
+        // Regular arrivals: 1 s audio every 1000 ms across sample sizes n = 2..=256.
+        for n in [2_usize, 3, 5, 10, 11, 256] {
+            let rows: Vec<_> = (0..n)
+                .map(|index| {
+                    let clock = i64::try_from(index).unwrap_or(0) * 1_000;
+                    admission(clock, 1_000_000)
+                })
+                .collect();
+            let window = window_from(&rows, false)?.ok_or("regular window")?;
+            let load_90 = report(Some(window.clone()), Some(busy(1, 1_000_000, 900)))?;
+            assert!(
+                matches!(
+                    load_90,
+                    ArrivalReport::Compared {
+                        relation: ArrivalRelation::Slower,
+                        ..
+                    }
+                ),
+                "expected Slower at load 0.9 for n={n}, got {load_90:?}"
+            );
+            let load_100 = report(Some(window.clone()), Some(busy(1, 1_000_000, 1_000)))?;
+            assert!(
+                matches!(
+                    load_100,
+                    ArrivalReport::Compared {
+                        relation: ArrivalRelation::Same,
+                        ..
+                    }
+                ),
+                "expected Same at load 1.0 for n={n}, got {load_100:?}"
+            );
+            let load_110 = report(Some(window), Some(busy(1, 1_000_000, 1_100)))?;
+            assert!(
+                matches!(
+                    load_110,
+                    ArrivalReport::Compared {
+                        relation: ArrivalRelation::Faster,
+                        ..
+                    }
+                ),
+                "expected Faster at load 1.1 for n={n}, got {load_110:?}"
+            );
+        }
         Ok(())
     }
 
@@ -336,17 +432,42 @@ mod tests {
             busy_recognition(&runs),
             Err(Error::StorageIntegrity)
         ));
-        let extreme = ArrivalWindow {
+        let single = ArrivalWindow {
             jobs: 1,
             audio_us: u64::MAX,
             span_ms: u64::MAX,
             newest_limited: false,
         };
-        let same = report(Some(extreme), Some(busy(1, u64::MAX, u64::MAX)))?;
+        assert!(matches!(
+            report(Some(single), Some(busy(1, u64::MAX, u64::MAX))),
+            Err(Error::StorageIntegrity)
+        ));
+        let even_max = u64::MAX - 1;
+        let extreme_same = ArrivalWindow {
+            jobs: 2,
+            audio_us: even_max,
+            span_ms: even_max / 2,
+            newest_limited: false,
+        };
+        let same = report(Some(extreme_same), Some(busy(1, u64::MAX, u64::MAX)))?;
         assert!(matches!(
             same,
             ArrivalReport::Compared {
                 relation: ArrivalRelation::Same,
+                ..
+            }
+        ));
+        let extreme_slower = ArrivalWindow {
+            jobs: u32::MAX,
+            audio_us: u64::MAX,
+            span_ms: u64::MAX,
+            newest_limited: false,
+        };
+        let slower = report(Some(extreme_slower), Some(busy(1, u64::MAX, u64::MAX)))?;
+        assert!(matches!(
+            slower,
+            ArrivalReport::Compared {
+                relation: ArrivalRelation::Slower,
                 ..
             }
         ));

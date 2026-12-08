@@ -463,9 +463,13 @@ async fn a_receipt_fault_rolls_back_its_job_and_a_restart_admits_the_rest_once()
         task_cursor: None,
         task_processing: super::super::super::task::ProcessingPass::default(),
         settlement_clock: super::super::settlement::SettlementClock::system(),
+        unrecorded_evidence_failures: std::collections::BTreeMap::new(),
         settlement_override: None,
+        evidence_override: None,
+        evidence_fallback_override: None,
         settlement_rendezvous: None,
         settlement_attempts: 0,
+        evidence_attempts: 0,
     };
     restarted.reconcile_tasks()?;
     // The first job failed without runtime assets, so its translation is refused once.
