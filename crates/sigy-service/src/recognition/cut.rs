@@ -10,8 +10,11 @@
 use super::RecognitionCue;
 
 /// A phrase ending within this distance of the heard edge is still unfinished.
-/// whisper.cpp timestamps land on a 20 millisecond grid.
-pub(crate) const EDGE_US: u64 = 20_000;
+/// Measured across 152 active mid-speech cuts on frozen FLEURS calibration clips
+/// (90 `small + VAD` and 62 `turbo + VAD` trials, Decision 0130): 750 ms exceeds
+/// the 95th percentile for both profiles (720 ms small, 420 ms turbo; 100% of
+/// multi-cue cuts) with 0/32 false rewinds on 1.2 s silence-tail controls.
+pub(crate) const EDGE_US: u64 = 750_000;
 /// How far past the heard edge a cue end may extend before it is capped.
 /// The cap keeps a rounding overrun visible without accepting an unbounded end.
 pub(crate) const OVERRUN_US: u64 = 1_000_000;
@@ -199,6 +202,96 @@ mod tests {
         assert_eq!(cut.end_us, heard);
         let kept = kept_cues(&cues, &cut).unwrap_or_else(|| panic!("cues"));
         assert_eq!(kept, []);
+    }
+
+    #[test]
+    fn early_ending_edge_cues_rewind_across_one_two_and_several_grid_steps() {
+        let heard = 30_000_000;
+        let boundary = 27_000_000;
+        // 1, 2, 3, 5, 21, 36 grid steps (20 ms each) and the exact 750 ms tolerance.
+        for distance_us in [20_000, 40_000, 60_000, 100_000, 420_000, 720_000, EDGE_US] {
+            let cues = vec![
+                cue(20_000_000, 26_500_000, "finished"),
+                cue(boundary, heard - distance_us, "clipped"),
+            ];
+            let cut = cut_window(0, heard, false, &cues);
+            assert_eq!(
+                cut,
+                WindowCut {
+                    end_us: boundary,
+                    keep: vec![0],
+                },
+                "distance_us={distance_us} must rewind to unfinished phrase start"
+            );
+            let kept = kept_cues(&cues, &cut).unwrap_or_else(|| panic!("cues"));
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].script, "finished");
+        }
+        // Strictly outside EDGE_US: treated as finished before a real pause.
+        for distance_us in [EDGE_US + 1, 1_000_000, 1_440_000] {
+            let cues = vec![
+                cue(20_000_000, 26_500_000, "finished"),
+                cue(boundary, heard - distance_us, "completed"),
+            ];
+            let cut = cut_window(0, heard, false, &cues);
+            assert_eq!(
+                cut,
+                WindowCut {
+                    end_us: heard,
+                    keep: vec![0, 1],
+                },
+                "distance_us={distance_us} should advance the full window"
+            );
+        }
+    }
+
+    #[test]
+    fn multi_window_rewind_never_stores_a_cue_twice() {
+        let first_heard = 30_000_000;
+        let rewind_to = 27_000_000;
+        let window_zero_cues = vec![
+            cue(1_000_000, 12_000_000, "alpha"),
+            cue(20_000_000, 26_500_000, "beta"),
+            cue(rewind_to, first_heard - 40_000, "gamma clip"),
+        ];
+        let cut_zero = cut_window(0, first_heard, false, &window_zero_cues);
+        assert_eq!(cut_zero.end_us, rewind_to);
+        let kept_zero = kept_cues(&window_zero_cues, &cut_zero).unwrap_or_else(|| panic!("zero"));
+        assert_eq!(
+            kept_zero
+                .iter()
+                .map(|item| item.script.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta"]
+        );
+
+        let second_heard = 40_000_000;
+        let window_one_cues = vec![
+            cue(rewind_to, 31_400_000, "gamma complete"),
+            cue(32_000_000, 39_200_000, "delta"),
+        ];
+        let cut_one = cut_window(cut_zero.end_us, second_heard, true, &window_one_cues);
+        assert_eq!(cut_one.end_us, second_heard);
+        let kept_one = kept_cues(&window_one_cues, &cut_one).unwrap_or_else(|| panic!("one"));
+
+        let mut all = kept_zero;
+        all.extend(kept_one);
+        assert_eq!(
+            all.iter()
+                .map(|item| item.script.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta", "gamma complete", "delta"]
+        );
+        for pair in all.windows(2) {
+            assert!(
+                pair[0].end_us <= pair[1].start_us,
+                "overlapping cues: {pair:?}"
+            );
+        }
+        assert_eq!(
+            owned_sample_count(cut_zero.end_us, 16_000, 480_000),
+            Some(432_000)
+        );
     }
 
     #[test]

@@ -183,8 +183,13 @@ async fn translate_cue(
     cue: &InlineText,
     signal: &mut watch::Receiver<bool>,
 ) -> Result<Option<TranslatedCue>> {
-    let stop = AtomicBool::new(false);
-    if !matches!(AssetCheck::new(plan).check(&stop), Ok(true)) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let check = AssetCheck::new(plan);
+    let assets = blocking(&stop, signal, move |stop| check.check(stop)).await?;
+    if stop.load(Ordering::Acquire) || stopped(signal) {
+        return Ok(None);
+    }
+    if !matches!(assets, Ok(true)) {
         return Ok(Some(untranslated(cue.ordinal, "profile-unavailable")));
     }
     let limits = plan.spec.limits;

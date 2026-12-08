@@ -551,6 +551,30 @@ fn an_unfinished_phrase_is_omitted_and_the_prefix_is_hashed() {
 }
 
 #[test]
+fn early_ending_phrase_inside_edge_tolerance_rewinds_and_hashes_owned_prefix() {
+    let pcm = vec![9_u8; 128_000];
+    for end_ms in [3960, 3500, 3250] {
+        let json = whisper_json(&format!(
+            r#"{{"offsets":{{"from":0,"to":2000}},"text":"kept"}},{{"offsets":{{"from":2500,"to":{end_ms}}},"text":"clipped"}}"#
+        ));
+        let params = heard_params(4_000_000, Some(8_000_000));
+        let (coverages, cues, languages) = succeeded(&params, &pcm, &json);
+        let [coverage] = coverages.as_slice() else {
+            panic!("one coverage");
+        };
+        assert_eq!(coverage.end_us, 2_500_000, "end_ms={end_ms}");
+        assert_eq!(coverage.sample_count, 40_000, "end_ms={end_ms}");
+        assert_eq!(
+            coverage.decoded_sha256,
+            crate::storage::dvr::hex(&sha2::Sha256::digest(&pcm[..80_000]))
+        );
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].script, "kept");
+        assert_eq!(languages[0].end_us, 2_500_000);
+    }
+}
+
+#[test]
 fn a_window_with_no_internal_boundary_keeps_the_clipped_edge() {
     let pcm = vec![3_u8; 64_000];
     let json = whisper_json(r#"{"offsets":{"from":0,"to":2100},"text":"continues"}"#);
