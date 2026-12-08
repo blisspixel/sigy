@@ -467,6 +467,10 @@
             }
           ]
         },
+        "target": {
+          "type": "string",
+          "description": "Canonical BCP 47 target language filter when supplied."
+        },
         "limit": {
           "type": "integer",
           "minimum": 1,
@@ -569,6 +573,10 @@
               "type": "null"
             }
           ]
+        },
+        "translation_target": {
+          "type": "string",
+          "description": "Canonical BCP 47 target language tag of translation_revision when present."
         },
         "english": {
           "anyOf": [

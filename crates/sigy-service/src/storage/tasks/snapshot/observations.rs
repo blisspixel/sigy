@@ -40,13 +40,13 @@ pub(super) fn jobs(
                 }),
             )?,
             "translation" => connection.query_row(
-                "SELECT generation, state, transcript_id, transcript_revision, profile, profile_sha256 FROM translation_jobs WHERE id = ?1",
+                "SELECT generation, state, transcript_id, transcript_revision, profile, profile_sha256, target FROM translation_jobs WHERE id = ?1",
                 [id], |row| Ok(TaskJobObservation {
                     ordinal: step.ordinal, stage: step.stage.clone(), job_id: id.clone(),
                     observed_generation: row.get(0)?, observed_state: row.get(1)?,
                     input_id: row.get(2)?, input_revision: row.get(3)?, profile: row.get(4)?,
                     profile_sha256: row.get(5)?, manifest_sha256: None,
-                    expected_parent_revision: None, target: Some("en".into()),
+                    expected_parent_revision: None, target: Some(row.get(6)?),
                 }),
             )?,
             _ => return Err(Error::StorageIntegrity),

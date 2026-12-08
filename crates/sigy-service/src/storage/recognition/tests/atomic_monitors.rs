@@ -46,6 +46,7 @@ fn translation(store: &Store, id: &str) -> Result<TranslationRequest> {
         transcript_revision: 1,
         profile: profile.id,
         profile_sha256: profile.profile_sha256,
+        target: "en".into(),
     })
 }
 

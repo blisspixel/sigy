@@ -424,6 +424,7 @@ fn monitor_spec(recognition: Option<&str>) -> crate::monitor::MonitorSpec {
         total_audio_seconds: 7200,
         recognition_profile: recognition.map(str::to_owned),
         translation_profile: None,
+        translation_target: None,
         capture: None,
     }
 }

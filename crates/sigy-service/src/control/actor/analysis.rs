@@ -414,8 +414,15 @@ impl Actor {
                 input,
                 transcript_revision,
                 profile,
+                target,
             } => {
-                self.start_translation(&id, &input, transcript_revision, &profile)?;
+                self.start_translation(
+                    &id,
+                    &input,
+                    transcript_revision,
+                    &profile,
+                    target.as_deref(),
+                )?;
                 id
             }
             Op::Cancel { id, generation } => {
@@ -598,8 +605,9 @@ impl Actor {
         input: &str,
         transcript_revision: Option<i64>,
         profile: &str,
+        target: Option<&str>,
     ) -> Result<()> {
-        let prepared = self.prepare_translation(id, input, transcript_revision, profile)?;
+        let prepared = self.prepare_translation(id, input, transcript_revision, profile, target)?;
         if prepared.replay {
             return Ok(());
         }
@@ -615,7 +623,12 @@ impl Actor {
         input: &str,
         transcript_revision: Option<i64>,
         profile: &str,
+        target: Option<&str>,
     ) -> Result<Prepared<TranslationRequest>> {
+        let target = match target {
+            Some(value) => crate::translation::canonical_target(value)?,
+            None => crate::translation::DEFAULT_TARGET.to_owned(),
+        };
         let store = self.library.store();
         let profile = store.translation_profile(profile)?;
         let existing = match store.translation_job(id) {
@@ -636,6 +649,7 @@ impl Actor {
             transcript_revision,
             profile: profile.id.clone(),
             profile_sha256: profile.profile_sha256.clone(),
+            target,
         };
         if let Some(job) = existing {
             // Replay returns history and never runs the translator again.

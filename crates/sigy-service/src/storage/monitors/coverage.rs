@@ -13,7 +13,7 @@ use crate::{
     Error, Result,
     monitor::{
         MATCH_PAGE, MAX_SCANNED_TRANSCRIPTS, MAX_WINDOW_CAPTURES, MonitorCoverage, MonitorMatches,
-        PassageMatch, ScheduleCoverage, SourceCoverage, check_window, searches_english,
+        PassageMatch, ScheduleCoverage, SourceCoverage, check_window, searches_translation,
         term_matches,
     },
     storage::validate_key,
@@ -128,10 +128,14 @@ fn recognized(connection: &Connection, pin: &(String, i64)) -> Result<Option<Rec
     }))
 }
 
-fn latest_translation(connection: &Connection, transcript: &Recognized) -> Result<Option<i64>> {
+fn latest_translation(
+    connection: &Connection,
+    transcript: &Recognized,
+    target: &str,
+) -> Result<Option<i64>> {
     Ok(connection.query_row(
-        "SELECT max(revision) FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2",
-        params![transcript.transcript_id, transcript.revision],
+        "SELECT max(revision) FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND target = ?3",
+        params![transcript.transcript_id, transcript.revision, target],
         |row| row.get(0),
     )?)
 }
@@ -139,10 +143,11 @@ fn latest_translation(connection: &Connection, transcript: &Recognized) -> Resul
 fn count_translation(
     connection: &Connection,
     transcript: &Recognized,
+    target: &str,
     coverage: &mut SourceCoverage,
     reasons: &mut BTreeMap<String, u32>,
 ) -> Result<()> {
-    let Some(revision) = latest_translation(connection, transcript)? else {
+    let Some(revision) = latest_translation(connection, transcript, target)? else {
         coverage.cues_without_translation += transcript.cue_count;
         return Ok(());
     };
@@ -177,6 +182,7 @@ fn count_translation(
 fn source_coverage(
     connection: &Connection,
     source: &str,
+    target: &str,
     from_ms: i64,
     to_ms: i64,
 ) -> Result<SourceCoverage> {
@@ -212,7 +218,7 @@ fn source_coverage(
             coverage.transcribed += 1;
             coverage.transcribed_us += transcript.covered_us;
             let text = current_text(connection, &pin)?.unwrap_or(transcript);
-            count_translation(connection, &text, &mut coverage, &mut reasons)?;
+            count_translation(connection, &text, target, &mut coverage, &mut reasons)?;
         } else {
             coverage.no_text += 1;
             coverage.no_text_us += transcript.covered_us;
@@ -259,8 +265,9 @@ fn schedule_coverage(
 fn english_cues(
     connection: &Connection,
     transcript: &Recognized,
+    target: &str,
 ) -> Result<(Option<i64>, BTreeMap<u32, String>)> {
-    let Some(revision) = latest_translation(connection, transcript)? else {
+    let Some(revision) = latest_translation(connection, transcript, target)? else {
         return Ok((None, BTreeMap::new()));
     };
     let mut statement = connection.prepare(
@@ -324,9 +331,10 @@ pub(crate) fn coverage_at(
     validate_key(id, "monitor ID")?;
     check_window(from_ms, to_ms)?;
     let version = latest_version(connection, id)?.ok_or(Error::NotFound)?;
+    let target = version.spec.effective_translation_target();
     let sources = active_sources(connection, &version)?
         .iter()
-        .map(|source| source_coverage(connection, source, from_ms, to_ms))
+        .map(|source| source_coverage(connection, source, target, from_ms, to_ms))
         .collect::<Result<Vec<_>>>()?;
     let mut schedule_ids: std::collections::BTreeSet<String> =
         version.spec.schedules.iter().cloned().collect();
@@ -369,6 +377,7 @@ impl Store {
         validate_key(id, "monitor ID")?;
         check_window(from_ms, to_ms)?;
         let version = latest_version(&self.connection, id)?.ok_or(Error::NotFound)?;
+        let target = version.spec.effective_translation_target().to_owned();
         let terms = &version.spec.terms;
         let mut result = MonitorMatches {
             id: id.to_owned(),
@@ -397,13 +406,14 @@ impl Store {
                     break 'sources;
                 }
                 result.transcripts_scanned += 1;
-                let (translation_revision, english) = english_cues(&self.connection, &transcript)?;
+                let (translation_revision, english) =
+                    english_cues(&self.connection, &transcript, &target)?;
                 for cue in cues(&self.connection, &transcript)? {
                     let translated = english.get(&cue.ordinal);
                     for term in terms {
                         let field = if term_matches(&term.text, &cue.script) {
                             "original"
-                        } else if searches_english(&term.language)
+                        } else if searches_translation(&term.language, &target)
                             && translated.is_some_and(|text| term_matches(&term.text, text))
                         {
                             "english"
@@ -428,6 +438,7 @@ impl Store {
                             field: field.into(),
                             original: cue.script.clone(),
                             translation_revision,
+                            translation_target: translation_revision.map(|_| target.clone()),
                             english: translated.cloned(),
                         });
                     }

@@ -83,6 +83,7 @@ fn insert_translation_profile(connection: &Connection, library: &Path) -> Result
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "es".into(),
+        targets: "en".into(),
         threads: 2,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -90,10 +91,10 @@ fn insert_translation_profile(connection: &Connection, library: &Path) -> Result
     };
     profile.profile_sha256 = profile.identity()?;
     profile.validate()?;
-    connection.execute("INSERT INTO translation_profiles VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,5)",
+    connection.execute("INSERT INTO translation_profiles(id,engine,template,runtime_dir,executable,runtime_sha256,runtime_files,runtime_bytes,model_path,model_sha256,model_bytes,languages,targets,threads,memory_bytes,cue_deadline_ms,profile_sha256,created_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,5)",
         params![profile.id,profile.engine,profile.template,profile.runtime_dir,profile.executable,profile.runtime_sha256,
             profile.runtime_files,i64::try_from(profile.runtime_bytes)?,profile.model_path,profile.model_sha256,i64::try_from(profile.model_bytes)?,
-            profile.languages,profile.threads,i64::try_from(profile.memory_bytes)?,i64::try_from(profile.cue_deadline_ms)?,profile.profile_sha256])?;
+            profile.languages,profile.targets,profile.threads,i64::try_from(profile.memory_bytes)?,i64::try_from(profile.cue_deadline_ms)?,profile.profile_sha256])?;
     connection.execute(
         "UPDATE translation_jobs SET profile_sha256 = ?1",
         [&profile.profile_sha256],

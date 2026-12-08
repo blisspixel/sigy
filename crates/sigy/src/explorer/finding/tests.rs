@@ -34,6 +34,7 @@ pub(crate) fn fixture() -> FindingPage {
         transcript_id: "original".into(),
         transcript_revision: 2,
         translation_revision: 3,
+        translation_target: Some("en".into()),
         cue_ordinal: 0,
         original: FindingOriginal::Retained,
         recording_id: "recording-one".into(),

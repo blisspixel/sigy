@@ -377,6 +377,7 @@ fn arrange_three_stations(store: &mut Store) -> Result<i64> {
             transcript_revision: 1,
             profile: mt.id,
             profile_sha256: mt.profile_sha256,
+            target: "en".into(),
         },
         130,
     )?;
@@ -1681,6 +1682,7 @@ fn follow(source: &str) -> MonitorSpec {
         total_audio_seconds: 3600,
         recognition_profile: None,
         translation_profile: None,
+        translation_target: None,
         capture: None,
     }
 }
@@ -1812,6 +1814,7 @@ mod translation {
     mod findings;
     mod monitor_coverage;
     mod settlement;
+    mod targets;
     use crate::translation::{
         TranslatedCue, TranslationOutcome, TranslationProfile, TranslationRequest,
         TranslationResult,
@@ -1832,6 +1835,7 @@ mod translation {
             model_sha256: "5".repeat(64),
             model_bytes: 1000,
             languages: "ar,es,fr".into(),
+            targets: "en".into(),
             threads: 2,
             memory_bytes: 1 << 30,
             cue_deadline_ms: 60_000,
@@ -1857,6 +1861,7 @@ mod translation {
             transcript_revision: 1,
             profile: profile.id,
             profile_sha256: profile.profile_sha256,
+            target: "en".into(),
         })
     }
 

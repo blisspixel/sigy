@@ -13,7 +13,7 @@ use crate::{
     task::TaskCitation,
 };
 
-const PAGE_SQL: &str = "SELECT f.monitor_id, f.id, f.transcript_id, f.transcript_revision, f.translation_revision, f.cue_ordinal, f.recording_id, f.original_state, f.start_us, f.end_us, c.script, tc.english, tc.reason, EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text'), EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.revision > f.translation_revision) FROM monitor_findings AS f JOIN transcript_cues AS c ON c.transcript_id = f.transcript_id AND c.revision = f.transcript_revision AND c.ordinal = f.cue_ordinal JOIN translation_cues AS tc ON tc.transcript_id = f.transcript_id AND tc.transcript_revision = f.transcript_revision AND tc.revision = f.translation_revision AND tc.ordinal = f.cue_ordinal WHERE f.monitor_id = ?1 AND f.id = ?2";
+const PAGE_SQL: &str = "SELECT f.monitor_id, f.id, f.transcript_id, f.transcript_revision, f.translation_revision, cur.target, f.cue_ordinal, f.recording_id, f.original_state, f.start_us, f.end_us, c.script, tc.english, tc.reason, EXISTS (SELECT 1 FROM transcripts AS n WHERE n.id = f.transcript_id AND n.revision > f.transcript_revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text'), EXISTS (SELECT 1 FROM translations AS tr WHERE tr.transcript_id = f.transcript_id AND tr.transcript_revision = f.transcript_revision AND tr.target = cur.target AND tr.revision > f.translation_revision) FROM monitor_findings AS f JOIN transcript_cues AS c ON c.transcript_id = f.transcript_id AND c.revision = f.transcript_revision AND c.ordinal = f.cue_ordinal JOIN translations AS cur ON cur.transcript_id = f.transcript_id AND cur.transcript_revision = f.transcript_revision AND cur.revision = f.translation_revision JOIN translation_cues AS tc ON tc.transcript_id = f.transcript_id AND tc.transcript_revision = f.transcript_revision AND tc.revision = f.translation_revision AND tc.ordinal = f.cue_ordinal WHERE f.monitor_id = ?1 AND f.id = ?2";
 
 struct TranscriptRow {
     recording_id: String,
@@ -412,6 +412,7 @@ struct Stored {
     transcript_id: String,
     transcript_revision: i64,
     translation_revision: i64,
+    translation_target: String,
     cue_ordinal: u32,
     recording_id: String,
     original: String,
@@ -438,16 +439,17 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Stored> {
         transcript_id: row.get(2)?,
         transcript_revision: row.get(3)?,
         translation_revision: row.get(4)?,
-        cue_ordinal: row.get(5)?,
-        recording_id: row.get(6)?,
-        original: row.get(7)?,
-        start_us: row.get(8)?,
-        end_us: row.get(9)?,
-        original_script: row.get(10)?,
-        english: row.get(11)?,
-        untranslated_reason: row.get(12)?,
-        stale_transcript: row.get(13)?,
-        stale_translation: row.get(14)?,
+        translation_target: row.get(5)?,
+        cue_ordinal: row.get(6)?,
+        recording_id: row.get(7)?,
+        original: row.get(8)?,
+        start_us: row.get(9)?,
+        end_us: row.get(10)?,
+        original_script: row.get(11)?,
+        english: row.get(12)?,
+        untranslated_reason: row.get(13)?,
+        stale_transcript: row.get(14)?,
+        stale_translation: row.get(15)?,
     })
 }
 
@@ -458,6 +460,7 @@ fn page_from(stored: Stored) -> Result<FindingPage> {
         transcript_id: stored.transcript_id,
         transcript_revision: stored.transcript_revision,
         translation_revision: stored.translation_revision,
+        translation_target: Some(stored.translation_target),
         cue_ordinal: stored.cue_ordinal,
         recording_id: stored.recording_id,
         original: parse_original(&stored.original)?,

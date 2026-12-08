@@ -130,6 +130,7 @@ impl Store {
             used_total_us,
             recognition_profile: spec.recognition_profile.clone(),
             translation_profile: spec.translation_profile.clone(),
+            translation_target: spec.effective_translation_target().to_owned(),
             candidates: candidates(&self.connection, id, &sources, created_ms)?,
             recognized: recognized(&self.connection, id)?,
         })

@@ -125,6 +125,7 @@ fn collected(actor: &mut Actor, monitor_processing: bool, grant: Option<i64>) ->
             &TaskProcessingSpec {
                 recognition_profile: "asr".into(),
                 translation_profile: None,
+                translation_target: None,
                 maximum_audio_seconds: 10,
             },
             0,

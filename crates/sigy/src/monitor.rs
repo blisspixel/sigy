@@ -71,6 +71,9 @@ pub struct SpecArgs {
     recognition_profile: Option<String>,
     #[arg(long)]
     translation_profile: Option<String>,
+    /// Target BCP 47 language tag for automatic translation, such as en or fr-CA.
+    #[arg(long, requires = "translation_profile")]
+    translation_target: Option<String>,
     /// Daily planned capture minutes for new monitor-owned schedules. Requires both lifetime caps.
     #[arg(long, requires_all = ["capture_total_hours", "capture_total_mib"])]
     capture_daily_minutes: Option<u32>,
@@ -97,6 +100,11 @@ impl SpecArgs {
                 })
             })
             .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+        let translation_target = self
+            .translation_target
+            .as_deref()
+            .map(sigy_service::translation::canonical_target)
+            .transpose()?;
         Ok(MonitorSpec {
             name: self.name.trim().to_owned(),
             goal: self.goal.trim().to_owned(),
@@ -114,6 +122,7 @@ impl SpecArgs {
                 .ok_or("total hours are too large")?,
             recognition_profile: self.recognition_profile.clone(),
             translation_profile: self.translation_profile.clone(),
+            translation_target,
             capture: match (
                 self.capture_daily_minutes,
                 self.capture_total_hours,
@@ -606,13 +615,18 @@ fn render_version(writer: &mut impl Write, version: &MonitorVersion) -> io::Resu
     if !spec.schedules.is_empty() {
         writeln!(writer, "Schedules: {}", spec.schedules.join(", "))?;
     }
+    let translation = match (&spec.translation_profile, &spec.translation_target) {
+        (Some(profile), Some(target)) => format!("{profile} (target {target})"),
+        (Some(profile), None) => profile.clone(),
+        (None, _) => "not set".into(),
+    };
     writeln!(
         writer,
         "Caps: {} of audio per day, {} in total | recognition {} | translation {} | paid processing off.",
         duration(u64::from(spec.daily_audio_seconds)),
         duration(spec.total_audio_seconds),
         spec.recognition_profile.as_deref().unwrap_or("not set"),
-        spec.translation_profile.as_deref().unwrap_or("not set")
+        translation
     )?;
     render_capture_bounds(writer, spec.capture.as_ref())
 }
@@ -932,6 +946,7 @@ mod tests {
             transcript_id: "pin".into(),
             transcript_revision: 1,
             translation_revision: 1,
+            translation_target: Some("en".into()),
             cue_ordinal: 0,
             original,
             recording_id: "one".into(),
@@ -1200,6 +1215,7 @@ mod tests {
             finding_id: id.into(),
             group_ordinal: group,
             original_script: script.into(),
+            translation_target: Some("en".into()),
             english: None,
             untranslated_reason: None,
             stale_transcript: None,

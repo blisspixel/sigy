@@ -102,10 +102,11 @@ impl Actor {
                 analysis_id,
                 transcript_revision,
                 profile,
+                target,
             } => (
                 recording_id,
                 "translation",
-                self.translate(analysis_id, *transcript_revision, profile)
+                self.translate(analysis_id, *transcript_revision, profile, target)
                     .and_then(|request| {
                         self.library.store_mut().enqueue_monitor_translation(
                             &scope(facts, recording_id, 0),
@@ -194,16 +195,28 @@ impl Actor {
         analysis_id: &str,
         transcript_revision: i64,
         profile: &str,
+        target: &str,
     ) -> Result<TranslationRequest> {
+        let target = crate::translation::canonical_target(target)?;
         let profile_sha256 = self
             .library
             .store()
             .translation_profile(profile)?
             .profile_sha256;
-        let job_id =
-            pipeline::translation_job_id(analysis_id, transcript_revision, &profile_sha256);
+        let job_id = pipeline::translation_job_id_for_target(
+            analysis_id,
+            transcript_revision,
+            &profile_sha256,
+            &target,
+        );
         Ok(self
-            .prepare_translation(&job_id, analysis_id, Some(transcript_revision), profile)?
+            .prepare_translation(
+                &job_id,
+                analysis_id,
+                Some(transcript_revision),
+                profile,
+                Some(&target),
+            )?
             .request)
     }
 }

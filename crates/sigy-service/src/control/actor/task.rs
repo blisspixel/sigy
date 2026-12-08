@@ -114,7 +114,42 @@ impl Actor {
         step: &ProcessingStep,
         now: i64,
     ) -> Result<bool> {
-        let (ordinal, recording_id, stage, attempt) = match step {
+        let (ordinal, recording_id, stage, attempt) = self.admit_task_step(facts, step, now)?;
+        match attempt {
+            Attempt::Admitted(admission) => {
+                if admission.job_created {
+                    self.schedule()?;
+                }
+                Ok(true)
+            }
+            Attempt::Refused(reason) => {
+                let scope = TaskJobScope {
+                    task_id: &facts.task_id,
+                    ordinal,
+                    recording_id,
+                    audio_us: 0,
+                };
+                match self
+                    .library
+                    .store_mut()
+                    .record_task_processing_skip(&scope, stage, &reason, now)
+                {
+                    Ok(_) => Ok(true),
+                    // An unrecordable refusal holds this task until a later pass.
+                    Err(error) => classify(error).map(|_| false),
+                }
+            }
+            Attempt::Later => Ok(false),
+        }
+    }
+
+    fn admit_task_step<'a>(
+        &mut self,
+        facts: &ProcessingFacts,
+        step: &'a ProcessingStep,
+        now: i64,
+    ) -> Result<(u32, &'a str, &'static str, Attempt)> {
+        Ok(match step {
             ProcessingStep::Recognize {
                 ordinal,
                 recording_id,
@@ -154,7 +189,12 @@ impl Actor {
                     .as_deref()
                     .ok_or(Error::StorageIntegrity)?;
                 let attempt = self
-                    .translate(analysis_id, *transcript_revision, profile)
+                    .translate(
+                        analysis_id,
+                        *transcript_revision,
+                        profile,
+                        &facts.translation_target,
+                    )
                     .and_then(|request| {
                         self.library
                             .store_mut()
@@ -184,32 +224,6 @@ impl Actor {
                 "translation",
                 Attempt::Refused(reason.clone()),
             ),
-        };
-        match attempt {
-            Attempt::Admitted(admission) => {
-                if admission.job_created {
-                    self.schedule()?;
-                }
-                Ok(true)
-            }
-            Attempt::Refused(reason) => {
-                let scope = TaskJobScope {
-                    task_id: &facts.task_id,
-                    ordinal,
-                    recording_id,
-                    audio_us: 0,
-                };
-                match self
-                    .library
-                    .store_mut()
-                    .record_task_processing_skip(&scope, stage, &reason, now)
-                {
-                    Ok(_) => Ok(true),
-                    // An unrecordable refusal holds this task until a later pass.
-                    Err(error) => classify(error).map(|_| false),
-                }
-            }
-            Attempt::Later => Ok(false),
-        }
+        })
     }
 }

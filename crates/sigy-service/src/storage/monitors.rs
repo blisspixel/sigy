@@ -135,16 +135,15 @@ fn check_references(connection: &Connection, spec: &MonitorSpec) -> Result<()> {
             "monitor recognition profile does not exist",
         ));
     }
-    if let Some(profile) = &spec.translation_profile
-        && !exists(
-            connection,
-            "SELECT EXISTS(SELECT 1 FROM translation_profiles WHERE id = ?1)",
-            profile,
-        )?
-    {
-        return Err(Error::InvalidInput(
-            "monitor translation profile does not exist",
-        ));
+    if let Some(profile_id) = &spec.translation_profile {
+        let profile = super::translations::find_profile_in(connection, profile_id)?.ok_or(
+            Error::InvalidInput("monitor translation profile does not exist"),
+        )?;
+        if !profile.declares_target(spec.effective_translation_target()) {
+            return Err(Error::InvalidInput(
+                "monitor translation profile does not declare target",
+            ));
+        }
     }
     Ok(())
 }

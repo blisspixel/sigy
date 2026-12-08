@@ -397,6 +397,7 @@ mod tests {
                 total_audio_seconds: 60,
                 recognition_profile: None,
                 translation_profile: None,
+                translation_target: None,
                 capture: Some(crate::monitor::MonitorCaptureBounds {
                     daily_seconds: 60,
                     total_seconds: 60,
@@ -698,6 +699,7 @@ mod tests {
             spec: Box::new(TaskProcessingSpec {
                 recognition_profile: "asr".into(),
                 translation_profile: None,
+                translation_target: None,
                 maximum_audio_seconds: 30,
             }),
             expected_generation: 0,

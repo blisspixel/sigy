@@ -168,6 +168,9 @@ pub struct ArchiveQuery {
     /// also accepts `fr-CA`.
     #[serde(default)]
     pub language: Option<String>,
+    /// Only translations into this canonical BCP 47 target tag, such as `en` or `fr-CA`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default)]
@@ -190,6 +193,7 @@ impl ArchiveQuery {
             from_ms: None,
             to_ms: None,
             language: None,
+            target: None,
             limit: None,
             scan_rows: None,
             deadline_ms: None,
@@ -220,6 +224,9 @@ impl ArchiveQuery {
         }
         if let Some(language) = &self.language {
             self.language = Some(crate::languages::normalize_tag(language)?);
+        }
+        if let Some(target) = &self.target {
+            self.target = Some(crate::translation::canonical_target(target)?);
         }
         let limit = self.limit.unwrap_or(ARCHIVE_DEFAULT_RESULTS);
         let rows = self.scan_rows.unwrap_or(ARCHIVE_DEFAULT_ROWS);
@@ -316,6 +323,9 @@ pub struct ArchiveHit {
     pub field: ArchiveField,
     pub original: String,
     pub translation_revision: Option<i64>,
+    /// Canonical BCP 47 target language tag of `translation_revision`, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     pub english: Option<String>,
     pub untranslated_reason: Option<String>,
     /// A newer text revision of this transcript exists.

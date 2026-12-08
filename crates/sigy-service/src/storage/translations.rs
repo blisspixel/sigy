@@ -1,22 +1,22 @@
-//! Translation profiles, jobs and immutable English revisions of one transcript revision.
+//! Translation profiles, jobs and immutable target-aware revisions of one transcript revision.
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 
 use super::{
     Store,
     job_pool::{self, Family},
-    validate_key,
+    validate_key, widen,
 };
 use crate::{
     Error, Result,
     translation::{
-        SourceCue, TRANSLATION_PAGE_ITEMS, TranslatedCue, TranslationJob, TranslationOutcome,
-        TranslationPage, TranslationPairView, TranslationProfile, TranslationRequest,
-        TranslationResult, TranslationWork,
+        DEFAULT_TARGET, SourceCue, TRANSLATION_PAGE_ITEMS, TranslatedCue, TranslationJob,
+        TranslationOutcome, TranslationPage, TranslationPairView, TranslationProfile,
+        TranslationRequest, TranslationResult, TranslationWork, canonical_target, target_valid,
     },
 };
 
-const PROFILE_COLUMNS: &str = "id, engine, template, runtime_dir, executable, runtime_sha256, runtime_files, runtime_bytes, model_path, model_sha256, model_bytes, languages, threads, memory_bytes, cue_deadline_ms, profile_sha256";
+const PROFILE_COLUMNS: &str = "id, engine, template, runtime_dir, executable, runtime_sha256, runtime_files, runtime_bytes, model_path, model_sha256, model_bytes, languages, targets, threads, memory_bytes, cue_deadline_ms, profile_sha256";
 const MAX_ENGLISH_BYTES: usize = 4096;
 
 enum TranslationBody<'a> {
@@ -50,10 +50,11 @@ fn profile_row(row: &Row<'_>) -> rusqlite::Result<TranslationProfile> {
         model_sha256: row.get(9)?,
         model_bytes: unsigned(row, 10)?,
         languages: row.get(11)?,
-        threads: row.get(12)?,
-        memory_bytes: unsigned(row, 13)?,
-        cue_deadline_ms: unsigned(row, 14)?,
-        profile_sha256: row.get(15)?,
+        targets: row.get(12)?,
+        threads: row.get(13)?,
+        memory_bytes: unsigned(row, 14)?,
+        cue_deadline_ms: unsigned(row, 15)?,
+        profile_sha256: row.get(16)?,
     })
 }
 
@@ -65,19 +66,20 @@ fn job_row(row: &Row<'_>) -> rusqlite::Result<TranslationJob> {
             transcript_revision: row.get(3)?,
             profile: row.get(4)?,
             profile_sha256: row.get(5)?,
+            target: row.get(6)?,
         },
         generation: row.get(1)?,
-        state: row.get(6)?,
-        reason: row.get(7)?,
+        state: row.get(7)?,
+        reason: row.get(8)?,
         amount_usd: "0.000000".into(),
-        created_ms: row.get(8)?,
-        finished_ms: row.get(9)?,
-        attempt: row.get(10)?,
-        started_ms: row.get(11)?,
+        created_ms: row.get(9)?,
+        finished_ms: row.get(10)?,
+        attempt: row.get(11)?,
+        started_ms: row.get(12)?,
     })
 }
 
-const JOB_COLUMNS: &str = "id, generation, transcript_id, transcript_revision, profile, profile_sha256, state, reason, created_ms, finished_ms, attempt, started_ms";
+const JOB_COLUMNS: &str = "id, generation, transcript_id, transcript_revision, profile, profile_sha256, target, state, reason, created_ms, finished_ms, attempt, started_ms";
 
 impl Store {
     /// Store one immutable translation profile. An identical replay is unchanged.
@@ -99,12 +101,12 @@ impl Store {
             return Ok(false);
         }
         self.connection.execute(
-            &format!("INSERT INTO translation_profiles({PROFILE_COLUMNS}, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)"),
+            &format!("INSERT INTO translation_profiles({PROFILE_COLUMNS}, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)"),
             params![
                 profile.id, profile.engine, profile.template, profile.runtime_dir,
                 profile.executable, profile.runtime_sha256, profile.runtime_files,
                 sql(profile.runtime_bytes)?, profile.model_path, profile.model_sha256,
-                sql(profile.model_bytes)?, profile.languages, profile.threads,
+                sql(profile.model_bytes)?, profile.languages, profile.targets, profile.threads,
                 sql(profile.memory_bytes)?, sql(profile.cue_deadline_ms)?,
                 profile.profile_sha256, now
             ],
@@ -486,19 +488,32 @@ impl Store {
         job_pool::recover(&mut self.connection, Family::Translation, now)
     }
 
-    /// The newest translation revision of a transcript revision, or zero.
+    /// The newest English translation revision of a transcript revision, or zero.
     /// # Errors
     /// Refuses a malformed ID.
     pub fn latest_translation_revision(&self, id: &str, transcript_revision: i64) -> Result<i64> {
+        self.latest_translation_revision_for(id, transcript_revision, DEFAULT_TARGET)
+    }
+
+    /// The newest translation revision of a transcript revision for one canonical target, or zero.
+    /// # Errors
+    /// Refuses a malformed transcript ID or target tag.
+    pub fn latest_translation_revision_for(
+        &self,
+        id: &str,
+        transcript_revision: i64,
+        target: &str,
+    ) -> Result<i64> {
         validate_key(id, "transcript ID")?;
+        let target = canonical_target(target)?;
         Ok(self.connection.query_row(
-            "SELECT coalesce(max(revision), 0) FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2",
-            params![id, transcript_revision],
+            "SELECT coalesce(max(revision), 0) FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND target = ?3",
+            params![id, transcript_revision, target],
             |row| row.get(0),
         )?)
     }
 
-    /// Read up to sixteen original and English cue pairs after an ordinal cursor.
+    /// Read up to sixteen original and translated cue pairs after an ordinal cursor.
     /// # Errors
     /// Refuses a missing translation or invalid stored rows.
     pub fn translation_page(
@@ -512,16 +527,17 @@ impl Store {
         let header = self
             .connection
             .query_row(
-                "SELECT job_id, profile, profile_sha256, cue_count, translated_count, created_ms FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND revision = ?3",
+                "SELECT job_id, profile, profile_sha256, target, cue_count, translated_count, created_ms FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 AND revision = ?3",
                 params![id, transcript_revision, revision],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, String>(1)?,
                         row.get::<_, String>(2)?,
-                        row.get::<_, u32>(3)?,
+                        row.get::<_, String>(3)?,
                         row.get::<_, u32>(4)?,
-                        row.get::<_, i64>(5)?,
+                        row.get::<_, u32>(5)?,
+                        row.get::<_, i64>(6)?,
                     ))
                 },
             )
@@ -555,7 +571,11 @@ impl Store {
         } else {
             None
         };
-        let (job_id, profile, profile_sha256, cue_count, translated_count, created_ms) = header;
+        let (job_id, profile, profile_sha256, target, cue_count, translated_count, created_ms) =
+            header;
+        if !target_valid(&target) {
+            return Err(Error::StorageIntegrity);
+        }
         let latest: i64 = self.connection.query_row(
             "SELECT coalesce(max(revision), 0) FROM transcripts WHERE id = ?1",
             [id],
@@ -568,6 +588,7 @@ impl Store {
             job_id,
             profile,
             profile_sha256,
+            target,
             cue_count,
             translated_count,
             amount_usd: "0.000000".into(),
@@ -577,6 +598,61 @@ impl Store {
             stale: (transcript_revision < latest).then_some(true),
         })
     }
+
+    /// Validate persisted translation profiles, jobs, and target bindings on catalog open.
+    pub(crate) fn audit_translations(&self) -> Result<()> {
+        let profiles = self.translation_profiles()?;
+        let mut jobs = self
+            .connection
+            .prepare(&format!("SELECT {JOB_COLUMNS} FROM translation_jobs"))?;
+        let job_rows = jobs
+            .query_map([], job_row)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for job in &job_rows {
+            job.request
+                .validate()
+                .map_err(|_| Error::CatalogIntegrity)?;
+            let Some(profile) = profiles.iter().find(|p| p.id == job.request.profile) else {
+                return Err(Error::CatalogIntegrity);
+            };
+            if profile.profile_sha256 != job.request.profile_sha256
+                || !profile.declares_target(&job.request.target)
+            {
+                return Err(Error::CatalogIntegrity);
+            }
+        }
+        let mut published = self.connection.prepare(
+            "SELECT t.target, j.target FROM translations t JOIN translation_jobs j ON j.id = t.job_id",
+        )?;
+        let targets = published
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (published_target, job_target) in targets {
+            if !target_valid(&published_target) || published_target != job_target {
+                return Err(Error::CatalogIntegrity);
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(in crate::storage) fn find_profile_in(
+    connection: &Connection,
+    id: &str,
+) -> Result<Option<TranslationProfile>> {
+    let profile = connection
+        .query_row(
+            &format!("SELECT {PROFILE_COLUMNS} FROM translation_profiles WHERE id = ?1"),
+            [id],
+            profile_row,
+        )
+        .optional()?;
+    if let Some(profile) = &profile {
+        profile.validate().map_err(|_| Error::StorageIntegrity)?;
+    }
+    Ok(profile)
 }
 
 fn find_job(connection: &Connection, id: &str) -> Result<TranslationJob> {
@@ -622,13 +698,20 @@ pub(in crate::storage) fn enqueue_translation_in(
     if now < 0 {
         return Err(Error::InvalidInput("clock range"));
     }
+    let profile = find_profile_in(connection, &request.profile)?.ok_or(Error::NotFound)?;
+    if profile.profile_sha256 != request.profile_sha256 {
+        return Err(Error::IdempotencyConflict);
+    }
+    if !profile.declares_target(&request.target) {
+        return Err(Error::Analysis("unsupported-target"));
+    }
     if !has_text(connection, request)? {
         return Err(Error::Analysis("transcript-has-no-recognized-text"));
     }
     job_pool::check_open_bound(connection, Family::Translation)?;
     connection.execute(
-        "INSERT INTO translation_jobs(id, generation, transcript_id, transcript_revision, profile, profile_sha256, state, created_ms, lineage) VALUES (?1, 1, ?2, ?3, ?4, ?5, 'queued', ?6, ?2)",
-        params![request.id, request.transcript_id, request.transcript_revision, request.profile, request.profile_sha256, now],
+        "INSERT INTO translation_jobs(id, generation, transcript_id, transcript_revision, profile, profile_sha256, target, state, created_ms, lineage) VALUES (?1, 1, ?2, ?3, ?4, ?5, ?6, 'queued', ?7, ?2)",
+        params![request.id, request.transcript_id, request.transcript_revision, request.profile, request.profile_sha256, request.target, now],
     )?;
     Ok(true)
 }
@@ -739,10 +822,10 @@ fn insert_translation(
     )?;
     let translated = cues.iter().filter(|cue| cue.state == "translated").count();
     connection.execute(
-        "INSERT INTO translations(transcript_id, transcript_revision, revision, job_id, job_generation, profile, profile_sha256, target, cue_count, translated_count, amount_micros, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'en', ?8, ?9, 0, ?10)",
+        "INSERT INTO translations(transcript_id, transcript_revision, revision, job_id, job_generation, profile, profile_sha256, target, cue_count, translated_count, amount_micros, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11)",
         params![
             request.transcript_id, request.transcript_revision, revision, request.id,
-            job.generation, request.profile, request.profile_sha256,
+            job.generation, request.profile, request.profile_sha256, request.target,
             i64::try_from(cues.len()).map_err(|_| Error::StorageIntegrity)?,
             i64::try_from(translated).map_err(|_| Error::StorageIntegrity)?, now
         ],
@@ -754,4 +837,152 @@ fn insert_translation(
         )?;
     }
     Ok(())
+}
+
+const PROFILES_057: [(&str, &str); 3] = [
+    (
+        "template TEXT NOT NULL CHECK(template IN ('hy-mt2-plain-v1')),",
+        "template TEXT NOT NULL CHECK(template IN ('hy-mt2-plain-v1', 'hy-mt2-directed-v1')),",
+    ),
+    (
+        "    languages TEXT NOT NULL CHECK(length(languages) BETWEEN 2 AND 512),\n",
+        "    languages TEXT NOT NULL CHECK(length(languages) BETWEEN 2 AND 512),\n    targets TEXT NOT NULL DEFAULT 'en' CHECK(length(targets) BETWEEN 2 AND 512),\n",
+    ),
+    (
+        "    created_ms INTEGER NOT NULL CHECK(created_ms >= 0)\n) STRICT",
+        "    created_ms INTEGER NOT NULL CHECK(created_ms >= 0),\n    CHECK(template != 'hy-mt2-plain-v1' OR targets = 'en')\n) STRICT",
+    ),
+];
+
+const JOBS_057: [(&str, &str); 1] = [(
+    "    profile_sha256 TEXT NOT NULL CHECK(length(profile_sha256) = 64 AND profile_sha256 NOT GLOB '*[^0-9a-f]*'),\n",
+    "    profile_sha256 TEXT NOT NULL CHECK(length(profile_sha256) = 64 AND profile_sha256 NOT GLOB '*[^0-9a-f]*'),\n    target TEXT NOT NULL DEFAULT 'en' CHECK(length(target) BETWEEN 2 AND 35 AND target NOT GLOB '*[^A-Za-z0-9-]*'),\n",
+)];
+
+const TRANSLATIONS_057: [(&str, &str); 1] = [(
+    "target TEXT NOT NULL CHECK(target = 'en'),",
+    "target TEXT NOT NULL CHECK(length(target) BETWEEN 2 AND 35 AND target NOT GLOB '*[^A-Za-z0-9-]*'),",
+)];
+
+const TASK_PROCESSING_057: [(&str, &str); 1] = [(
+    "    translation_profile_sha256 TEXT CHECK(translation_profile_sha256 IS NULL OR (length(translation_profile_sha256) = 64 AND translation_profile_sha256 NOT GLOB '*[^0-9a-f]*')),\n",
+    "    translation_profile_sha256 TEXT CHECK(translation_profile_sha256 IS NULL OR (length(translation_profile_sha256) = 64 AND translation_profile_sha256 NOT GLOB '*[^0-9a-f]*')),\n    translation_target TEXT NOT NULL DEFAULT 'en' CHECK(length(translation_target) BETWEEN 2 AND 35 AND translation_target NOT GLOB '*[^A-Za-z0-9-]*'),\n",
+)];
+
+/// Migration 057: target-aware translation profiles, jobs, revisions, and task grants.
+/// # Errors
+/// Fails closed when stored table definitions differ from expected v56 DDL or FK checks fail.
+pub(super) fn migrate_057(tx: &Transaction<'_>) -> Result<()> {
+    tx.pragma_update(None, "defer_foreign_keys", true)?;
+    widen::rebuild(
+        tx,
+        "translation_profiles",
+        &PROFILES_057,
+        &[("targets", "'en'")],
+    )?;
+    widen::rebuild(tx, "translation_jobs", &JOBS_057, &[("target", "'en'")])?;
+    widen::rebuild(tx, "translations", &TRANSLATIONS_057, &[])?;
+    widen::rebuild(
+        tx,
+        "task_processing",
+        &TASK_PROCESSING_057,
+        &[("translation_target", "'en'")],
+    )?;
+    tx.execute_batch(include_str!("057-translation-targets.sql"))?;
+    let violations: i64 =
+        tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })?;
+    if violations != 0 {
+        return Err(Error::CatalogIntegrity);
+    }
+    Ok(())
+}
+
+/// Restores v56 translation table definitions and triggers for historical migration fixtures.
+/// Idempotent: returns cleanly when the catalog is already at or before v56.
+#[cfg(test)]
+pub(crate) fn revert_057_for_tests(connection: &Connection) -> Result<()> {
+    fn reverse(pairs: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
+        pairs.iter().map(|(old, new)| (*new, *old)).collect()
+    }
+    let has_targets: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('translation_profiles') WHERE name = 'targets')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_targets {
+        return Ok(());
+    }
+    let has_task_processing: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'task_processing')",
+        [],
+        |row| row.get(0),
+    )?;
+    connection.execute_batch("SAVEPOINT revert_057; PRAGMA defer_foreign_keys = ON;")?;
+    let result = (|| -> Result<()> {
+        connection.execute_batch(
+            "DROP INDEX IF EXISTS translation_by_target;
+             DROP TRIGGER IF EXISTS translation_job_request_immutable;
+             DROP TRIGGER IF EXISTS translation_publish;
+             DROP TRIGGER IF EXISTS task_processing_translation_binding;",
+        )?;
+        if has_task_processing {
+            widen::rebuild_in(
+                connection,
+                "task_processing",
+                &reverse(&TASK_PROCESSING_057),
+                &[],
+            )?;
+        }
+        widen::rebuild_in(connection, "translations", &reverse(&TRANSLATIONS_057), &[])?;
+        widen::rebuild_in(connection, "translation_jobs", &reverse(&JOBS_057), &[])?;
+        widen::rebuild_in(
+            connection,
+            "translation_profiles",
+            &reverse(&PROFILES_057),
+            &[],
+        )?;
+        connection.execute_batch(
+            "CREATE TRIGGER translation_job_request_immutable
+             BEFORE UPDATE OF id, transcript_id, transcript_revision, profile, profile_sha256, created_ms, lineage ON translation_jobs
+             BEGIN SELECT RAISE(ABORT, 'translation request is immutable'); END;
+             CREATE TRIGGER translation_publish BEFORE INSERT ON translations
+             WHEN NOT EXISTS (
+                 SELECT 1 FROM translation_jobs j WHERE j.id = NEW.job_id AND j.generation = NEW.job_generation
+                   AND j.state = 'running' AND j.transcript_id = NEW.transcript_id
+                   AND j.transcript_revision = NEW.transcript_revision AND j.profile = NEW.profile
+                   AND j.profile_sha256 = NEW.profile_sha256)
+               OR NEW.revision != coalesce((SELECT max(revision) + 1 FROM translations WHERE transcript_id = NEW.transcript_id AND transcript_revision = NEW.transcript_revision), 1)
+               OR NEW.cue_count != (SELECT count(*) FROM transcript_cues WHERE transcript_id = NEW.transcript_id AND revision = NEW.transcript_revision)
+             BEGIN SELECT RAISE(ABORT, 'translation publication'); END;",
+        )?;
+        if has_task_processing {
+            connection.execute_batch(
+                "CREATE TRIGGER task_processing_translation_binding BEFORE INSERT ON task_processing_steps
+                 WHEN NEW.stage = 'translation' AND NEW.decision = 'queued' AND NOT EXISTS (
+                     SELECT 1 FROM translation_jobs j JOIN task_processing p ON p.task_id = NEW.task_id
+                       JOIN transcripts t ON t.id = j.transcript_id AND t.revision = j.transcript_revision
+                       JOIN task_processing_steps s ON s.task_id = NEW.task_id AND s.ordinal = NEW.ordinal
+                         AND s.stage = 'recognition' AND s.decision = 'queued' AND t.job_id = s.job_id
+                     WHERE j.id = NEW.job_id AND j.transcript_id = NEW.input_id AND j.transcript_revision = NEW.input_revision
+                       AND j.profile = p.translation_profile AND j.profile_sha256 = p.translation_profile_sha256
+                       AND t.recording_id = NEW.recording_id AND t.kind = 'recognition' AND t.outcome = 'text')
+                 BEGIN SELECT RAISE(ABORT, 'task translation binding'); END;",
+            )?;
+        }
+        connection.execute_batch("PRAGMA user_version = 56;")?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            connection.execute_batch("RELEASE SAVEPOINT revert_057;")?;
+            Ok(())
+        }
+        Err(error) => {
+            let _ = connection
+                .execute_batch("ROLLBACK TO SAVEPOINT revert_057; RELEASE SAVEPOINT revert_057;");
+            Err(error)
+        }
+    }
 }

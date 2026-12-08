@@ -48,7 +48,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 56;
+pub const SCHEMA_VERSION: u32 = 57;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -143,6 +143,7 @@ impl Store {
         store.audit_task_processing()?;
         store.audit_task_evidence_snapshots()?;
         store.audit_host_resources()?;
+        store.audit_translations()?;
         Ok(store)
     }
 
@@ -329,6 +330,11 @@ fn migrate_recent(transaction: &rusqlite::Transaction<'_>, version: i64) -> Resu
     if (0..=46).contains(&version) {
         tasks::run::migrate_047(transaction)?;
     }
+    migrate_from_48(transaction, version)
+}
+
+/// Migrations after v47, split from [`migrate_recent`] to keep each function reviewable.
+fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Result<()> {
     if (0..=47).contains(&version) {
         discovery::ordered::migrate_048(transaction)?;
     }
@@ -355,6 +361,9 @@ fn migrate_recent(transaction: &rusqlite::Transaction<'_>, version: i64) -> Resu
     }
     if (0..=55).contains(&version) {
         transaction.execute_batch(include_str!("056-host-resources.sql"))?;
+    }
+    if (0..=56).contains(&version) {
+        translations::migrate_057(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,

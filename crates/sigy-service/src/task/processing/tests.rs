@@ -19,6 +19,7 @@ fn facts(captures: Vec<CaptureFacts>) -> ProcessingFacts {
         remaining_audio_us: 60_000_000,
         recognition_profile: "asr".into(),
         translation_profile: Some("mt".into()),
+        translation_target: "en".into(),
         captures,
     }
 }
@@ -37,6 +38,7 @@ fn spec_is_finite_and_refuses_embedded_authority() -> Result<()> {
     let spec = TaskProcessingSpec {
         recognition_profile: "asr".into(),
         translation_profile: Some("mt".into()),
+        translation_target: None,
         maximum_audio_seconds: MAX_PROCESSING_AUDIO_SECONDS,
     };
     spec.validate()?;

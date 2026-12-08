@@ -764,6 +764,7 @@ fn unsign_u32(value: i64) -> Result<u32> {
 /// Drops v56 host resource tables so older migration fixtures can replay cleanly.
 #[cfg(test)]
 pub(crate) fn revert_056_for_tests(connection: &Connection) -> Result<()> {
+    super::translations::revert_057_for_tests(connection)?;
     connection.execute_batch(
         "DROP TABLE IF EXISTS resource_claims;
          DROP TRIGGER IF EXISTS host_resource_policy_no_delete;

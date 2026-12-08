@@ -201,6 +201,9 @@ pub struct ClaimSighting {
     /// Translation revision cited with that cue.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub translation_revision: Option<i64>,
+    /// Canonical BCP 47 target language tag of the cited translation revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     /// Cue ordinal inside that transcript revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cue_ordinal: Option<u32>,
@@ -318,6 +321,9 @@ pub struct ClaimCandidate {
     pub transcript_revision: i64,
     /// Translation revision the finding cites.
     pub translation_revision: i64,
+    /// Canonical BCP 47 target language tag of that translation revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
     /// Cue ordinal inside that transcript revision.
     pub cue_ordinal: u32,
     /// Cue start on the recording media clock, in microseconds.

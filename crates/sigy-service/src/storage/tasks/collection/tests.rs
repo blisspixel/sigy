@@ -26,6 +26,7 @@ fn policy() -> MonitorSpec {
         total_audio_seconds: 120,
         recognition_profile: None,
         translation_profile: None,
+        translation_target: None,
         capture: Some(MonitorCaptureBounds {
             daily_seconds: 120,
             total_seconds: 120,

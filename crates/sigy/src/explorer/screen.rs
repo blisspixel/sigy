@@ -4145,6 +4145,7 @@ mod tests {
             transcript_id: "cue".into(),
             transcript_revision: 1,
             translation_revision: 1,
+            translation_target: Some("en".into()),
             cue_ordinal: 0,
             original: sigy_service::monitor::FindingOriginal::Retained,
             recording_id: "rec".into(),

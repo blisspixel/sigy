@@ -75,6 +75,7 @@ fn translate(library: &mut Library) -> Result<()> {
         model_sha256: "5".repeat(64),
         model_bytes: 1000,
         languages: "es".into(),
+        targets: "en".into(),
         threads: 2,
         memory_bytes: 1 << 30,
         cue_deadline_ms: 60_000,
@@ -88,6 +89,7 @@ fn translate(library: &mut Library) -> Result<()> {
         transcript_revision: 1,
         profile: profile.id,
         profile_sha256: profile.profile_sha256,
+        target: "en".into(),
     };
     let (job, work) = library.store_mut().admit_translation(&request, 30)?;
     let outcome = TranslationOutcome::synthetic_fixture(
@@ -126,6 +128,7 @@ fn cited_library(root: &Path) -> Result<Library> {
             total_audio_seconds: 60,
             recognition_profile: None,
             translation_profile: None,
+            translation_target: None,
             capture: None,
         },
         35,

@@ -18,6 +18,9 @@ pub struct ProcessingArgs {
     /// Existing local translation profile. Omit to recognize without translating.
     #[arg(long)]
     translation_profile: Option<String>,
+    /// Target BCP 47 language tag for task translation, such as en or fr-CA.
+    #[arg(long, requires = "translation_profile")]
+    translation_target: Option<String>,
     /// Lifetime recognition audio across this task's collected recordings. Never refills.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_PROCESSING_AUDIO_SECONDS)))]
     max_audio_seconds: u32,
@@ -25,9 +28,15 @@ pub struct ProcessingArgs {
 
 impl ProcessingArgs {
     pub(super) fn spec(&self) -> sigy_service::Result<TaskProcessingSpec> {
+        let translation_target = self
+            .translation_target
+            .as_deref()
+            .map(sigy_service::translation::canonical_target)
+            .transpose()?;
         let spec = TaskProcessingSpec {
             recognition_profile: self.recognition_profile.clone(),
             translation_profile: self.translation_profile.clone(),
+            translation_target,
             maximum_audio_seconds: self.max_audio_seconds,
         };
         spec.validate()?;
@@ -166,9 +175,10 @@ pub(super) fn render(
     ) {
         (Some(profile), Some(sha256)) => writeln!(
             writer,
-            "Translation profile {} (SHA-256 {})",
+            "Translation profile {} (SHA-256 {}) | target {}",
             sanitize(profile, 257),
-            sanitize(sha256, 64)
+            sanitize(sha256, 64),
+            sanitize(processing.spec.effective_translation_target(), 64)
         )?,
         _ => writeln!(
             writer,
@@ -220,6 +230,7 @@ mod tests {
             spec: TaskProcessingSpec {
                 recognition_profile: "asr".into(),
                 translation_profile: Some("mt".into()),
+                translation_target: None,
                 maximum_audio_seconds: 60,
             },
             recognition_profile_sha256: "a".repeat(64),

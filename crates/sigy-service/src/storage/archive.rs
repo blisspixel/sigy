@@ -5,7 +5,10 @@
 //! row budget without sorting the catalog. It is not time order; each hit carries its
 //! capture start. Every comparison is [`term_matches`], shared with monitor matches.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use rusqlite::{Connection, Row, Statement, params};
 
@@ -21,12 +24,15 @@ use crate::{
         ArchiveRevisions, ArchiveStop,
     },
     monitor::term_matches,
+    translation::DEFAULT_TARGET,
 };
 
 /// Transcript revision rows fetched by one catalog query.
 const HEADER_BATCH: u32 = 64;
 
-const HEADERS: &str = "SELECT t.id, t.revision, t.kind, t.outcome, t.role, t.recording_id, t.media_sha256, t.analysis_id, t.analysis_revision, c.source_revision, c.starts_ms, EXISTS (SELECT 1 FROM transcripts n WHERE n.id = t.id AND n.revision > t.revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text'), (SELECT max(tr.revision) FROM translations tr WHERE tr.transcript_id = t.id AND tr.transcript_revision = t.revision) FROM transcripts t JOIN capture_jobs c ON c.id = t.recording_id WHERE (t.id, t.revision) >= (?1, ?2) ORDER BY t.id, t.revision LIMIT ?3";
+const HEADERS: &str = "SELECT t.id, t.revision, t.kind, t.outcome, t.role, t.recording_id, t.media_sha256, t.analysis_id, t.analysis_revision, c.source_revision, c.starts_ms, EXISTS (SELECT 1 FROM transcripts n WHERE n.id = t.id AND n.revision > t.revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') FROM transcripts t JOIN capture_jobs c ON c.id = t.recording_id WHERE (t.id, t.revision) >= (?1, ?2) ORDER BY t.id, t.revision LIMIT ?3";
+
+const TRANSLATION_REVISIONS: &str = "SELECT revision, target FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 ORDER BY revision LIMIT 65";
 
 /// Pass 0: every cue of the revision beside its newest translation, if any.
 const NEWEST_ROWS: &str = "SELECT q.ordinal, q.start_us, q.end_us, q.script, tc.english, tc.reason FROM transcript_cues q LEFT JOIN translation_cues tc ON tc.transcript_id = q.transcript_id AND tc.transcript_revision = q.revision AND tc.revision = ?3 AND tc.ordinal = q.ordinal WHERE q.transcript_id = ?1 AND q.revision = ?2 AND q.ordinal >= ?4 ORDER BY q.ordinal";
@@ -98,7 +104,6 @@ struct Header {
     source: String,
     starts_ms: i64,
     stale: bool,
-    newest_translation: Option<i64>,
 }
 
 fn header(row: &Row<'_>) -> rusqlite::Result<Header> {
@@ -115,8 +120,15 @@ fn header(row: &Row<'_>) -> rusqlite::Result<Header> {
         source: row.get(9)?,
         starts_ms: row.get(10)?,
         stale: row.get(11)?,
-        newest_translation: row.get(12)?,
     })
+}
+
+#[derive(Debug, Clone)]
+struct PassSpec {
+    pass: u32,
+    translation_revision: Option<i64>,
+    translation_target: Option<String>,
+    stale_translation: bool,
 }
 
 struct Cue {
@@ -183,6 +195,7 @@ impl Labels {
 /// Statements prepared once per request and reused for every transcript revision.
 struct Statements<'a> {
     headers: Statement<'a>,
+    translations: Statement<'a>,
     newest: Statement<'a>,
     older: Statement<'a>,
     labels: Statement<'a>,
@@ -192,6 +205,7 @@ impl<'a> Statements<'a> {
     fn prepare(connection: &'a Connection) -> Result<Self> {
         Ok(Self {
             headers: connection.prepare(HEADERS)?,
+            translations: connection.prepare(TRANSLATION_REVISIONS)?,
             newest: connection.prepare(NEWEST_ROWS)?,
             older: connection.prepare(OLDER_ROWS)?,
             labels: connection.prepare(LABELS)?,
@@ -329,18 +343,76 @@ impl<'a> Scan<'a> {
         text && revision && source && window
     }
 
-    /// Pass 0, then each older translation revision when history and English are read.
-    fn passes(&self, header: &Header) -> Result<Vec<u32>> {
-        let mut passes = vec![0];
-        if self.query.revisions == ArchiveRevisions::All
-            && self.query.fields.english()
-            && let Some(newest) = header.newest_translation
-        {
-            let newest = u32::try_from(newest).map_err(|_| Error::StorageIntegrity)?;
-            if newest > 64 {
+    /// Build target-aware passes for one transcript revision.
+    ///
+    /// Pass 0 reads all transcript cues alongside the newest translation for the requested
+    /// target (or the newest `en` translation, falling back to the newest overall, when no
+    /// target filter is set). Additional passes read other coexisting current targets (and
+    /// older same-target revisions when `ArchiveRevisions::All` is requested). A newer
+    /// revision in another target never marks an earlier target stale.
+    fn passes(&self, statement: &mut Statement<'_>, header: &Header) -> Result<Vec<PassSpec>> {
+        let rows = statement
+            .query_map(params![header.id, header.revision], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if rows.len() > 64 {
+            return Err(Error::StorageIntegrity);
+        }
+        let mut latest_by_target: BTreeMap<String, i64> = BTreeMap::new();
+        for (revision, target) in &rows {
+            if !(1..=64).contains(revision) {
                 return Err(Error::StorageIntegrity);
             }
-            passes.extend(1..newest);
+            latest_by_target
+                .entry(target.clone())
+                .and_modify(|current| *current = (*current).max(*revision))
+                .or_insert(*revision);
+        }
+        let pass0 = if let Some(filter) = &self.query.target {
+            latest_by_target
+                .get(filter)
+                .copied()
+                .map(|rev| (rev, filter.clone()))
+        } else if let Some(&rev) = latest_by_target.get(DEFAULT_TARGET) {
+            Some((rev, DEFAULT_TARGET.to_owned()))
+        } else {
+            rows.last().cloned()
+        };
+        let mut passes = vec![PassSpec {
+            pass: 0,
+            translation_revision: pass0.as_ref().map(|(rev, _)| *rev),
+            translation_target: pass0.as_ref().map(|(_, target)| target.clone()),
+            stale_translation: false,
+        }];
+        if !self.query.fields.english() {
+            return Ok(passes);
+        }
+        let pass0_rev = pass0.map(|(rev, _)| rev);
+        for (revision, target) in rows {
+            if Some(revision) == pass0_rev {
+                continue;
+            }
+            if let Some(filter) = &self.query.target
+                && target != *filter
+            {
+                continue;
+            }
+            let latest = latest_by_target
+                .get(&target)
+                .copied()
+                .ok_or(Error::StorageIntegrity)?;
+            let stale = revision < latest;
+            if stale && self.query.revisions != ArchiveRevisions::All {
+                continue;
+            }
+            let pass = u32::try_from(revision).map_err(|_| Error::StorageIntegrity)?;
+            passes.push(PassSpec {
+                pass,
+                translation_revision: Some(revision),
+                translation_target: Some(target),
+                stale_translation: stale,
+            });
         }
         Ok(passes)
     }
@@ -353,26 +425,25 @@ impl<'a> Scan<'a> {
     ) -> Result<Option<ArchiveStop>> {
         let mut labels = None;
         let first_pass = at.pass;
-        for pass in self.passes(header)? {
-            if pass < first_pass {
+        for spec in self.passes(&mut statements.translations, header)? {
+            if spec.pass < first_pass {
                 continue;
             }
-            if pass > first_pass {
+            if spec.pass > first_pass {
                 at.ordinal = 0;
             }
-            at.pass = pass;
-            let translation = if pass == 0 {
-                header.newest_translation
-            } else {
-                Some(i64::from(pass))
-            };
-            let statement = if pass == 0 {
+            at.pass = spec.pass;
+            let statement = if spec.pass == 0 {
                 &mut statements.newest
             } else {
                 &mut statements.older
             };
-            let mut rows =
-                statement.query(params![header.id, header.revision, translation, at.ordinal])?;
+            let mut rows = statement.query(params![
+                header.id,
+                header.revision,
+                spec.translation_revision,
+                at.ordinal
+            ])?;
             loop {
                 if let Some(stop) = self.bound() {
                     return Ok(Some(stop));
@@ -384,7 +455,7 @@ impl<'a> Scan<'a> {
                 at.ordinal = cue.ordinal;
                 self.page.rows_scanned += 1;
                 self.advanced = true;
-                if let Some(field) = self.field(pass, &cue) {
+                if let Some(field) = self.field(spec.pass, &cue) {
                     if labels.is_none() {
                         labels = Some(self.labels(&mut statements.labels, header)?);
                     }
@@ -393,7 +464,7 @@ impl<'a> Scan<'a> {
                         if self.page.hits.len() == self.limit {
                             return Ok(Some(ArchiveStop::Results));
                         }
-                        let hit = self.hit(header, pass, field, cue, unit_labels)?;
+                        let hit = self.hit(header, &spec, field, cue, unit_labels)?;
                         if let Some(stop) = self.push(hit)? {
                             return Ok(Some(stop));
                         }
@@ -447,7 +518,7 @@ impl<'a> Scan<'a> {
     fn hit(
         &self,
         header: &Header,
-        pass: u32,
+        spec: &PassSpec,
         field: ArchiveField,
         cue: Cue,
         labels: &Labels,
@@ -494,15 +565,12 @@ impl<'a> Scan<'a> {
             end_us: u64::try_from(cue.end_us).map_err(|_| Error::StorageIntegrity)?,
             field,
             original: cue.script,
-            translation_revision: if pass == 0 {
-                header.newest_translation
-            } else {
-                Some(i64::from(pass))
-            },
+            translation_revision: spec.translation_revision,
+            translation_target: spec.translation_target.clone(),
             english: cue.english,
             untranslated_reason: cue.reason,
             stale_transcript: header.stale,
-            stale_translation: pass != 0,
+            stale_translation: spec.stale_translation,
             media: match media {
                 CueMedia::Retained => ArchiveMedia::Retained,
                 CueMedia::Released => ArchiveMedia::Released,

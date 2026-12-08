@@ -766,6 +766,12 @@ const TOOLS: &[Tool] = &[
                 true,
                 "Configured translation profile id.",
             ),
+            text(
+                "target",
+                "--target",
+                false,
+                "Canonical BCP 47 target language tag, such as en or fr-CA. Defaults to en.",
+            ),
         ],
         timeout: SHORT,
     },
@@ -856,6 +862,12 @@ const TOOLS: &[Tool] = &[
                 1,
                 64,
                 "Translation revision. Defaults to the newest.",
+            ),
+            text(
+                "target",
+                "--target",
+                false,
+                "Canonical BCP 47 target language tag, such as en or fr-CA. Defaults to en when revision is omitted.",
             ),
             count(
                 "after",
@@ -1042,6 +1054,12 @@ const SEARCH: &[Slot] = &[
         "--language",
         false,
         "Only cues a stored language label overlaps, such as fr or fr-CA. Labels are unevaluated evidence.",
+    ),
+    text(
+        "target",
+        "--target",
+        false,
+        "Only translations into this canonical BCP 47 target tag, such as en or fr-CA.",
     ),
     count("limit", "--limit", 1, 64, "Most hits. Defaults to 16."),
     count(

@@ -47,6 +47,7 @@ pub struct Facts {
     pub used_total_us: u64,
     pub recognition_profile: Option<String>,
     pub translation_profile: Option<String>,
+    pub translation_target: String,
     pub candidates: Vec<Candidate>,
     pub recognized: Vec<Recognized>,
 }
@@ -69,6 +70,7 @@ pub enum Step {
         analysis_id: String,
         transcript_revision: i64,
         profile: String,
+        target: String,
     },
     SkipTranslation {
         recording_id: String,
@@ -149,6 +151,7 @@ fn translation_step(facts: &Facts, item: &Recognized) -> Step {
             analysis_id: item.analysis_id.clone(),
             transcript_revision: *revision,
             profile: profile.clone(),
+            target: facts.translation_target.clone(),
         },
     }
 }
@@ -171,7 +174,7 @@ pub fn recognition_job_id(recording_id: &str, profile_sha256: &str) -> String {
     short("asr", &[recording_id, profile_sha256])
 }
 
-/// One translation job per transcript revision and profile, shared across monitors.
+/// One English translation job per transcript revision and profile, shared across monitors.
 #[must_use]
 pub fn translation_job_id(
     analysis_id: &str,
@@ -186,6 +189,27 @@ pub fn translation_job_id(
             profile_sha256,
         ],
     )
+}
+
+/// One translation job per transcript revision, profile, and target, shared across monitors
+/// and tasks. English (`en`) preserves the exact v1 digest; any other target uses v2.
+#[must_use]
+pub fn translation_job_id_for_target(
+    analysis_id: &str,
+    transcript_revision: i64,
+    profile_sha256: &str,
+    target: &str,
+) -> String {
+    if target == crate::translation::DEFAULT_TARGET {
+        return translation_job_id(analysis_id, transcript_revision, profile_sha256);
+    }
+    let digest = sha256_hex(
+        format!(
+            "sigy-monitor-mt-v2\n{analysis_id}\n{transcript_revision}\n{profile_sha256}\n{target}"
+        )
+        .as_bytes(),
+    );
+    format!("mon-mt-{}", &digest[..24])
 }
 
 #[cfg(test)]

@@ -90,6 +90,7 @@ jobs:
         run: |
           cargo test --locked -p sigy-service --lib storage::recognition::tests::settlement -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::tests::translation::settlement -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::recognition::tests::translation::targets -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::recognition::arrival::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib recognition::cut::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib execution::tests -- --test-threads=2
