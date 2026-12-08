@@ -65,6 +65,7 @@ pub async fn perform(directory: &Path, model: &mut Explorer, effect: &Effect) ->
         | Effect::PlayRecording { .. }
         | Effect::PlayFinding { .. }
         | Effect::PlayInterval { .. }
+        | Effect::PlayRange { .. }
         | Effect::PlayLatest { .. }
         | Effect::HoldRetained
         | Effect::SeekRetained { .. }
@@ -206,6 +207,7 @@ pub fn operations_for(effect: &Effect, model: &Explorer) -> Vec<Operation> {
         | Effect::PlayRecording { .. }
         | Effect::PlayFinding { .. }
         | Effect::PlayInterval { .. }
+        | Effect::PlayRange { .. }
         | Effect::PlayLatest { .. }
         | Effect::HoldRetained
         | Effect::SeekRetained { .. }
@@ -1356,6 +1358,7 @@ mod tests {
             | Operation::SetBudget { .. }
             | Operation::RegisterSource { .. }
             | Operation::Playlist { .. }
+            | Operation::SourceMaintenance { .. }
             | Operation::Task { .. } => true,
             Operation::Claim { command } => !matches!(
                 command,

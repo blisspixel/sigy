@@ -455,6 +455,7 @@ async fn a_receipt_fault_rolls_back_its_job_and_a_restart_admits_the_rest_once()
         click_worker: None,
         podcast_worker: None,
         text_worker: None,
+        validation_worker: None,
         pool: super::super::Pool::new("local-restarted".into()),
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),

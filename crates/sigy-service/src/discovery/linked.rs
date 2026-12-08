@@ -26,6 +26,8 @@ pub struct LinkedSource {
     pub registered_station: Station,
     pub recordings: Vec<LinkedRecording>,
     pub more_recordings: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_validation: Option<crate::storage::source_maintenance::SourceValidationView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

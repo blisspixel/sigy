@@ -6,9 +6,15 @@ use std::{
 use crate::explorer::text::sanitize;
 use clap::Subcommand;
 use sigy_service::{
-    control::{Operation, PlaylistOperation, PlaylistView, SourcePage},
+    control::{
+        Operation, PlaylistOperation, PlaylistView, SourceMaintenanceOperation,
+        SourceMaintenancePage, SourcePage,
+    },
     sources::{CandidateKind, NetworkScope, RedirectPolicy},
-    storage::sources::MAX_SOURCE_PAGE,
+    storage::{
+        source_maintenance::{MAX_VALIDATION_BYTES, MIN_VALIDATION_BYTES, RepairSourceKind},
+        sources::MAX_SOURCE_PAGE,
+    },
 };
 
 #[derive(Subcommand)]
@@ -49,6 +55,87 @@ pub enum SourceCommand {
         #[command(subcommand)]
         command: PlaylistCommand,
     },
+    /// Run a bounded local stream validation on one source revision (requires live service).
+    Validate {
+        /// Unique validation ID. Replay returns the stored observation without reconnecting.
+        id: String,
+        /// Registered source revision key.
+        #[arg(long)]
+        revision: String,
+        /// Byte ceiling in KiB (4 to 1024, default 256).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(MIN_VALIDATION_BYTES / 1024..=MAX_VALIDATION_BYTES / 1024))]
+        max_kib: Option<u64>,
+        /// Wall-clock deadline in seconds (1 to 15, default 8).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=15))]
+        seconds: Option<u64>,
+        /// Decode already-fetched bytes with the configured local `FFmpeg` decoder (never passes URL).
+        #[arg(long)]
+        decode: bool,
+    },
+    /// Inspect a recorded local stream validation. Full URLs stay redacted to origins.
+    ValidationStatus {
+        /// Validation ID.
+        id: String,
+    },
+    /// Propose, accept, reject, or inspect immutable candidate endpoint repairs.
+    Repair {
+        #[command(subcommand)]
+        command: RepairCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RepairCommand {
+    /// Record a candidate endpoint repair for an existing revision. Performs no network I/O.
+    Propose {
+        /// Unique repair ID.
+        id: String,
+        /// Existing parent source revision key.
+        #[arg(long)]
+        parent: String,
+        /// Candidate stream URL. Stored privately; ordinary output prints its origin only.
+        #[arg(long)]
+        url: String,
+        /// Candidate provenance: directory-refresh, validation-redirect, or explicit.
+        #[arg(long, value_parser = parse_repair_kind, default_value = "explicit")]
+        kind: RepairSourceKind,
+        /// Optional Radio Browser station UUID when derived from directory refresh.
+        #[arg(long)]
+        station: Option<String>,
+        /// Optional validation ID supporting this repair.
+        #[arg(long)]
+        validation: Option<String>,
+    },
+    /// Accept a proposed repair by registering a brand-new immutable child revision.
+    Accept {
+        /// Repair ID.
+        id: String,
+        /// New immutable child source revision key.
+        #[arg(long)]
+        revision: String,
+    },
+    /// Reject a proposed repair without creating a child revision.
+    Reject {
+        /// Repair ID.
+        id: String,
+        /// Short refusal note.
+        #[arg(long, default_value = "rejected")]
+        reason: String,
+    },
+    /// Inspect one repair proposal or decision.
+    Status {
+        /// Repair ID.
+        id: String,
+    },
+}
+
+fn parse_repair_kind(value: &str) -> Result<RepairSourceKind, String> {
+    match value {
+        "directory-refresh" | "directory_refresh" => Ok(RepairSourceKind::DirectoryRefresh),
+        "validation-redirect" | "validation_redirect" => Ok(RepairSourceKind::ValidationRedirect),
+        "explicit" => Ok(RepairSourceKind::Explicit),
+        _ => Err("use directory-refresh, validation-redirect, or explicit".into()),
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -115,6 +202,60 @@ impl SourceCommand {
                 revision_id: revision_id.clone(),
             },
             Self::Playlist { command } => command.operation(),
+            Self::Validate {
+                id,
+                revision,
+                max_kib,
+                seconds,
+                decode,
+            } => SourceMaintenanceOperation::Validate {
+                id: id.clone(),
+                revision_id: revision.clone(),
+                max_bytes: max_kib.map(|kib| kib * 1024),
+                max_ms: seconds.map(|secs| secs * 1000),
+                decode_check: *decode,
+            }
+            .into(),
+            Self::ValidationStatus { id } => {
+                SourceMaintenanceOperation::ValidationStatus { id: id.clone() }.into()
+            }
+            Self::Repair { command } => command.operation(),
+        }
+    }
+}
+
+impl RepairCommand {
+    fn operation(&self) -> Operation {
+        match self {
+            Self::Propose {
+                id,
+                parent,
+                url,
+                kind,
+                station,
+                validation,
+            } => SourceMaintenanceOperation::ProposeRepair {
+                id: id.clone(),
+                parent_revision: parent.clone(),
+                station_id: station.clone(),
+                candidate_endpoint: url.clone(),
+                candidate_source_kind: *kind,
+                validation_id: validation.clone(),
+            }
+            .into(),
+            Self::Accept { id, revision } => SourceMaintenanceOperation::AcceptRepair {
+                id: id.clone(),
+                child_revision: revision.clone(),
+            }
+            .into(),
+            Self::Reject { id, reason } => SourceMaintenanceOperation::RejectRepair {
+                id: id.clone(),
+                reason: reason.clone(),
+            }
+            .into(),
+            Self::Status { id } => {
+                SourceMaintenanceOperation::RepairStatus { id: id.clone() }.into()
+            }
         }
     }
 }
@@ -247,6 +388,77 @@ pub fn render_playlist(writer: &mut impl Write, playlist: &PlaylistView) -> io::
             acceptance.index,
             sanitize(&acceptance.child_revision, 128)
         )?;
+    }
+    Ok(())
+}
+
+pub fn render_maintenance(writer: &mut impl Write, page: &SourceMaintenancePage) -> io::Result<()> {
+    if let Some(validation) = &page.validation {
+        writeln!(
+            writer,
+            "Source validation {} (revision {}): {}",
+            sanitize(&validation.id, 64),
+            sanitize(&validation.source_revision, 128),
+            sanitize(&validation.state, 32)
+        )?;
+        writeln!(
+            writer,
+            "  Bounds: max {} bytes, {} ms | received {} bytes | decode check: {}",
+            validation.max_bytes,
+            validation.max_ms,
+            validation.bytes_received,
+            if validation.decode_check { "yes" } else { "no" }
+        )?;
+        if let Some(origin) = &validation.final_origin {
+            writeln!(writer, "  Final origin: {}", sanitize(origin, 2048))?;
+        }
+        if let Some(content_type) = &validation.declared_content_type {
+            writeln!(
+                writer,
+                "  Declared type: {} (format: {})",
+                sanitize(content_type, 256),
+                validation.format.as_deref().unwrap_or("unknown")
+            )?;
+        }
+        if let Some(decoded_us) = validation.decoded_microseconds {
+            writeln!(writer, "  Decoded audio: {decoded_us} us")?;
+        }
+        if !validation.route.is_empty() {
+            writeln!(writer, "  HTTP hops ({}):", validation.route.len())?;
+            for hop in &validation.route {
+                writeln!(
+                    writer,
+                    "    {} {} ({})",
+                    hop.status,
+                    sanitize(&hop.origin, 2048),
+                    hop.peer
+                )?;
+            }
+        }
+        if let Some(failure) = &validation.failure {
+            writeln!(writer, "  Failure: {}", sanitize(failure, 512))?;
+        }
+    }
+    if let Some(repair) = &page.repair {
+        writeln!(
+            writer,
+            "Source repair {} (parent {}): {}",
+            sanitize(&repair.id, 64),
+            sanitize(&repair.parent_revision, 128),
+            sanitize(&repair.state, 32)
+        )?;
+        writeln!(
+            writer,
+            "  Candidate origin: {} (source: {})",
+            sanitize(&repair.candidate_origin, 2048),
+            repair.candidate_source_kind.as_str()
+        )?;
+        if let Some(child) = &repair.child_revision {
+            writeln!(writer, "  Child revision: {}", sanitize(child, 128))?;
+        }
+        if let Some(failure) = &repair.failure {
+            writeln!(writer, "  Reason: {}", sanitize(failure, 512))?;
+        }
     }
     Ok(())
 }

@@ -16,7 +16,10 @@ pub(crate) mod jobs;
 mod metadata;
 mod monitor;
 mod pause;
+mod place;
 mod player;
+mod prefetch;
+mod range;
 mod retained;
 mod screen;
 mod search;
@@ -151,6 +154,7 @@ mod refusal_tests {
             language: String::new(),
             tag: "news".into(),
             healthy_only: true,
+            near: None,
         };
         let refusal = Refusal::from_search(&filter, Some("lib\u{1b}[31m"));
         let text = refusal.to_string();

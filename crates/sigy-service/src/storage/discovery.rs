@@ -178,12 +178,26 @@ impl Store {
         })
     }
 
-    pub(crate) fn finish_refresh(&mut self, id: &str, mut batch: RefreshBatch) -> Result<()> {
+    #[cfg(test)]
+    pub(crate) fn finish_refresh(&mut self, id: &str, batch: RefreshBatch) -> Result<()> {
+        self.finish_refresh_pages(id, batch, 1)
+    }
+
+    pub(crate) fn finish_refresh_pages(
+        &mut self,
+        id: &str,
+        mut batch: RefreshBatch,
+        max_pages: u8,
+    ) -> Result<()> {
         let status = self.directory_refresh(id)?;
         let now = now_ms()?;
+        let pages = u64::from(max_pages.clamp(
+            1,
+            crate::storage::directory_policy::MAX_DIRECTORY_POLICY_PAGES,
+        ));
         if status.state != "running"
             || batch.candidates.len() as u64 + u64::from(batch.skipped)
-                > u64::from(status.request.limit)
+                > u64::from(status.request.limit).saturating_mul(pages)
         {
             return Err(Error::RequestState);
         }
@@ -213,7 +227,7 @@ impl Store {
                     &list.iter().map(|v| v.to_lowercase()).collect::<Vec<_>>(),
                 )?)
             };
-            tx.execute("INSERT INTO directory_stations(provider, id, metadata_json, endpoint, name_folded, country, languages_folded, tags_folded, healthy, refresh_id, name_ordered) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) ON CONFLICT(provider, id) DO UPDATE SET metadata_json=excluded.metadata_json, endpoint=excluded.endpoint, name_folded=excluded.name_folded, country=excluded.country, languages_folded=excluded.languages_folded, tags_folded=excluded.tags_folded, healthy=excluded.healthy, refresh_id=excluded.refresh_id, name_ordered=excluded.name_ordered", params![station.provider, station.id, json, source.endpoint(), station.name.to_lowercase(), station.country, folded(&station.languages)?, folded(&station.tags)?, station.last_check_ok, id, crate::discovery::countries::station_key(&station.name)?.as_bytes()])?;
+            tx.execute("INSERT INTO directory_stations(provider, id, metadata_json, endpoint, name_folded, country, languages_folded, tags_folded, healthy, refresh_id, name_ordered, latitude, longitude) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) ON CONFLICT(provider, id) DO UPDATE SET metadata_json=excluded.metadata_json, endpoint=excluded.endpoint, name_folded=excluded.name_folded, country=excluded.country, languages_folded=excluded.languages_folded, tags_folded=excluded.tags_folded, healthy=excluded.healthy, refresh_id=excluded.refresh_id, name_ordered=excluded.name_ordered, latitude=excluded.latitude, longitude=excluded.longitude", params![station.provider, station.id, json, source.endpoint(), station.name.to_lowercase(), station.country, folded(&station.languages)?, folded(&station.tags)?, station.last_check_ok, id, crate::discovery::countries::station_key(&station.name)?.as_bytes(), station.latitude, station.longitude])?;
         }
         let count: u32 =
             tx.query_row("SELECT count(*) FROM directory_stations", [], |r| r.get(0))?;
@@ -270,6 +284,41 @@ impl Store {
         }
         if let Some(after) = after {
             validate_station_id(after)?;
+        }
+        if let Some(near) = &filter.near {
+            let (min_lat, max_lat, lon_box) = near.bounding_box();
+            let (has_lon, min_lon, max_lon) =
+                lon_box.map_or((false, -180.0, 180.0), |(lo, hi)| (true, lo, hi));
+            let mut query = self.connection.prepare(
+                "SELECT id, latitude, longitude FROM directory_stations WHERE provider = 'radio_browser' AND id > ?1 AND instr(name_folded, ?2) > 0 AND (?3 = '' OR country = ?3) AND (?4 = '' OR EXISTS(SELECT 1 FROM json_each(languages_folded) WHERE value = ?4)) AND (?5 = '' OR EXISTS(SELECT 1 FROM json_each(tags_folded) WHERE value = ?5)) AND (NOT ?6 OR healthy = 1) AND (NOT ?7 OR EXISTS(SELECT 1 FROM station_favorites WHERE provider = directory_stations.provider AND station_id = directory_stations.id)) AND latitude IS NOT NULL AND longitude IS NOT NULL AND latitude BETWEEN ?8 AND ?9 AND (NOT ?10 OR longitude BETWEEN ?11 AND ?12) ORDER BY id",
+            )?;
+            let mut rows = query.query(params![
+                after.unwrap_or(""),
+                filter.name.to_lowercase(),
+                filter.country,
+                filter.language.to_lowercase(),
+                filter.tag.to_lowercase(),
+                filter.healthy_only,
+                favorites_only,
+                min_lat,
+                max_lat,
+                has_lon,
+                min_lon,
+                max_lon,
+            ])?;
+            let mut matched = Vec::new();
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let lat: f64 = row.get(1)?;
+                let lon: f64 = row.get(2)?;
+                if near.contains(lat, lon) {
+                    matched.push(self.station(&id)?);
+                    if matched.len() == limit as usize {
+                        break;
+                    }
+                }
+            }
+            return Ok(matched);
         }
         let mut query = self.connection.prepare("SELECT id FROM directory_stations WHERE provider = 'radio_browser' AND id > ?1 AND instr(name_folded, ?2) > 0 AND (?3 = '' OR country = ?3) AND (?4 = '' OR EXISTS(SELECT 1 FROM json_each(languages_folded) WHERE value = ?4)) AND (?5 = '' OR EXISTS(SELECT 1 FROM json_each(tags_folded) WHERE value = ?5)) AND (NOT ?6 OR healthy = 1) AND (NOT ?8 OR EXISTS(SELECT 1 FROM station_favorites WHERE provider = directory_stations.provider AND station_id = directory_stations.id)) ORDER BY id LIMIT ?7")?;
         let ids = query
@@ -372,8 +421,15 @@ impl Store {
             .prepare("SELECT id FROM directory_stations")?;
         for row in query.query_map([], |r| r.get::<_, String>(0))? {
             let station = self.station(&row?)?;
-            let key: String = self.connection.query_row("SELECT name_ordered FROM directory_stations WHERE provider='radio_browser' AND id=?1", [&station.id], |r| ordered::blob_key(r, 0))?;
-            if key != crate::discovery::countries::station_key(&station.name)? {
+            let (key, lat, lon): (String, Option<f64>, Option<f64>) = self.connection.query_row(
+                "SELECT name_ordered, latitude, longitude FROM directory_stations WHERE provider='radio_browser' AND id=?1",
+                [&station.id],
+                |r| Ok((ordered::blob_key(r, 0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            if key != crate::discovery::countries::station_key(&station.name)?
+                || lat != station.latitude
+                || lon != station.longitude
+            {
                 return Err(Error::SourceIntegrity);
             }
         }

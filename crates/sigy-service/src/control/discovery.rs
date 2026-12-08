@@ -67,11 +67,13 @@ pub enum DirectoryOperation {
     ClickStatus {
         id: String,
     },
-    /// Store one bounded page. Saving it does not fetch.
+    /// Store one bounded page (or up to four sequential pages). Saving it does not fetch.
     SetPolicy {
         id: String,
         request: RefreshRequest,
         interval_ms: i64,
+        #[serde(default = "default_policy_pages")]
+        max_pages: u8,
     },
     ShowPolicy {
         id: Option<String>,
@@ -95,11 +97,17 @@ pub enum PolicyDisposition {
 pub struct DirectoryPolicyView {
     pub id: String,
     pub interval_ms: i64,
+    #[serde(default = "default_policy_pages")]
+    pub max_pages: u8,
     pub revision: i64,
     pub updated_ms: i64,
     pub next_due_ms: i64,
     pub request: RefreshRequest,
     pub last_refresh: Option<RefreshStatus>,
+}
+
+const fn default_policy_pages() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,11 +235,13 @@ fn apply_listing(store: &mut Store, command: DirectoryOperation) -> Result<Snaps
             id,
             request,
             interval_ms,
+            max_pages,
         } => {
             let draft = PolicyDraft {
                 id,
                 request,
                 interval_ms,
+                max_pages,
             };
             let saved = store.save_directory_policy_at(&draft, crate::storage::now_ms()?)?;
             (Some(map_save(saved)), None)
@@ -316,6 +326,7 @@ fn policy_view(record: DirectoryPolicyRecord) -> DirectoryPolicyView {
     DirectoryPolicyView {
         id: record.id,
         interval_ms: record.interval_ms,
+        max_pages: record.max_pages,
         revision: record.revision,
         updated_ms: record.updated_ms,
         next_due_ms: record.next_due_ms,

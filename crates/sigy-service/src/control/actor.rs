@@ -32,6 +32,7 @@ mod monitor;
 mod playlist;
 mod podcast;
 mod retained;
+mod source_maintenance;
 mod task;
 
 pub(super) enum Message {
@@ -62,7 +63,12 @@ pub(super) enum Message {
     },
     DirectoryFinished {
         id: String,
+        max_pages: u8,
         result: Result<crate::discovery::RefreshBatch>,
+    },
+    ValidationFinished {
+        id: String,
+        result: Result<crate::storage::source_maintenance::ValidationSuccess>,
     },
     PlaylistFinished {
         id: String,
@@ -140,6 +146,7 @@ struct Actor {
     click_worker: Option<Worker>,
     podcast_worker: Option<Worker>,
     text_worker: Option<Worker>,
+    validation_worker: Option<Worker>,
     pool: analysis::Pool,
     listen_workers: HashMap<String, LiveListen>,
     retained_workers: HashMap<String, retained::LiveRetained>,
@@ -195,6 +202,21 @@ impl Actor {
                 self.start_playlist(&id, &revision_id)?;
                 Operation::Playlist {
                     command: super::PlaylistOperation::Status { id },
+                }
+            }
+            Operation::SourceMaintenance {
+                command:
+                    super::SourceMaintenanceOperation::Validate {
+                        id,
+                        revision_id,
+                        max_bytes,
+                        max_ms,
+                        decode_check,
+                    },
+            } => {
+                self.start_source_validation(&id, &revision_id, max_bytes, max_ms, decode_check)?;
+                Operation::SourceMaintenance {
+                    command: super::SourceMaintenanceOperation::ValidationStatus { id },
                 }
             }
             Operation::Podcast { command }
@@ -667,7 +689,7 @@ impl Actor {
         let Some(due) = self.library.store().due_directory_policy(now)? else {
             return Ok(());
         };
-        match self.start_directory(&due.id, due.request) {
+        match self.start_directory_pages(&due.id, due.request, due.max_pages) {
             Ok(())
             | Err(
                 Error::DirectoryRefreshRate
@@ -898,6 +920,9 @@ impl Actor {
         if let Some(worker) = &self.text_worker {
             worker.stop.send_replace(true);
         }
+        if let Some(worker) = &self.validation_worker {
+            worker.stop.send_replace(true);
+        }
         for session in self.listen_workers.values() {
             session.worker.stop.send_replace(true);
         }
@@ -915,6 +940,7 @@ impl Actor {
             && self.click_worker.is_none()
             && self.podcast_worker.is_none()
             && self.text_worker.is_none()
+            && self.validation_worker.is_none()
             && self.pool.is_empty()
     }
 }
@@ -947,6 +973,7 @@ pub(super) fn spawn(
         click_worker: None,
         podcast_worker: None,
         text_worker: None,
+        validation_worker: None,
         pool: analysis::Pool::new(crate::storage::job_pool::lease_owner(
             crate::storage::now_ms()?,
         )),
@@ -1009,71 +1036,6 @@ fn dispatch(
     started: Instant,
 ) {
     match message {
-        Message::RetainedReady {
-            id,
-            generation,
-            nonce,
-        } => {
-            let failed = actor.ready_retained(&id, generation, nonce).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::RetainedFinished {
-            id,
-            generation,
-            result,
-        } => {
-            let failed = actor.finish_retained(&id, generation, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::AnalysisFinished {
-            id,
-            generation,
-            result,
-        } => {
-            let failed = actor.finish_verification(&id, generation, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::RecognitionFinished {
-            id,
-            generation,
-            result,
-        } => {
-            let failed = actor.finish_recognition(&id, generation, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::TranslationFinished {
-            id,
-            generation,
-            result,
-        } => {
-            let failed = actor.finish_translation(&id, generation, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::DirectoryFinished { id, result } => {
-            let failed = actor.finish_directory(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::PlaylistFinished { id, result } => {
-            let failed = actor.finish_playlist(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::ClickFinished { id, result } => {
-            let failed = actor.finish_click(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::PodcastFinished { id, result } => {
-            let failed = actor.finish_podcast(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::PublisherTextFinished { id, result } => {
-            let failed = actor.finish_publisher_text(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
-        Message::ListenReady { id, nonce, format } => actor.ready_listen(&id, nonce, format),
-        Message::ListenFinished { id, result } => {
-            let failed = actor.finish_listen(&id, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
         Message::Sweep => {
             let failed = !*stopped && recordings::prune(&mut actor.library).is_err();
             mark_failed(actor, stopping, stopped, failed);
@@ -1087,14 +1049,6 @@ fn dispatch(
             *shutdown = true;
             actor.stop();
         }
-        Message::Finished {
-            id,
-            generation,
-            result,
-        } => {
-            let failed = actor.finish(&id, generation, result).is_err();
-            mark_failed(actor, stopping, stopped, failed);
-        }
         Message::Segment {
             token,
             action,
@@ -1105,6 +1059,69 @@ fn dispatch(
         Message::Request { operation, reply } => {
             answer(actor, operation, reply, stopping, stopped, started);
         }
+        worker_event => {
+            let failed = dispatch_worker_event(actor, worker_event);
+            mark_failed(actor, stopping, stopped, failed);
+        }
+    }
+}
+
+fn dispatch_worker_event(actor: &mut Actor, message: Message) -> bool {
+    match message {
+        Message::RetainedReady {
+            id,
+            generation,
+            nonce,
+        } => actor.ready_retained(&id, generation, nonce).is_err(),
+        Message::RetainedFinished {
+            id,
+            generation,
+            result,
+        } => actor.finish_retained(&id, generation, result).is_err(),
+        Message::AnalysisFinished {
+            id,
+            generation,
+            result,
+        } => actor.finish_verification(&id, generation, result).is_err(),
+        Message::RecognitionFinished {
+            id,
+            generation,
+            result,
+        } => actor.finish_recognition(&id, generation, result).is_err(),
+        Message::TranslationFinished {
+            id,
+            generation,
+            result,
+        } => actor.finish_translation(&id, generation, result).is_err(),
+        Message::DirectoryFinished {
+            id,
+            max_pages,
+            result,
+        } => actor.finish_directory(&id, max_pages, result).is_err(),
+        Message::ValidationFinished { id, result } => {
+            actor.finish_source_validation(&id, result).is_err()
+        }
+        Message::PlaylistFinished { id, result } => actor.finish_playlist(&id, result).is_err(),
+        Message::ClickFinished { id, result } => actor.finish_click(&id, result).is_err(),
+        Message::PodcastFinished { id, result } => actor.finish_podcast(&id, result).is_err(),
+        Message::PublisherTextFinished { id, result } => {
+            actor.finish_publisher_text(&id, result).is_err()
+        }
+        Message::ListenReady { id, nonce, format } => {
+            actor.ready_listen(&id, nonce, format);
+            false
+        }
+        Message::ListenFinished { id, result } => actor.finish_listen(&id, result).is_err(),
+        Message::Finished {
+            id,
+            generation,
+            result,
+        } => actor.finish(&id, generation, result).is_err(),
+        Message::Sweep
+        | Message::Schedules
+        | Message::Shutdown
+        | Message::Segment { .. }
+        | Message::Request { .. } => false,
     }
 }
 

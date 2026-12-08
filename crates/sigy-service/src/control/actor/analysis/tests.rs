@@ -92,6 +92,7 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         click_worker: None,
         podcast_worker: None,
         text_worker: None,
+        validation_worker: None,
         pool: super::Pool::new("local-test".into()),
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),

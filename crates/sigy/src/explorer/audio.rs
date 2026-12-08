@@ -27,6 +27,13 @@ enum Start {
         start_us: u64,
         end_us: u64,
     },
+    Range {
+        id: String,
+        request: String,
+        start_us: u64,
+        first_end_us: u64,
+        range_end_us: u64,
+    },
     Latest {
         id: String,
         request: String,
@@ -41,7 +48,23 @@ struct Admission {
     recording: String,
     origin_us: u64,
     end_us: Option<u64>,
+    /// Multi-segment range ceiling (DV-02). When `Some(limit)` exceeds the active
+    /// segment's end, handoff chains across contiguous sealed segments up to `limit`.
+    range_end_us: Option<u64>,
+    cited: bool,
     request: String,
+}
+
+enum PrefetchOutcome {
+    Ready { generation: u64 },
+    Fallback,
+}
+
+struct PrefetchSlot {
+    target: super::prefetch::PrefetchTarget,
+    request: String,
+    generation: Option<u64>,
+    pending: Option<tokio::sync::oneshot::Receiver<PrefetchOutcome>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -68,6 +91,7 @@ impl Start {
             Self::Recording { request, .. }
             | Self::Finding { request, .. }
             | Self::Interval { request, .. }
+            | Self::Range { request, .. }
             | Self::Latest { request, .. } => Some(request),
         }
     }
@@ -89,12 +113,14 @@ pub(super) struct Audio {
     /// Request that already produced one handoff outcome. A later request can continue.
     explained: Option<String>,
     follow: super::follow::Slot,
+    prefetch: Option<PrefetchSlot>,
 }
 
 impl Audio {
     pub(super) fn poll(&mut self, directory: &Path, model: &mut Explorer) {
         self.live.poll(model);
         self.retained.poll(model);
+        self.poll_prefetch(model);
         self.settle_hold(directory, model);
         self.recover_seek(model);
         self.recover_handoff(model);
@@ -111,9 +137,234 @@ impl Audio {
         self.follow.request(runtime, directory);
     }
 
+    pub(super) fn maybe_arm_prefetch(
+        &mut self,
+        runtime: &Runtime,
+        directory: &Path,
+        model: &mut Explorer,
+    ) {
+        let Some(admission) = self.admission.as_ref() else {
+            return;
+        };
+        let Some(chart) = model.recording_seal(&admission.recording) else {
+            return;
+        };
+        let eligibility = if admission.cited {
+            super::prefetch::PrefetchEligibility::Cited
+        } else if self.live.occupied() {
+            super::prefetch::PrefetchEligibility::LiveOccupied
+        } else if self.hold.is_some() {
+            super::prefetch::PrefetchEligibility::HoldActive
+        } else if self.retained.stop_requested() {
+            super::prefetch::PrefetchEligibility::Stopping
+        } else if self.prefetch.is_some() {
+            super::prefetch::PrefetchEligibility::AlreadyPrefetched
+        } else {
+            super::prefetch::PrefetchEligibility::Ready
+        };
+        let decision = super::prefetch::decide(&super::prefetch::PrefetchInput {
+            recording: &admission.recording,
+            origin_us: admission.origin_us,
+            segment_end_us: self.retained.segment_bound().map(|b| b.end_us),
+            range_end_us: admission.range_end_us,
+            decoder_us: model.decoder_output_us(),
+            eligibility,
+            chart,
+        });
+        let super::prefetch::PrefetchDecision::Arm(target) = decision else {
+            return;
+        };
+        let Some(request_id) = model.allocate_retained() else {
+            return;
+        };
+        let op = match target.end_us {
+            Some(end_us) => sigy_service::control::RetainedOperation::StartRange {
+                id: request_id.clone(),
+                recording_id: target.recording.clone(),
+                seek_us: target.start_us,
+                end_us,
+            },
+            None => sigy_service::control::RetainedOperation::Start {
+                id: request_id.clone(),
+                recording_id: target.recording.clone(),
+                seek_us: target.start_us,
+            },
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let dir = directory.to_path_buf();
+        runtime.spawn(async move {
+            let outcome = match sigy_service::control::request(
+                &dir,
+                sigy_service::control::Operation::Retained { command: op },
+            )
+            .await
+            {
+                Ok(snapshot) => {
+                    if let Some(generation) = snapshot
+                        .retained
+                        .and_then(|page| page.entries.first().map(|entry| entry.spec.generation))
+                    {
+                        PrefetchOutcome::Ready { generation }
+                    } else {
+                        PrefetchOutcome::Fallback
+                    }
+                }
+                Err(_) => PrefetchOutcome::Fallback,
+            };
+            let _ = tx.send(outcome);
+        });
+        model.set_prefetch_status(Some(format!(
+            "arming next sealed segment at {} us",
+            target.start_us
+        )));
+        self.prefetch = Some(PrefetchSlot {
+            target,
+            request: request_id,
+            generation: None,
+            pending: Some(rx),
+        });
+    }
+
+    fn poll_prefetch(&mut self, model: &mut Explorer) {
+        let Some(slot) = self.prefetch.as_mut() else {
+            return;
+        };
+        let Some(rx) = slot.pending.as_mut() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(PrefetchOutcome::Ready { generation }) => {
+                slot.generation = Some(generation);
+                slot.pending = None;
+                model.set_prefetch_status(Some(format!(
+                    "ready: next sealed segment {} us (1-segment cap)",
+                    slot.target.start_us
+                )));
+            }
+            Ok(PrefetchOutcome::Fallback)
+            | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.prefetch = None;
+                model.set_prefetch_status(Some(
+                    "fallback to standard handoff (host envelope or reader limit)".into(),
+                ));
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+        }
+    }
+
+    fn cancel_prefetch(&mut self, runtime: &Runtime, directory: &Path, model: &mut Explorer) {
+        let Some(slot) = self.prefetch.take() else {
+            return;
+        };
+        model.set_prefetch_status(None);
+        let dir = directory.to_path_buf();
+        let request = slot.request;
+        let generation = slot.generation;
+        let pending = slot.pending;
+        runtime.spawn(async move {
+            let resolved_gen = if let Some(g) = generation {
+                Some(g)
+            } else if let Some(rx) = pending {
+                match rx.await {
+                    Ok(PrefetchOutcome::Ready { generation }) => Some(generation),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(generation) = resolved_gen {
+                let _ = sigy_service::control::request(
+                    &dir,
+                    sigy_service::control::Operation::Retained {
+                        command: sigy_service::control::RetainedOperation::Stop {
+                            id: request,
+                            generation,
+                        },
+                    },
+                )
+                .await;
+            }
+        });
+    }
+
     #[cfg(test)]
     pub(super) fn live_mut(&mut self) -> &mut Player {
         &mut self.live
+    }
+
+    fn start_retained(
+        &mut self,
+        start: Start,
+        request: &str,
+        runtime: &Runtime,
+        directory: &Path,
+        model: &mut Explorer,
+    ) {
+        self.cancel_prefetch(runtime, directory, model);
+        self.end_hold(model);
+        model.begin_retained(request);
+        self.enqueue(start, runtime, directory, model);
+    }
+
+    fn retained_start(effect: &Effect) -> Option<(Start, &str)> {
+        match effect {
+            Effect::PlayRecording { id, request } => Some((
+                Start::Recording {
+                    id: id.clone(),
+                    request: request.clone(),
+                },
+                request.as_str(),
+            )),
+            Effect::PlayFinding {
+                monitor,
+                finding,
+                request,
+                recording,
+                start_us,
+                end_us,
+            } => Some((
+                Start::Finding {
+                    monitor: monitor.clone(),
+                    finding: finding.clone(),
+                    request: request.clone(),
+                    recording: recording.clone(),
+                    start_us: *start_us,
+                    end_us: *end_us,
+                },
+                request.as_str(),
+            )),
+            Effect::PlayInterval {
+                id,
+                request,
+                start_us,
+                end_us,
+            } => Some((
+                Start::Interval {
+                    id: id.clone(),
+                    request: request.clone(),
+                    start_us: *start_us,
+                    end_us: *end_us,
+                },
+                request.as_str(),
+            )),
+            Effect::PlayRange {
+                id,
+                request,
+                start_us,
+                first_end_us,
+                range_end_us,
+            } => Some((
+                Start::Range {
+                    id: id.clone(),
+                    request: request.clone(),
+                    start_us: *start_us,
+                    first_end_us: *first_end_us,
+                    range_end_us: *range_end_us,
+                },
+                request.as_str(),
+            )),
+            _ => None,
+        }
     }
 
     pub(super) fn apply(
@@ -123,67 +374,15 @@ impl Audio {
         model: &mut Explorer,
         effect: &Effect,
     ) {
+        if let Some((start, request)) = Self::retained_start(effect) {
+            self.start_retained(start, request, runtime, directory, model);
+            return;
+        }
         match effect {
             Effect::Play { station } => {
+                self.cancel_prefetch(runtime, directory, model);
                 self.end_hold(model);
                 self.enqueue(Start::Station(station.clone()), runtime, directory, model);
-            }
-            Effect::PlayRecording { id, request } => {
-                self.end_hold(model);
-                model.begin_retained(request);
-                self.enqueue(
-                    Start::Recording {
-                        id: id.clone(),
-                        request: request.clone(),
-                    },
-                    runtime,
-                    directory,
-                    model,
-                );
-            }
-            Effect::PlayFinding {
-                monitor,
-                finding,
-                request,
-                recording,
-                start_us,
-                end_us,
-            } => {
-                self.end_hold(model);
-                model.begin_retained(request);
-                self.enqueue(
-                    Start::Finding {
-                        monitor: monitor.clone(),
-                        finding: finding.clone(),
-                        request: request.clone(),
-                        recording: recording.clone(),
-                        start_us: *start_us,
-                        end_us: *end_us,
-                    },
-                    runtime,
-                    directory,
-                    model,
-                );
-            }
-            Effect::PlayInterval {
-                id,
-                request,
-                start_us,
-                end_us,
-            } => {
-                self.end_hold(model);
-                model.begin_retained(request);
-                self.enqueue(
-                    Start::Interval {
-                        id: id.clone(),
-                        request: request.clone(),
-                        start_us: *start_us,
-                        end_us: *end_us,
-                    },
-                    runtime,
-                    directory,
-                    model,
-                );
             }
             Effect::PlayLatest {
                 id,
@@ -194,7 +393,11 @@ impl Audio {
             Effect::SeekRetained { forward } => self.nudge(runtime, directory, model, *forward),
             Effect::StopListen => self.stop(true, runtime, directory, model),
             Effect::StopRetained => self.stop(false, runtime, directory, model),
-            Effect::None
+            Effect::PlayRecording { .. }
+            | Effect::PlayFinding { .. }
+            | Effect::PlayInterval { .. }
+            | Effect::PlayRange { .. }
+            | Effect::None
             | Effect::Detach
             | Effect::LinkedContext { .. }
             | Effect::Search(_)
@@ -244,6 +447,7 @@ impl Audio {
         directory: &Path,
         model: &mut Explorer,
     ) -> bool {
+        self.cancel_prefetch(runtime, directory, model);
         self.end_hold(model);
         let discarded_start = self.queued.take();
         if let Some(request) = discarded_start.as_ref().and_then(Start::request_id) {
@@ -335,6 +539,15 @@ impl Audio {
             } => self
                 .retained
                 .start_file(directory, id, request, *start_us, Some(*end_us)),
+            Start::Range {
+                id,
+                request,
+                start_us,
+                first_end_us,
+                ..
+            } => self
+                .retained
+                .start_file(directory, id, request, *start_us, Some(*first_end_us)),
             Start::Latest {
                 id,
                 request,
@@ -381,6 +594,7 @@ impl Audio {
         directory: &Path,
         model: &mut Explorer,
     ) {
+        self.cancel_prefetch(runtime, directory, model);
         let paused = self
             .hold
             .as_ref()
@@ -466,6 +680,7 @@ impl Audio {
         model: &mut Explorer,
         at_us: u64,
     ) {
+        self.cancel_prefetch(runtime, directory, model);
         self.discard_queued(model);
         self.hold = Some(Hold {
             at_us,
@@ -557,6 +772,7 @@ impl Audio {
         fallback_us: u64,
         target_us: u64,
     ) {
+        self.cancel_prefetch(runtime, directory, model);
         self.discard_queued(model);
         self.seek_attempt = None;
         self.handoff_attempt = None;
@@ -600,6 +816,8 @@ impl Audio {
         };
         let recording = admission.recording.clone();
         let end_us = admission.end_us;
+        let range_end_us = admission.range_end_us;
+        let cited = admission.cited;
         let Some(request) = model.allocate_retained() else {
             self.park(
                 model,
@@ -620,6 +838,8 @@ impl Audio {
                     recording,
                     origin_us: target_us,
                     end_us,
+                    range_end_us,
+                    cited,
                     request: request.clone(),
                 });
                 self.seek_attempt = Some(SeekAttempt {
@@ -729,6 +949,8 @@ impl Audio {
         let Some(request) = model.allocate_retained() else {
             return;
         };
+        let range_end_us = self.admission.as_ref().and_then(|item| item.range_end_us);
+        let cited = self.admission.as_ref().is_some_and(|item| item.cited);
         match self
             .retained
             .start_file(directory, &recording, &request, seek_us, end_us)
@@ -739,6 +961,8 @@ impl Audio {
                     recording,
                     origin_us: seek_us,
                     end_us,
+                    range_end_us,
+                    cited,
                     request: request.clone(),
                 });
                 model.begin_retained(&request);
@@ -847,6 +1071,20 @@ impl Audio {
             return;
         };
         let recording = admission.recording.clone();
+        let range_end_us = admission.range_end_us;
+        let next_end_us = range_end_us.map(|limit| {
+            let seg_end = model
+                .recording_seal(&recording)
+                .and_then(|chart| {
+                    chart
+                        .intervals
+                        .iter()
+                        .find(|i| i.decoded_start_us == target_us)
+                        .map(|i| i.decoded_end_us)
+                })
+                .unwrap_or(limit);
+            limit.min(seg_end)
+        });
         let Some(request) = model.allocate_retained() else {
             self.park(
                 model,
@@ -859,14 +1097,16 @@ impl Audio {
         };
         match self
             .retained
-            .start_file(directory, &recording, &request, target_us, None)
+            .start_file(directory, &recording, &request, target_us, next_end_us)
         {
             Ok(()) => {
                 self.hold = None;
                 self.admission = Some(Admission {
                     recording,
                     origin_us: target_us,
-                    end_us: None,
+                    end_us: next_end_us,
+                    range_end_us,
+                    cited: false,
                     request: request.clone(),
                 });
                 self.seek_attempt = None;
@@ -906,6 +1146,12 @@ impl Audio {
         let bound = self.retained.segment_bound();
         let stop_requested = self.retained.stop_requested();
         let excerpt = bound.is_some_and(|item| item.excerpt);
+        let range_continues = self.admission.as_ref().is_some_and(|item| {
+            !item.cited
+                && item
+                    .range_end_us
+                    .is_some_and(|limit| bound.is_some_and(|b| b.end_us < limit))
+        });
         let block = if live_occupied {
             super::handoff::Block::Live
         } else if stop_requested {
@@ -914,7 +1160,7 @@ impl Audio {
             super::handoff::Block::Untracked
         } else if stale {
             super::handoff::Block::Stale
-        } else if cited || excerpt {
+        } else if (cited || excerpt) && !range_continues {
             super::handoff::Block::Cited
         } else {
             super::handoff::Block::None
@@ -947,6 +1193,8 @@ impl Audio {
                 recording: id.clone(),
                 origin_us: 0,
                 end_us: None,
+                range_end_us: None,
+                cited: false,
                 request: request.clone(),
             }),
             Start::Finding {
@@ -959,6 +1207,8 @@ impl Audio {
                 recording: recording.clone(),
                 origin_us: *start_us,
                 end_us: Some(*end_us),
+                range_end_us: None,
+                cited: true,
                 request: request.clone(),
             }),
             Start::Interval {
@@ -970,6 +1220,22 @@ impl Audio {
                 recording: id.clone(),
                 origin_us: *start_us,
                 end_us: Some(*end_us),
+                range_end_us: None,
+                cited: true,
+                request: request.clone(),
+            }),
+            Start::Range {
+                id,
+                request,
+                start_us,
+                first_end_us,
+                range_end_us,
+            } => Some(Admission {
+                recording: id.clone(),
+                origin_us: *start_us,
+                end_us: Some(*first_end_us),
+                range_end_us: Some(*range_end_us),
+                cited: false,
                 request: request.clone(),
             }),
             Start::Latest {
@@ -980,6 +1246,8 @@ impl Audio {
                 recording: id.clone(),
                 origin_us: *start_us,
                 end_us: None,
+                range_end_us: None,
+                cited: false,
                 request: request.clone(),
             }),
         };
@@ -1011,6 +1279,8 @@ mod tests {
             recording: "rec".into(),
             origin_us,
             end_us,
+            range_end_us: None,
+            cited: end_us.is_some(),
             request: "reader-1".into(),
         }
     }

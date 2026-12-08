@@ -106,11 +106,13 @@ impl Store {
             }
             recordings.push(self.linked_recording(&recording, revision)?);
         }
+        let latest_validation = self.latest_source_validation(revision)?;
         Ok(LinkedSource {
             source: source.into(),
             registered_station,
             recordings,
             more_recordings,
+            latest_validation,
         })
     }
 

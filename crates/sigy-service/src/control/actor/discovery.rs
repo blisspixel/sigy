@@ -6,6 +6,15 @@ use crate::{
 
 impl Actor {
     pub(super) fn start_directory(&mut self, id: &str, request: RefreshRequest) -> Result<()> {
+        self.start_directory_pages(id, request, 1)
+    }
+
+    pub(super) fn start_directory_pages(
+        &mut self,
+        id: &str,
+        request: RefreshRequest,
+        max_pages: u8,
+    ) -> Result<()> {
         if !self.library.store_mut().begin_refresh(id, &request)? {
             return Ok(());
         }
@@ -16,10 +25,14 @@ impl Actor {
                 tokio::select! {
                     biased;
                     _ = stop.changed() => Err(Error::Acquisition("directory refresh stopped")),
-                    result = radio_browser::refresh(&acquirer, &request) => result,
+                    result = radio_browser::refresh_pages(&acquirer, &request, max_pages) => result,
                 }
             },
-            move |result| Message::DirectoryFinished { id, result },
+            move |result| Message::DirectoryFinished {
+                id,
+                max_pages,
+                result,
+            },
         )?);
         Ok(())
     }
@@ -27,10 +40,15 @@ impl Actor {
     pub(super) fn finish_directory(
         &mut self,
         id: &str,
+        max_pages: u8,
         result: Result<RefreshBatch>,
     ) -> Result<()> {
         self.directory_worker.take();
-        match result.and_then(|batch| self.library.store_mut().finish_refresh(id, batch)) {
+        match result.and_then(|batch| {
+            self.library
+                .store_mut()
+                .finish_refresh_pages(id, batch, max_pages)
+        }) {
             Ok(()) => Ok(()),
             Err(error) => self.library.store_mut().fail_refresh(id, &error),
         }

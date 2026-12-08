@@ -198,6 +198,7 @@ async fn empty_cache_uses_service_operation_without_network_or_mutations() -> Te
             name: "news".into(),
             tag: "talk".into(),
             healthy_only: true,
+            near: None,
         },
         None,
     )?;

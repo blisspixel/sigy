@@ -464,6 +464,17 @@ impl Explorer {
                 effect: INTERVAL_EFFECT,
                 buttons: PLAY_BUTTONS,
             },
+            PendingPlay::Range {
+                id,
+                start_us,
+                range_end_us,
+                ..
+            } => DialogCopy {
+                title: "Play",
+                target: format!("{} [{start_us}, {range_end_us})", sanitize(id, 64)),
+                effect: INTERVAL_EFFECT,
+                buttons: PLAY_BUTTONS,
+            },
             PendingPlay::Latest { id, start_us } => DialogCopy {
                 title: "Play",
                 target: format!("{} from {start_us}", sanitize(id, 64)),

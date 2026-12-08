@@ -260,6 +260,18 @@ fn source_missing(command: &SourceCommand) -> (String, &'static str) {
         SourceCommand::Playlist {
             command: PlaylistCommand::Status { id } | PlaylistCommand::Accept { id, .. },
         } => (named("playlist request", id), ""),
+        SourceCommand::Validate { revision, .. } => {
+            (named("registered source revision", revision), "source list")
+        }
+        SourceCommand::ValidationStatus { id } => (named("source validation", id), ""),
+        SourceCommand::Repair { command } => match command {
+            crate::sources::RepairCommand::Propose { parent, .. } => {
+                (named("registered source revision", parent), "source list")
+            }
+            crate::sources::RepairCommand::Accept { id, .. }
+            | crate::sources::RepairCommand::Reject { id, .. }
+            | crate::sources::RepairCommand::Status { id } => (named("source repair", id), ""),
+        },
         SourceCommand::Add { .. } | SourceCommand::List { .. } => {
             ("the named source was not found".into(), "source list")
         }

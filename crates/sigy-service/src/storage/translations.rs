@@ -906,6 +906,7 @@ pub(crate) fn revert_057_for_tests(connection: &Connection) -> Result<()> {
     fn reverse(pairs: &[(&'static str, &'static str)]) -> Vec<(&'static str, &'static str)> {
         pairs.iter().map(|(old, new)| (*new, *old)).collect()
     }
+    super::source_maintenance::revert_058_for_tests(connection)?;
     let has_targets: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('translation_profiles') WHERE name = 'targets')",
         [],

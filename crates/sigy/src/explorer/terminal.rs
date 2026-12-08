@@ -120,6 +120,7 @@ fn run_loop_with_audio<D: Driver>(
         if clock_tick.elapsed() >= Duration::from_secs(1) {
             context.model.tick_clock(super::now_ms()?);
             audio.request_status(context.runtime, context.directory);
+            audio.maybe_arm_prefetch(context.runtime, context.directory, context.model);
             clock_tick = std::time::Instant::now();
         }
         if context.model.take_dirty() {

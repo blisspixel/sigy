@@ -22,6 +22,8 @@ pub struct OrderedStationPage {
     pub favorite_ids: Vec<String>,
     pub next_after: Option<String>,
     pub catalog: DirectoryCatalog,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_coordinates_count: Option<u32>,
 }
 
 /// One uniform pick from the complete eligible portion of the partial local cache.

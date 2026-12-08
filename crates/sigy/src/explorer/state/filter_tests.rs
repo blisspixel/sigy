@@ -370,6 +370,7 @@ fn empty_state_command_preserves_filters_unicode_and_the_exact_library()
             tag: "jazz".into(),
             language: "french".into(),
             healthy_only: true,
+            near: None,
         },
         Some("custom library's desk"),
     )?;

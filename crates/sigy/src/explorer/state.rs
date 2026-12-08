@@ -492,6 +492,12 @@ enum PendingPlay {
         start_us: u64,
         end_us: u64,
     },
+    Range {
+        id: String,
+        start_us: u64,
+        first_end_us: u64,
+        range_end_us: u64,
+    },
     Latest {
         id: String,
         start_us: u64,
@@ -540,6 +546,14 @@ pub enum Effect {
         request: String,
         start_us: u64,
         end_us: u64,
+    },
+    /// Play a free-form retained range across one or more contiguous sealed segments (DV-02).
+    PlayRange {
+        id: String,
+        request: String,
+        start_us: u64,
+        first_end_us: u64,
+        range_end_us: u64,
     },
     /// Play the newest sealed interval on the loaded map. No end is stored.
     PlayLatest {
@@ -653,6 +667,10 @@ pub struct Explorer {
     play_confirmation: Option<PendingPlay>,
     protect_confirmation: Option<PendingProtect>,
     pub(super) context: Option<super::context::StationContext>,
+    pub(super) place_picker: Option<super::place::PlacePicker>,
+    pub(super) range_editor: Option<super::range::RangeEditor>,
+    pub(super) place_label: Option<String>,
+    prefetch_status: Option<String>,
     context_generation: u64,
     focus: Focus,
     workspace: Workspace,
@@ -766,6 +784,10 @@ impl Explorer {
             play_confirmation: None,
             protect_confirmation: None,
             context: None,
+            place_picker: None,
+            range_editor: None,
+            place_label: None,
+            prefetch_status: None,
             context_generation: 0,
             focus: Focus::Results,
             workspace: Workspace::Explore,
@@ -1379,7 +1401,29 @@ impl Explorer {
         self.focus == Focus::Search
             || self.search.editing_filters()
             || self.search.picker.is_some()
+            || self.place_picker.is_some()
+            || self.range_editor.is_some()
             || self.findings.editing()
+    }
+
+    #[must_use]
+    pub(super) fn prefetch_status(&self) -> Option<&str> {
+        self.prefetch_status.as_deref()
+    }
+
+    pub(super) fn set_prefetch_status(&mut self, status: Option<String>) {
+        if self.prefetch_status != status {
+            self.prefetch_status = status;
+            self.draw = Draw::Needed;
+        }
+    }
+
+    #[must_use]
+    pub(super) fn recording_seal(&self, id: &str) -> Option<&SealMap> {
+        self.recordings
+            .iter()
+            .find(|recording| recording.id == id)
+            .map(|recording| &recording.seal)
     }
 
     pub(super) fn search_is_current(&self, generation: u64) -> bool {
@@ -1461,6 +1505,12 @@ impl Explorer {
         }
         if self.at_home() {
             return self.home_key(&key);
+        }
+        if self.place_picker.is_some() {
+            return self.handle_place_picker(key);
+        }
+        if self.range_editor.is_some() {
+            return self.handle_range_editor(&key);
         }
         if !self.text_entry() && matches!(key, Key::Char('0')) {
             return self.go_home();
@@ -1658,6 +1708,26 @@ impl Explorer {
                     end_us,
                 }
             }
+            PendingPlay::Range {
+                id,
+                start_us,
+                first_end_us,
+                range_end_us,
+            } => {
+                let Some(request) = self.allocate_retained() else {
+                    return Effect::None;
+                };
+                self.note_message(&format!(
+                    "Starting retained range listen {request} [{start_us}, {range_end_us}). Capture keeps running."
+                ));
+                Effect::PlayRange {
+                    id,
+                    request,
+                    start_us,
+                    first_end_us,
+                    range_end_us,
+                }
+            }
             PendingPlay::Latest { id, start_us } => {
                 let Some(request) = self.allocate_retained() else {
                     return Effect::None;
@@ -1747,8 +1817,146 @@ impl Explorer {
             Key::Char('I') => Some(self.confirm_interval()),
             Key::Char('L') => Some(self.confirm_latest()),
             Key::Char('K') => Some(self.ask_protect()),
+            Key::Char('g') => Some(self.open_range_editor()),
             Key::Char('S') => Some(Effect::StopRetained),
             _ => None,
+        }
+    }
+
+    fn open_range_editor(&mut self) -> Effect {
+        let stored = self.selected_recording().map(|recording| {
+            (
+                recording.id.clone(),
+                recording.storage_state.clone(),
+                recording.seal.clone(),
+            )
+        });
+        let Some((id, storage, seal)) = stored else {
+            self.note_message("No selected recording. Range editor was not opened.");
+            return Effect::None;
+        };
+        if !matches!(storage.as_str(), "reserved" | "retained") {
+            self.note_message(super::interval::UNSTORED);
+            return Effect::None;
+        }
+        match super::range::RangeEditor::open(id, &seal, self.interval_index) {
+            Ok(editor) => {
+                self.range_editor = Some(editor);
+                self.note_message(
+                    "Editing free-form retained range. Tab switches start/end; P plays; K holds; Esc cancels.",
+                );
+            }
+            Err(refusal) => self.note_message(refusal.message()),
+        }
+        Effect::None
+    }
+
+    fn handle_place_picker(&mut self, key: Key) -> Effect {
+        let Some(mut picker) = self.place_picker.take() else {
+            return Effect::None;
+        };
+        match picker.handle(key) {
+            super::place::PlaceSelection::Continue => {
+                self.place_picker = Some(picker);
+                Effect::None
+            }
+            super::place::PlaceSelection::Cancel => {
+                self.note_message("Place picker closed. Active cache scope unchanged.");
+                Effect::None
+            }
+            super::place::PlaceSelection::Quit => Effect::Detach,
+            super::place::PlaceSelection::Clear => {
+                self.place_label = None;
+                self.search.draft.filter.near = None;
+                self.search.applied.filter.near = None;
+                self.note_message("Place radius filter cleared.");
+                self.submit_search(PageMove::First)
+            }
+            super::place::PlaceSelection::Chosen(chosen) => {
+                self.globe.center = (chosen.radius.center_lon(), chosen.radius.center_lat());
+                self.place_label = Some(chosen.label.clone());
+                self.search.draft.filter.near = Some(chosen.radius.clone());
+                self.search.applied.filter.near = Some(chosen.radius);
+                self.note_message(&format!(
+                    "Local cache radius set to {} (directory coordinates approximate). No refresh started.",
+                    chosen.label
+                ));
+                self.submit_search(PageMove::First)
+            }
+        }
+    }
+
+    fn handle_range_editor(&mut self, key: &Key) -> Effect {
+        let Some(mut editor) = self.range_editor.take() else {
+            return Effect::None;
+        };
+        match editor.handle(key) {
+            super::range::RangeAction::Continue => {
+                self.range_editor = Some(editor);
+                Effect::None
+            }
+            super::range::RangeAction::Cancel => {
+                self.note_message("Range editor closed. Capture keeps running.");
+                Effect::None
+            }
+            super::range::RangeAction::Quit => Effect::Detach,
+            super::range::RangeAction::Play { start_us, end_us } => {
+                let seal = self.recording_seal(&editor.recording_id).cloned();
+                let Some(seal) = seal else {
+                    self.note_message("Recording map unavailable. Nothing was started.");
+                    return Effect::None;
+                };
+                match super::range::plan_play(&seal, start_us, end_us) {
+                    Ok(plan) => {
+                        let first_end_us = plan.segments[0].end_us;
+                        self.play_confirmation = Some(PendingPlay::Range {
+                            id: editor.recording_id,
+                            start_us: plan.start_us,
+                            first_end_us,
+                            range_end_us: plan.end_us,
+                        });
+                        self.note_message(&format!(
+                            "Play retained range [{}, {}) across {} segment(s)? y confirms; n/Esc cancels. Capture keeps running.",
+                            plan.start_us,
+                            plan.end_us,
+                            plan.segments.len()
+                        ));
+                    }
+                    Err(refusal) => {
+                        self.range_editor = Some(editor);
+                        self.note_message(refusal.message());
+                    }
+                }
+                Effect::None
+            }
+            super::range::RangeAction::Hold { start_us, end_us } => {
+                let seal = self.recording_seal(&editor.recording_id).cloned();
+                let Some(seal) = seal else {
+                    self.note_message("Recording map unavailable. No hold recorded.");
+                    return Effect::None;
+                };
+                match super::range::plan_hold(&seal, start_us, end_us) {
+                    Ok(plan) => {
+                        self.protect_confirmation = Some(PendingProtect {
+                            id: editor.recording_id,
+                            start_us: plan.start_us,
+                            end_us: plan.end_us,
+                        });
+                        self.note_message(&format!(
+                            "Hold range [{}, {}) ({} segment(s), {} gap(s))? y confirms; n/Esc cancels. Capture keeps running.",
+                            plan.start_us,
+                            plan.end_us,
+                            plan.covered_segments,
+                            plan.intersecting_gaps
+                        ));
+                    }
+                    Err(refusal) => {
+                        self.range_editor = Some(editor);
+                        self.note_message(refusal.message());
+                    }
+                }
+                Effect::None
+            }
         }
     }
 
@@ -2126,6 +2334,32 @@ impl Explorer {
         Some(Effect::None)
     }
 
+    fn prompt_directory_fetch(&mut self) -> Effect {
+        if self.favorites_only() {
+            self.note_message("Favorites are local choices. v shows all matches before R fetches; f favorites a selected station.");
+        } else if self.search.pending() {
+            self.note_message(
+                "A search is pending. Wait for its result before requesting a directory page.",
+            );
+        } else {
+            self.fetch_confirmation = Some(self.search.applied.clone());
+            self.note_message(&format!(
+                "Fetch up to 100 directory rows for the applied filters? y confirms; n/Esc cancels. {}",
+                self.discovery_command()
+            ));
+        }
+        Effect::None
+    }
+
+    fn open_place_picker(&mut self) -> Effect {
+        self.place_picker = Some(super::place::PlacePicker::new(
+            self.search.applied.filter.country.clone(),
+            self.search.applied.filter.near.as_ref(),
+        ));
+        self.status = "Choosing a place from the offline reference. Enter applies radius to local cache; Esc cancels.".into();
+        Effect::None
+    }
+
     fn handle_browser(&mut self, key: &Key) -> Effect {
         if let Some(effect) = self.globe_results_arrow(key) {
             return effect;
@@ -2133,53 +2367,37 @@ impl Explorer {
         if let Some(effect) = self.listen_key(key) {
             return effect;
         }
+        let in_discovery = matches!(self.workspace, Workspace::Explore | Workspace::Globe);
         match key {
-            Key::Char('e') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
-                self.explore_random()
-            }
-            Key::Char('R') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
-                if self.favorites_only() {
-                    self.note_message("Favorites are local choices. v shows all matches before R fetches; f favorites a selected station.");
-                } else if self.search.pending() {
-                    self.note_message("A search is pending. Wait for its result before requesting a directory page.");
-                } else {
-                    self.fetch_confirmation = Some(self.search.applied.clone());
-                    self.note_message(&format!("Fetch up to 100 directory rows for the applied filters? y confirms; n/Esc cancels. {}", self.discovery_command()));
-                }
-                Effect::None
-            }
+            Key::Char('e') if in_discovery => self.explore_random(),
+            Key::Char('R') if in_discovery => self.prompt_directory_fetch(),
             Key::Char('q') | Key::Quit => Effect::Detach,
             Key::Char('/') => {
                 self.focus = Focus::Search;
                 self.search.begin(false);
                 Effect::None
             }
-            Key::Char('F') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
+            Key::Char('F') if in_discovery => {
                 self.focus = Focus::Search;
                 self.search.begin(true);
                 self.status =
                     "Editing cache filters. Enter applies; Esc discards the draft.".into();
                 Effect::None
             }
-            Key::Char('C') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
+            Key::Char('C') if in_discovery => {
                 self.focus = Focus::Search;
                 self.search.begin_countries();
                 self.status = "Choosing a country from the offline reference. Select, then Enter applies the draft.".into();
                 Effect::None
             }
-            Key::Char('x') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
+            Key::Char('G') if in_discovery => self.open_place_picker(),
+            Key::Char('x') if in_discovery => {
+                self.place_label = None;
                 self.search.reset();
                 self.submit_search(PageMove::First)
             }
-            Key::Tab => {
-                self.cycle_focus(true);
-                if self.focus == Focus::Search {
-                    self.search.begin(false);
-                }
-                Effect::None
-            }
-            Key::BackTab => {
-                self.cycle_focus(false);
+            Key::Tab | Key::BackTab => {
+                self.cycle_focus(*key == Key::Tab);
                 if self.focus == Focus::Search {
                     self.search.begin(false);
                 }
@@ -2190,7 +2408,7 @@ impl Explorer {
             Key::Up => self.move_selection(-1),
             Key::Down => self.move_selection(1),
             Key::Enter => {
-                if matches!(self.workspace, Workspace::Explore | Workspace::Globe) {
+                if in_discovery {
                     return self.open_context();
                 }
                 self.focus = Focus::Detail;
@@ -2199,11 +2417,11 @@ impl Explorer {
             Key::Char('v') => self.toggle_favorite_filter(),
             Key::Char('f') => self.toggle_favorite(),
             Key::Char('r') => self.reload(),
-            Key::Char('g') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
+            Key::Char('g') if in_discovery => {
                 self.search.draft = self.search.applied.clone();
                 self.submit_search(PageMove::First)
             }
-            Key::Char('i') if matches!(self.workspace, Workspace::Explore | Workspace::Globe) => {
+            Key::Char('i') if in_discovery => {
                 self.note_message("Enter inspects this station before linked history.");
                 Effect::None
             }
@@ -2212,10 +2430,8 @@ impl Explorer {
                 self.open_workspace(workspace_from_digit(*character))
             }
             Key::Escape | Key::Backspace | Key::Char('0') => {
-                if *key == Key::Char('0') {
-                    return self.go_home();
-                }
-                if self.workspace == Workspace::Globe && self.globe.zoomed {
+                if *key != Key::Char('0') && self.workspace == Workspace::Globe && self.globe.zoomed
+                {
                     self.globe.zoomed = false;
                     self.status = "Globe zoom restored.".into();
                     return Effect::None;
@@ -3589,6 +3805,7 @@ mod tests {
                 | Effect::PlayRecording { .. }
                 | Effect::PlayFinding { .. }
                 | Effect::PlayInterval { .. }
+                | Effect::PlayRange { .. }
                 | Effect::PlayLatest { .. }
                 | Effect::ProtectInterval { .. }
                 | Effect::HoldRetained
