@@ -518,3 +518,80 @@ pub(crate) fn check_free_space(library: &Library) -> Result<()> {
 pub(crate) fn limits(bytes: u64, seconds: u64) -> Result<AcquisitionLimits> {
     AcquisitionLimits::new(bytes, Duration::from_secs(seconds))
 }
+
+pub(crate) struct SourceValidationSpec<'a> {
+    pub library_dir: &'a Path,
+    pub source: &'a HttpSource,
+    pub decoder_executable: Option<&'a str>,
+    pub max_bytes: u64,
+    pub max_ms: u64,
+    pub decode_check: bool,
+}
+
+/// Bounded local stream validation through the shared HTTP acquirer (EX-04).
+/// Fetches at most `max_bytes` within `max_ms`, optionally verifies the already-fetched
+/// bytes with the configured `FFmpeg` decoder under `NativeAudioGroup` and `-protocol_whitelist pipe`,
+/// and never passes a source URL to `FFmpeg` or touches DVR quota.
+pub(crate) async fn validate_source(
+    acquirer: &HttpAcquirer,
+    spec: &SourceValidationSpec<'_>,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) -> Result<crate::storage::source_maintenance::ValidationSuccess> {
+    if spec.decode_check && spec.decoder_executable.is_none() {
+        return Err(Error::InvalidInput(
+            "configure a decoder before running a decode validation",
+        ));
+    }
+    let limits = AcquisitionLimits::new(spec.max_bytes, Duration::from_millis(spec.max_ms))?;
+    let download = acquirer.open_audio(spec.source, limits, &mut stop).await?;
+    let mut bytes = Vec::new();
+    let receipt = HttpAcquirer::copy_audio(download, &mut bytes, &mut stop).await?;
+    if receipt.bytes == 0 {
+        return Err(Error::Acquisition("validation received no audio bytes"));
+    }
+    let format = receipt.declared_content_type.format_name();
+    let media_type = receipt.declared_content_type.media_type();
+    let final_origin = receipt
+        .route
+        .last()
+        .map_or_else(|| spec.source.origin(), |hop| hop.origin.clone());
+    let decoded_microseconds = if let Some(executable) =
+        spec.decoder_executable.filter(|_| spec.decode_check)
+    {
+        let dir = control_directory(spec.library_dir)?;
+        let mut nonce = [0_u8; 8];
+        getrandom::fill(&mut nonce).map_err(|_| Error::Acquisition("validation temp entropy"))?;
+        let temp_path = dir.join(format!("validate-{}.tmp", hex(&nonce)));
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp_path).await?;
+        let write_result = async {
+            file.write_all(&bytes).await?;
+            file.flush().await?;
+            Ok::<(), std::io::Error>(())
+        }
+        .await;
+        drop(file);
+        if let Err(error) = write_result {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error.into());
+        }
+        let verified = decoder::verify(executable, &temp_path, format).await;
+        let _ = fs::remove_file(&temp_path);
+        Some(verified?)
+    } else {
+        None
+    };
+    Ok(crate::storage::source_maintenance::ValidationSuccess {
+        final_origin,
+        route: receipt.route,
+        declared_content_type: Some(media_type.to_owned()),
+        bytes_received: receipt.bytes,
+        decoded_microseconds,
+        format: Some(format.to_owned()),
+    })
+}

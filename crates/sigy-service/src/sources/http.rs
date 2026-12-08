@@ -129,6 +129,18 @@ impl AudioContentType {
             Self::MpegTs => "mpegts",
         }
     }
+
+    #[must_use]
+    pub const fn media_type(self) -> &'static str {
+        match self {
+            Self::Mpeg => "audio/mpeg",
+            Self::Aac => "audio/aac",
+            Self::Flac => "audio/flac",
+            Self::Ogg => "audio/ogg",
+            Self::Wave => "audio/wav",
+            Self::MpegTs => "video/mp2t",
+        }
+    }
 }
 
 /// Which declared media types a response may carry. Direct sources never accept a transport stream.

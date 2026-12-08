@@ -136,6 +136,7 @@ const G: &[Act] = &[Act::Char('g')];
 const SLASH: &[Act] = &[Act::Char('/')];
 const FILTERS: &[Act] = &[Act::Char('F')];
 const COUNTRY: &[Act] = &[Act::Char('C')];
+const PLACE: &[Act] = &[Act::Char('G')];
 const EXPLORE_KEY: &[Act] = &[Act::Char('e')];
 const FETCH: &[Act] = &[Act::Char('R')];
 const FAVORITE: &[Act] = &[Act::Char('f')];
@@ -578,6 +579,7 @@ fn explore() -> Vec<Action> {
             "  C country",
             Show::Always,
         ),
+        row(PLACE, "", Group::Find, "  G place radius", Show::Always),
         row(
             EXPLORE_KEY,
             "e explore",
@@ -839,6 +841,13 @@ fn recording_transport() -> Vec<Action> {
                 Show::Always,
             ),
             Slot::Interval,
+        ),
+        row(
+            G,
+            "",
+            Group::Listen,
+            "  g opens the free-form range editor",
+            Show::Always,
         ),
         space_row(),
         copy_row(),
@@ -1102,6 +1111,7 @@ fn globe() -> Vec<Action> {
         row(SLASH, "", Group::Find, "  / search", Show::Always),
         row(FILTERS, "", Group::Find, "  F filters", Show::Always),
         row(COUNTRY, "", Group::Find, "  C country", Show::Always),
+        row(PLACE, "", Group::Find, "  G place radius", Show::Always),
         row(EXPLORE_KEY, "", Group::Find, "  e explore", Show::Always),
         row(PAGE, "", Group::Move, "  n/p page", Show::Always),
         slot(

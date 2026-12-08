@@ -413,6 +413,14 @@ const TOOLS: &[Tool] = &[
         timeout: SHORT,
     },
     Tool {
+        name: "radio_places",
+        description: "Search the bundled offline major-city and capital reference or inspect per-territory coverage. Uses no network or library.",
+        hints: HINT_QUERY,
+        words: &["radio", "places"],
+        slots: RADIO_PLACES,
+        timeout: SHORT,
+    },
+    Tool {
         name: "radio_search",
         description: "Search the cached directory. This does not tune, record, or use the network.",
         hints: HINT_QUERY,
@@ -1181,6 +1189,39 @@ const PAGE: &[Slot] = &[
     count("limit", "--limit", 1, 32, "Page size."),
 ];
 
+const RADIO_PLACES: &[Slot] = &[
+    text(
+        "query",
+        "",
+        false,
+        "Place name substring or explicit geonames:<id>.",
+    ),
+    text(
+        "country",
+        "--country",
+        false,
+        "Optional country name or two-letter code to scope place candidates.",
+    ),
+    text(
+        "locale",
+        "--locale",
+        false,
+        "Display locale: en, fr, es, ar, hi, zh, pt, sw.",
+    ),
+    text_bound(
+        "after",
+        "--after",
+        false,
+        128,
+        "Continuation cursor returned by the previous place page.",
+    ),
+    flag(
+        "coverage",
+        "--coverage",
+        "Return the per-territory coverage manifest across all 257 CLDR codes.",
+    ),
+];
+
 const RADIO_SEARCH: &[Slot] = &[
     text("name", "--name", false, "Station name substring."),
     text(
@@ -1188,6 +1229,25 @@ const RADIO_SEARCH: &[Slot] = &[
         "--country",
         false,
         "Unique country name or raw two-letter code; ambiguous names require a code.",
+    ),
+    text(
+        "place",
+        "--place",
+        false,
+        "Unique place name or explicit geonames:<id> for local radius search.",
+    ),
+    text(
+        "near",
+        "--near",
+        false,
+        "Explicit WGS84 coordinates LAT,LON for local radius search.",
+    ),
+    count(
+        "radius_km",
+        "--radius-km",
+        1,
+        20_000,
+        "Radius in kilometers around --place or --near (1 to 20000).",
     ),
     text(
         "language",

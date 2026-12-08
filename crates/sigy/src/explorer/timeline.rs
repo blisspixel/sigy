@@ -57,6 +57,10 @@ impl Timeline {
             .fold(self.planned_us, u64::max)
     }
 
+    pub fn end_us(&self) -> u64 {
+        self.extent_us()
+    }
+
     pub fn summary(&self) -> String {
         let retained = self
             .intervals

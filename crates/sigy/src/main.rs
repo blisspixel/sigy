@@ -561,7 +561,13 @@ fn render_library_snapshot(
         analysis::render_job(stdout, job)?;
     } else if let Some(page) = &view.analysis {
         analysis::render(stdout, page, ink)?;
-    } else if view.playlist.is_some() || view.source_page.is_some() {
+    } else if view.source_maintenance.is_some()
+        || view.playlist.is_some()
+        || view.source_page.is_some()
+    {
+        if let Some(maintenance) = &view.source_maintenance {
+            sources::render_maintenance(stdout, maintenance)?;
+        }
         if let Some(playlist) = &view.playlist {
             sources::render_playlist(stdout, playlist)?;
         }

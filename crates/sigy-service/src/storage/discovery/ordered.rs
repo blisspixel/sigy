@@ -19,6 +19,10 @@ use std::io::{self, Write};
 
 const SELECT: &str = "SELECT d.id,d.metadata_json,d.endpoint,d.name_ordered,EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id) FROM directory_stations d WHERE d.provider='radio_browser' AND (d.name_ordered,d.id)>(?1,?2) AND instr(d.name_folded,?3)>0 AND (?4='' OR d.country=?4) AND (?5='' OR EXISTS(SELECT 1 FROM json_each(d.languages_folded) WHERE value=?5)) AND (?6='' OR EXISTS(SELECT 1 FROM json_each(d.tags_folded) WHERE value=?6)) AND (NOT ?7 OR d.healthy=1) AND (NOT ?8 OR EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id)) ORDER BY d.name_ordered,d.id LIMIT ?9";
 
+const SELECT_NEAR: &str = "SELECT d.id,d.metadata_json,d.endpoint,d.name_ordered,EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id),d.latitude,d.longitude FROM directory_stations d WHERE d.provider='radio_browser' AND (d.name_ordered,d.id)>(?1,?2) AND instr(d.name_folded,?3)>0 AND (?4='' OR d.country=?4) AND (?5='' OR EXISTS(SELECT 1 FROM json_each(d.languages_folded) WHERE value=?5)) AND (?6='' OR EXISTS(SELECT 1 FROM json_each(d.tags_folded) WHERE value=?6)) AND (NOT ?7 OR d.healthy=1) AND (NOT ?8 OR EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id)) AND d.latitude IS NOT NULL AND d.longitude IS NOT NULL AND d.latitude BETWEEN ?9 AND ?10 AND (NOT ?11 OR d.longitude BETWEEN ?12 AND ?13) ORDER BY d.name_ordered,d.id";
+
+const MISSING_COORDS_SQL: &str = "SELECT count(*) FROM directory_stations d WHERE d.provider='radio_browser' AND instr(d.name_folded,?1)>0 AND (?2='' OR d.country=?2) AND (?3='' OR EXISTS(SELECT 1 FROM json_each(d.languages_folded) WHERE value=?3)) AND (?4='' OR EXISTS(SELECT 1 FROM json_each(d.tags_folded) WHERE value=?4)) AND (NOT ?5 OR d.healthy=1) AND (NOT ?6 OR EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id)) AND (d.latitude IS NULL OR d.longitude IS NULL)";
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
@@ -26,6 +30,14 @@ struct Cursor {
     scope: String,
     key: String,
     id: String,
+}
+
+struct ScanOutcome {
+    entries: Vec<Station>,
+    favorite_ids: Vec<String>,
+    last: Option<(String, String)>,
+    more: bool,
+    missing_coordinates_count: Option<u32>,
 }
 
 struct Capped {
@@ -212,6 +224,7 @@ impl Store {
             language: filter.language.to_lowercase(),
             tag: filter.tag.to_lowercase(),
             healthy_only: filter.healthy_only,
+            near: filter.near.clone(),
         };
         let scope = crate::recognition::sha256_hex(&encode(
             &(&effective, favorites_only, limit, "directory-page-v1"),
@@ -219,15 +232,93 @@ impl Store {
         )?);
         let cursor = cursor(after, &catalog, &scope)?;
         if let Some(cursor) = &cursor {
-            let member:bool=self.connection.query_row("SELECT EXISTS(SELECT 1 FROM directory_stations d WHERE d.provider='radio_browser' AND d.id=?1 AND d.name_ordered=?2 AND instr(d.name_folded,?3)>0 AND (?4='' OR d.country=?4) AND (?5='' OR EXISTS(SELECT 1 FROM json_each(d.languages_folded) WHERE value=?5)) AND (?6='' OR EXISTS(SELECT 1 FROM json_each(d.tags_folded) WHERE value=?6)) AND (NOT ?7 OR d.healthy=1) AND (NOT ?8 OR EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id)))",params![cursor.id,cursor.key.as_bytes(),effective.name,effective.country,effective.language,effective.tag,effective.healthy_only,favorites_only],|row|row.get(0))?;
-            if !member {
-                return Err(Error::InvalidInput("ordered station cursor"));
-            }
+            self.verify_cursor_member(cursor, &effective, favorites_only)?;
         }
-        let mut statement = self.connection.prepare(SELECT)?;
         let (key, id) = cursor
             .as_ref()
             .map_or(("", ""), |c| (c.key.as_str(), c.id.as_str()));
+        let ScanOutcome {
+            entries,
+            favorite_ids,
+            last,
+            more,
+            missing_coordinates_count,
+        } = if let Some(near) = &effective.near {
+            self.scan_near_ordered(&effective, near, favorites_only, key, id, limit)?
+        } else {
+            self.scan_ordered(&effective, favorites_only, key, id, limit)?
+        };
+        let next_after = if more {
+            let (key, id) = last.ok_or(Error::SourceIntegrity)?;
+            Some(crate::storage::dvr::hex(&encode(
+                &Cursor {
+                    catalog: catalog.clone(),
+                    scope,
+                    key,
+                    id,
+                },
+                MAX_CURSOR_BYTES / 2,
+            )?))
+        } else {
+            None
+        };
+        let page = OrderedStationPage {
+            entries,
+            favorite_ids,
+            next_after,
+            catalog,
+            missing_coordinates_count,
+        };
+        encode(&page, MAX_PAGE_BYTES)?;
+        Ok(page)
+    }
+
+    fn verify_cursor_member(
+        &self,
+        cursor: &Cursor,
+        effective: &StationFilter,
+        favorites_only: bool,
+    ) -> Result<()> {
+        let coords: Option<(Option<f64>, Option<f64>)> = self
+            .connection
+            .query_row(
+                "SELECT d.latitude, d.longitude FROM directory_stations d WHERE d.provider='radio_browser' AND d.id=?1 AND d.name_ordered=?2 AND instr(d.name_folded,?3)>0 AND (?4='' OR d.country=?4) AND (?5='' OR EXISTS(SELECT 1 FROM json_each(d.languages_folded) WHERE value=?5)) AND (?6='' OR EXISTS(SELECT 1 FROM json_each(d.tags_folded) WHERE value=?6)) AND (NOT ?7 OR d.healthy=1) AND (NOT ?8 OR EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id))",
+                params![
+                    cursor.id,
+                    cursor.key.as_bytes(),
+                    effective.name,
+                    effective.country,
+                    effective.language,
+                    effective.tag,
+                    effective.healthy_only,
+                    favorites_only
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        let Some((lat, lon)) = coords else {
+            return Err(Error::InvalidInput("ordered station cursor"));
+        };
+        if let Some(near) = &effective.near {
+            let Some((lat, lon)) = lat.zip(lon) else {
+                return Err(Error::InvalidInput("ordered station cursor"));
+            };
+            if !near.contains(lat, lon) {
+                return Err(Error::InvalidInput("ordered station cursor"));
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_ordered(
+        &self,
+        effective: &StationFilter,
+        favorites_only: bool,
+        key: &str,
+        id: &str,
+        limit: u32,
+    ) -> Result<ScanOutcome> {
+        let mut statement = self.connection.prepare(SELECT)?;
         let mut rows = statement.query(params![
             key.as_bytes(),
             id,
@@ -255,28 +346,83 @@ impl Store {
             last = Some((key, station.id.clone()));
             entries.push(station);
         }
-        let next_after = if more {
-            let (key, id) = last.ok_or(Error::SourceIntegrity)?;
-            Some(crate::storage::dvr::hex(&encode(
-                &Cursor {
-                    catalog: catalog.clone(),
-                    scope,
-                    key,
-                    id,
-                },
-                MAX_CURSOR_BYTES / 2,
-            )?))
-        } else {
-            None
-        };
-        let page = OrderedStationPage {
+        Ok(ScanOutcome {
             entries,
             favorite_ids,
-            next_after,
-            catalog,
-        };
-        encode(&page, MAX_PAGE_BYTES)?;
-        Ok(page)
+            last,
+            more,
+            missing_coordinates_count: None,
+        })
+    }
+
+    fn scan_near_ordered(
+        &self,
+        effective: &StationFilter,
+        near: &crate::discovery::GeoRadiusFilter,
+        favorites_only: bool,
+        key: &str,
+        id: &str,
+        limit: u32,
+    ) -> Result<ScanOutcome> {
+        let missing: u32 = self.connection.query_row(
+            MISSING_COORDS_SQL,
+            params![
+                effective.name,
+                effective.country,
+                effective.language,
+                effective.tag,
+                effective.healthy_only,
+                favorites_only
+            ],
+            |row| row.get(0),
+        )?;
+        let (min_lat, max_lat, lon_box) = near.bounding_box();
+        let (has_lon, min_lon, max_lon) =
+            lon_box.map_or((false, -180.0, 180.0), |(lo, hi)| (true, lo, hi));
+        let mut statement = self.connection.prepare(SELECT_NEAR)?;
+        let mut rows = statement.query(params![
+            key.as_bytes(),
+            id,
+            effective.name,
+            effective.country,
+            effective.language,
+            effective.tag,
+            effective.healthy_only,
+            favorites_only,
+            min_lat,
+            max_lat,
+            has_lon,
+            min_lon,
+            max_lon
+        ])?;
+        let mut entries = Vec::new();
+        let mut favorite_ids = Vec::new();
+        let mut last = None;
+        let mut more = false;
+        while let Some(row) = rows.next()? {
+            let latitude: f64 = row.get(5)?;
+            let longitude: f64 = row.get(6)?;
+            if !near.contains(latitude, longitude) {
+                continue;
+            }
+            if entries.len() == limit as usize {
+                more = true;
+                break;
+            }
+            let (station, key, favorite) = station_row(row)?;
+            if favorite {
+                favorite_ids.push(station.id.clone());
+            }
+            last = Some((key, station.id.clone()));
+            entries.push(station);
+        }
+        Ok(ScanOutcome {
+            entries,
+            favorite_ids,
+            last,
+            more,
+            missing_coordinates_count: Some(missing),
+        })
     }
 }
 

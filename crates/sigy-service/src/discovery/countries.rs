@@ -183,3 +183,7 @@ pub(crate) fn station_key(value: &str) -> Result<String> {
     }
     Ok(key)
 }
+
+pub(super) fn fold_key(value: &str) -> Result<String> {
+    Ok(reference::get()?.key(value))
+}

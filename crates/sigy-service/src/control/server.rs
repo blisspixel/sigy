@@ -40,6 +40,7 @@ async fn serve(
     library.store_mut().recover_podcast_refreshes()?;
     library.store_mut().recover_publisher_text()?;
     library.store_mut().recover_playlist_resolves()?;
+    library.store_mut().recover_source_validations()?;
     library.store_mut().recover_clicks()?;
     library.store_mut().recover_listens()?;
     library

@@ -41,6 +41,7 @@ impl Filters {
             language: self.language.clone(),
             tag: self.tag.clone(),
             healthy_only: self.healthy,
+            near: None,
         })
     }
 
@@ -68,6 +69,27 @@ pub enum RadioCommand {
         #[arg(long)]
         after: Option<String>,
         /// Print the unchanged legal notices for the bundled reference data.
+        #[arg(long)]
+        licenses: bool,
+    },
+    /// Browse the bundled major-city and capital reference offline without opening a library or network.
+    Places {
+        /// Place name substring or explicit geonames:<id>. Blank lists the reference.
+        #[arg(default_value = "")]
+        query: String,
+        /// Optional country name or two-letter code to scope place candidates.
+        #[arg(long, default_value = "", hide_default_value = true)]
+        country: String,
+        /// Display locale: en, fr, es, ar, hi, zh, pt, sw. Others explicitly fall back to en.
+        #[arg(long, default_value = "en")]
+        locale: String,
+        /// Continue a place page with the same query, country, locale, and reference.
+        #[arg(long)]
+        after: Option<String>,
+        /// Print the per-territory coverage manifest across all 257 CLDR codes.
+        #[arg(long)]
+        coverage: bool,
+        /// Print the unchanged CC BY 4.0 legal notice for the bundled `GeoNames` data.
         #[arg(long)]
         licenses: bool,
     },
@@ -106,10 +128,19 @@ pub enum RadioCommand {
         #[arg(conflicts_with = "name")]
         query: Option<String>,
         /// Fetch one matching directory page if this first cache page is short, then search again.
-        #[arg(long, conflicts_with_all = ["after", "favorites"])]
+        #[arg(long, conflicts_with_all = ["after", "favorites", "place", "near"])]
         fetch: bool,
         #[command(flatten)]
         filters: Filters,
+        /// Filter local cache within --radius-km of one resolved place name or geonames:<id>.
+        #[arg(long, conflicts_with = "near")]
+        place: Option<String>,
+        /// Filter local cache within --radius-km of explicit WGS84 coordinates (LAT,LON).
+        #[arg(long, conflicts_with = "place")]
+        near: Option<String>,
+        /// Search radius in kilometers (1 to 20000; default 50 when --place or --near is set).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=20_000))]
+        radius_km: Option<u32>,
         /// Only stations explicitly saved as favorites. Combines with all other filters.
         #[arg(long)]
         favorites: bool,
@@ -216,6 +247,9 @@ pub enum PolicyCommand {
         /// Hours between attempts. The first attempt waits this long.
         #[arg(long, default_value_t = 24, value_parser = 1..=168)]
         every_hours: i64,
+        /// Sequential directory pages to fetch per due slot, 1 to 4.
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=4))]
+        pages: u8,
     },
     /// Show one saved policy, or every saved policy when the id is omitted.
     Show {
@@ -232,9 +266,9 @@ pub enum PolicyCommand {
 impl RadioCommand {
     pub fn operation(&self) -> sigy_service::Result<Operation> {
         Ok(match self {
-            Self::Countries { .. } => {
+            Self::Countries { .. } | Self::Places { .. } => {
                 return Err(sigy_service::Error::InvalidInput(
-                    "country reference is an offline client operation",
+                    "geography reference is an offline client operation",
                 ));
             }
             Self::Refresh {
@@ -261,26 +295,25 @@ impl RadioCommand {
             Self::Status => DirectoryOperation::Status {},
             Self::Search {
                 filters,
+                place,
+                near,
+                radius_km,
                 favorites,
                 limit,
                 after,
                 order,
                 query,
                 fetch: _,
-            } => match order {
-                StationOrder::Id => DirectoryOperation::Search {
-                    filter: filters.search_filter(query.as_deref())?,
-                    favorites_only: *favorites,
-                    after: after.clone(),
-                    limit: *limit,
-                },
-                StationOrder::Name => DirectoryOperation::SearchOrdered {
-                    filter: filters.search_filter(query.as_deref())?,
-                    favorites_only: *favorites,
-                    after: after.clone(),
-                    limit: *limit,
-                },
-            },
+            } => {
+                let filter = resolve_search_filter(
+                    filters,
+                    query.as_deref(),
+                    place.as_deref(),
+                    near.as_deref(),
+                    *radius_km,
+                )?;
+                ordered_search_operation(*order, filter, *favorites, after.clone(), *limit)
+            }
             Self::Show { id } => DirectoryOperation::Show { id: id.clone() },
             Self::Linked { id } => DirectoryOperation::Linked {
                 id: id.clone(),
@@ -325,6 +358,42 @@ impl RadioCommand {
     }
 }
 
+fn resolve_search_filter(
+    filters: &Filters,
+    query: Option<&str>,
+    place: Option<&str>,
+    near: Option<&str>,
+    radius_km: Option<u32>,
+) -> sigy_service::Result<StationFilter> {
+    let mut filter = filters.search_filter(query)?;
+    filter.near = resolve_radius(place, near, radius_km, &filter.country)?;
+    filter.validate()?;
+    Ok(filter)
+}
+
+fn ordered_search_operation(
+    order: StationOrder,
+    filter: StationFilter,
+    favorites_only: bool,
+    after: Option<String>,
+    limit: u32,
+) -> DirectoryOperation {
+    match order {
+        StationOrder::Id => DirectoryOperation::Search {
+            filter,
+            favorites_only,
+            after,
+            limit,
+        },
+        StationOrder::Name => DirectoryOperation::SearchOrdered {
+            filter,
+            favorites_only,
+            after,
+            limit,
+        },
+    }
+}
+
 fn policy_operation(command: &PolicyCommand) -> sigy_service::Result<Operation> {
     Ok(match command {
         PolicyCommand::Set {
@@ -335,6 +404,7 @@ fn policy_operation(command: &PolicyCommand) -> sigy_service::Result<Operation> 
             mirror,
             pin_address,
             every_hours,
+            pages,
         } => DirectoryOperation::SetPolicy {
             id: id.clone(),
             request: RefreshRequest {
@@ -347,6 +417,7 @@ fn policy_operation(command: &PolicyCommand) -> sigy_service::Result<Operation> 
                 }),
             },
             interval_ms: *every_hours * 3_600_000,
+            max_pages: *pages,
         },
         PolicyCommand::Show { id } => DirectoryOperation::ShowPolicy { id: id.clone() },
         PolicyCommand::Clear { id } => DirectoryOperation::ClearPolicy { id: id.clone() },
@@ -355,16 +426,41 @@ fn policy_operation(command: &PolicyCommand) -> sigy_service::Result<Operation> 
 }
 
 pub fn offline(command: &RadioCommand, json: bool) -> Result<bool, Box<dyn std::error::Error>> {
-    let RadioCommand::Countries {
-        query,
-        locale,
-        after,
-        licenses,
-    } = command
-    else {
-        return Ok(false);
-    };
-    if *licenses {
+    match command {
+        RadioCommand::Countries {
+            query,
+            locale,
+            after,
+            licenses,
+        } => offline_countries(query, locale, after.as_deref(), *licenses, json),
+        RadioCommand::Places {
+            query,
+            country,
+            locale,
+            after,
+            coverage,
+            licenses,
+        } => offline_places(
+            query,
+            country,
+            locale,
+            after.as_deref(),
+            *coverage,
+            *licenses,
+            json,
+        ),
+        _ => Ok(false),
+    }
+}
+
+fn offline_countries(
+    query: &str,
+    locale: &str,
+    after: Option<&str>,
+    licenses: bool,
+    json: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    if licenses {
         let mut writer = io::stdout().lock();
         if json {
             serde_json::to_writer(
@@ -377,7 +473,7 @@ pub fn offline(command: &RadioCommand, json: bool) -> Result<bool, Box<dyn std::
         }
         return Ok(true);
     }
-    let page = sigy_service::discovery::countries::page(query, locale, after.as_deref())?;
+    let page = sigy_service::discovery::countries::page(query, locale, after)?;
     let mut writer = io::stdout().lock();
     if json {
         serde_json::to_writer(&mut writer, &page)?;
@@ -386,6 +482,167 @@ pub fn offline(command: &RadioCommand, json: bool) -> Result<bool, Box<dyn std::
         write_countries(&mut writer, &page)?;
     }
     Ok(true)
+}
+
+fn offline_places(
+    query: &str,
+    country: &str,
+    locale: &str,
+    after: Option<&str>,
+    coverage: bool,
+    licenses: bool,
+    json: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let mut writer = io::stdout().lock();
+    if licenses {
+        if json {
+            serde_json::to_writer(
+                &mut writer,
+                &serde_json::json!({"reference_version": sigy_service::discovery::places::VERSION, "licenses": sigy_service::discovery::places::LICENSES}),
+            )?;
+            writeln!(writer)?;
+        } else {
+            write!(writer, "{}", sigy_service::discovery::places::LICENSES)?;
+        }
+        return Ok(true);
+    }
+    if coverage {
+        let manifest = sigy_service::discovery::places::coverage()?;
+        if json {
+            serde_json::to_writer(&mut writer, &manifest)?;
+            writeln!(writer)?;
+        } else {
+            writeln!(
+                writer,
+                "Place coverage: {} across {}/{} CLDR territories ({} uncovered).",
+                manifest.total_places,
+                manifest.covered_territories,
+                manifest.cldr_territory_count,
+                manifest.uncovered_territories.len()
+            )?;
+            writeln!(writer, "Reference: {}.", manifest.dataset_version)?;
+            writeln!(writer, "Rule: {}", manifest.inclusion_rule)?;
+            if !manifest.uncovered_territories.is_empty() {
+                writeln!(
+                    writer,
+                    "Uncovered territories: {}",
+                    manifest.uncovered_territories.join(", ")
+                )?;
+            }
+        }
+        return Ok(true);
+    }
+    let page = sigy_service::discovery::places::page(query, country, locale, after)?;
+    if json {
+        serde_json::to_writer(&mut writer, &page)?;
+        writeln!(writer)?;
+    } else {
+        write_places(&mut writer, &page)?;
+    }
+    Ok(true)
+}
+
+fn write_places(
+    writer: &mut impl Write,
+    page: &sigy_service::discovery::places::PlacePage,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "Places: {} ({}).{}",
+        crate::copy::count_label(
+            u64::try_from(page.total_candidates).unwrap_or(u64::MAX),
+            "candidate",
+            "candidates"
+        ),
+        page.display_locale,
+        if page.locale_fallback {
+            " Requested locale unavailable; English fallback."
+        } else {
+            ""
+        }
+    )?;
+    writeln!(writer, "Reference: {}.", page.reference_version)?;
+    for entry in &page.entries {
+        let admin = if entry.admin1.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", clean(&entry.admin1))
+        };
+        writeln!(
+            writer,
+            "{}: {} ({}{}) [{}] {:.4}, {:.4}",
+            clean(&entry.id),
+            clean(&entry.name),
+            clean(&entry.country_code),
+            admin,
+            clean(&entry.feature_code),
+            entry.latitude,
+            entry.longitude
+        )?;
+        if let Some(alias) = &entry.matched_alias {
+            let locale = entry.matched_locale.as_deref().unwrap_or("primary");
+            writeln!(
+                writer,
+                "  Matched alias ({}): {}",
+                clean(locale),
+                clean(alias)
+            )?;
+        }
+    }
+    writeln!(
+        writer,
+        "Use --place ID --radius-km KM on radio search to filter approximate cached directory coordinates."
+    )?;
+    if let Some(after) = &page.next_after {
+        writeln!(writer, "Continue with --after {}", clean(after))?;
+    }
+    Ok(())
+}
+
+fn resolve_radius(
+    place: Option<&str>,
+    near: Option<&str>,
+    radius_km: Option<u32>,
+    country: &str,
+) -> sigy_service::Result<Option<sigy_service::discovery::GeoRadiusFilter>> {
+    if place.is_none() && near.is_none() {
+        if radius_km.is_some() {
+            return Err(sigy_service::Error::InvalidInput(
+                "--radius-km requires --place or --near",
+            ));
+        }
+        return Ok(None);
+    }
+    let km = radius_km.unwrap_or(50);
+    if let Some(place_query) = place {
+        let resolved = sigy_service::discovery::places::resolve(place_query, country)?;
+        return Ok(Some(
+            sigy_service::discovery::GeoRadiusFilter::from_degrees(
+                resolved.latitude,
+                resolved.longitude,
+                km,
+                Some(resolved.id),
+                Some(sigy_service::discovery::places::VERSION.to_owned()),
+            )?,
+        ));
+    }
+    let coords = near.ok_or(sigy_service::Error::InvalidInput("missing coordinates"))?;
+    let (lat_str, lon_str) = coords
+        .split_once(',')
+        .ok_or(sigy_service::Error::InvalidInput(
+            "--near expects LAT,LON decimal degrees",
+        ))?;
+    let lat: f64 = lat_str
+        .trim()
+        .parse()
+        .map_err(|_| sigy_service::Error::InvalidInput("invalid --near latitude"))?;
+    let lon: f64 = lon_str
+        .trim()
+        .parse()
+        .map_err(|_| sigy_service::Error::InvalidInput("invalid --near longitude"))?;
+    Ok(Some(
+        sigy_service::discovery::GeoRadiusFilter::from_degrees(lat, lon, km, None, None)?,
+    ))
 }
 
 fn write_countries(
@@ -606,10 +863,11 @@ fn write_policies(
         let hours = policy.interval_ms / 3_600_000;
         writeln!(
             writer,
-            "{}: every {hours} h | revision {} | {}",
+            "{}: every {hours} h | revision {} | {} | up to {} page(s)",
             clean(&policy.id),
             policy.revision,
-            ink.tint(Tone::Attention, &next_due(policy.next_due_ms))
+            ink.tint(Tone::Attention, &next_due(policy.next_due_ms)),
+            policy.max_pages,
         )?;
         if let Some(refresh) = &policy.last_refresh {
             writeln!(
@@ -707,6 +965,12 @@ fn write_ordered_stations(
         "Name order, UUID ties | partial local cache revision {}.",
         page.catalog.revision
     )?;
+    if let Some(missing) = page.missing_coordinates_count {
+        writeln!(
+            writer,
+            "Directory coordinates (approximate): {missing} cached match(es) lacked coordinates and were excluded from radius filtering."
+        )?;
+    }
     let legacy = sigy_service::control::StationPage {
         entries: page.entries.clone(),
         favorite_ids: page.favorite_ids.clone(),
@@ -1137,6 +1401,7 @@ mod tests {
                 revision: 7,
                 comparison: sigy_service::discovery::ordered::COMPARISON.into(),
             },
+            missing_coordinates_count: None,
         };
         let mut bytes = Vec::new();
         write_ordered_stations(&mut bytes, &page, Ink::stdout(true))?;

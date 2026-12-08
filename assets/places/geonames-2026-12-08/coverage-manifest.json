@@ -1,0 +1,1333 @@
+{
+  "dataset_version": "geonames-2026-12-08-policy-1",
+  "cldr_territory_count": 257,
+  "covered_territories": 244,
+  "uncovered_territories": [
+    "AC",
+    "AQ",
+    "BV",
+    "CP",
+    "CQ",
+    "DG",
+    "EA",
+    "HM",
+    "IC",
+    "IO",
+    "TA",
+    "TK",
+    "UM"
+  ],
+  "total_places": 2639,
+  "rejected_source_rows": 0,
+  "inclusion_rule": "All GeoNames cities15000 entries matching the 257 CLDR territory codes with feature code PPLC or PPLG, or population >= 250000, plus the top 2 entries per territory ordered by (population desc, geonameid asc).",
+  "locales": [
+    "en",
+    "fr",
+    "es",
+    "ar",
+    "hi",
+    "zh",
+    "pt",
+    "sw"
+  ],
+  "territories": [
+    {
+      "code": "AC",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups Ascension Island under SH rather than a separate AC country code."
+    },
+    {
+      "code": "AD",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "AE",
+      "places": 7,
+      "capitals": 1
+    },
+    {
+      "code": "AF",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "AG",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "AI",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "AL",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "AM",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "AO",
+      "places": 28,
+      "capitals": 1
+    },
+    {
+      "code": "AQ",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "Antarctica has no municipalities in GeoNames cities15000."
+    },
+    {
+      "code": "AR",
+      "places": 16,
+      "capitals": 1
+    },
+    {
+      "code": "AS",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "AT",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "AU",
+      "places": 14,
+      "capitals": 1
+    },
+    {
+      "code": "AW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "AX",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "AZ",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "BA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BB",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "BD",
+      "places": 24,
+      "capitals": 1
+    },
+    {
+      "code": "BE",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "BF",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BG",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "BH",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BI",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BJ",
+      "places": 5,
+      "capitals": 2
+    },
+    {
+      "code": "BL",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "BM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "BN",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BO",
+      "places": 4,
+      "capitals": 2
+    },
+    {
+      "code": "BQ",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "BR",
+      "places": 133,
+      "capitals": 1
+    },
+    {
+      "code": "BS",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BT",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BV",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "Bouvet Island is uninhabited."
+    },
+    {
+      "code": "BW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "BY",
+      "places": 6,
+      "capitals": 1
+    },
+    {
+      "code": "BZ",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "CA",
+      "places": 23,
+      "capitals": 2
+    },
+    {
+      "code": "CC",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "CD",
+      "places": 19,
+      "capitals": 1
+    },
+    {
+      "code": "CF",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "CG",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "CH",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "CI",
+      "places": 9,
+      "capitals": 1
+    },
+    {
+      "code": "CK",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "CL",
+      "places": 7,
+      "capitals": 1
+    },
+    {
+      "code": "CM",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "CN",
+      "places": 430,
+      "capitals": 1
+    },
+    {
+      "code": "CO",
+      "places": 27,
+      "capitals": 1
+    },
+    {
+      "code": "CP",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "Clipperton Island is uninhabited."
+    },
+    {
+      "code": "CQ",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups Sark under GG rather than a separate CQ country code."
+    },
+    {
+      "code": "CR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "CU",
+      "places": 6,
+      "capitals": 1
+    },
+    {
+      "code": "CV",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "CW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "CX",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "CY",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "CZ",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "DE",
+      "places": 34,
+      "capitals": 1
+    },
+    {
+      "code": "DG",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups Diego Garcia under IO rather than a separate DG country code."
+    },
+    {
+      "code": "DJ",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "DK",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "DM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "DO",
+      "places": 4,
+      "capitals": 1
+    },
+    {
+      "code": "DZ",
+      "places": 9,
+      "capitals": 1
+    },
+    {
+      "code": "EA",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups Ceuta and Melilla under ES rather than a separate EA country code."
+    },
+    {
+      "code": "EC",
+      "places": 11,
+      "capitals": 1
+    },
+    {
+      "code": "EE",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "EG",
+      "places": 33,
+      "capitals": 1
+    },
+    {
+      "code": "EH",
+      "places": 2,
+      "capitals": 0
+    },
+    {
+      "code": "ER",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "ES",
+      "places": 21,
+      "capitals": 1
+    },
+    {
+      "code": "ET",
+      "places": 11,
+      "capitals": 1
+    },
+    {
+      "code": "FI",
+      "places": 4,
+      "capitals": 1
+    },
+    {
+      "code": "FJ",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "FK",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "FM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "FO",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "FR",
+      "places": 9,
+      "capitals": 1
+    },
+    {
+      "code": "GA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GB",
+      "places": 31,
+      "capitals": 1
+    },
+    {
+      "code": "GD",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "GE",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GF",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GG",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "GH",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "GI",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "GL",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "GM",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "GN",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GP",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "GQ",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "GR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GS",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "GT",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "GU",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "GW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "GY",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "HK",
+      "places": 16,
+      "capitals": 1
+    },
+    {
+      "code": "HM",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "Heard Island and McDonald Islands are uninhabited."
+    },
+    {
+      "code": "HN",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "HR",
+      "places": 3,
+      "capitals": 2
+    },
+    {
+      "code": "HT",
+      "places": 7,
+      "capitals": 1
+    },
+    {
+      "code": "HU",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "IC",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups the Canary Islands under ES rather than a separate IC country code."
+    },
+    {
+      "code": "ID",
+      "places": 59,
+      "capitals": 1
+    },
+    {
+      "code": "IE",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "IL",
+      "places": 6,
+      "capitals": 0
+    },
+    {
+      "code": "IM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "IN",
+      "places": 210,
+      "capitals": 1
+    },
+    {
+      "code": "IO",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "British Indian Ocean Territory has no municipalities in GeoNames cities15000."
+    },
+    {
+      "code": "IQ",
+      "places": 21,
+      "capitals": 1
+    },
+    {
+      "code": "IR",
+      "places": 35,
+      "capitals": 1
+    },
+    {
+      "code": "IS",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "IT",
+      "places": 11,
+      "capitals": 1
+    },
+    {
+      "code": "JE",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "JM",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "JO",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "JP",
+      "places": 107,
+      "capitals": 1
+    },
+    {
+      "code": "KE",
+      "places": 10,
+      "capitals": 2
+    },
+    {
+      "code": "KG",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "KH",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "KI",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "KM",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "KN",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "KP",
+      "places": 12,
+      "capitals": 1
+    },
+    {
+      "code": "KR",
+      "places": 40,
+      "capitals": 1
+    },
+    {
+      "code": "KW",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "KY",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "KZ",
+      "places": 12,
+      "capitals": 1
+    },
+    {
+      "code": "LA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LB",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LC",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LI",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "LK",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LS",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LT",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LU",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LV",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "LY",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "MA",
+      "places": 14,
+      "capitals": 1
+    },
+    {
+      "code": "MC",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MD",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "ME",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MF",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "MG",
+      "places": 4,
+      "capitals": 1
+    },
+    {
+      "code": "MH",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MK",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "ML",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MM",
+      "places": 6,
+      "capitals": 1
+    },
+    {
+      "code": "MN",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MO",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MP",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "MQ",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MS",
+      "places": 2,
+      "capitals": 2
+    },
+    {
+      "code": "MT",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "MU",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MV",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "MW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "MX",
+      "places": 85,
+      "capitals": 1
+    },
+    {
+      "code": "MY",
+      "places": 37,
+      "capitals": 2
+    },
+    {
+      "code": "MZ",
+      "places": 8,
+      "capitals": 1
+    },
+    {
+      "code": "NA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "NC",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "NE",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "NF",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "NG",
+      "places": 57,
+      "capitals": 1
+    },
+    {
+      "code": "NI",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "NL",
+      "places": 4,
+      "capitals": 2
+    },
+    {
+      "code": "NO",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "NP",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "NR",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "NU",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "NZ",
+      "places": 5,
+      "capitals": 1
+    },
+    {
+      "code": "OM",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "PA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "PE",
+      "places": 14,
+      "capitals": 1
+    },
+    {
+      "code": "PF",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "PG",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "PH",
+      "places": 54,
+      "capitals": 1
+    },
+    {
+      "code": "PK",
+      "places": 50,
+      "capitals": 1
+    },
+    {
+      "code": "PL",
+      "places": 12,
+      "capitals": 1
+    },
+    {
+      "code": "PM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "PN",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "PR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "PS",
+      "places": 2,
+      "capitals": 0
+    },
+    {
+      "code": "PT",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "PW",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "PY",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "QA",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "RE",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "RO",
+      "places": 11,
+      "capitals": 1
+    },
+    {
+      "code": "RS",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "RU",
+      "places": 75,
+      "capitals": 1
+    },
+    {
+      "code": "RW",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SA",
+      "places": 16,
+      "capitals": 1
+    },
+    {
+      "code": "SB",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SC",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SD",
+      "places": 13,
+      "capitals": 1
+    },
+    {
+      "code": "SE",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "SG",
+      "places": 9,
+      "capitals": 1
+    },
+    {
+      "code": "SH",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SI",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SJ",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SK",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SL",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SM",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SN",
+      "places": 10,
+      "capitals": 1
+    },
+    {
+      "code": "SO",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "SR",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SS",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "ST",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SV",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "SX",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "SY",
+      "places": 9,
+      "capitals": 1
+    },
+    {
+      "code": "SZ",
+      "places": 3,
+      "capitals": 2
+    },
+    {
+      "code": "TA",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "GeoNames groups Tristan da Cunha under SH rather than a separate TA country code."
+    },
+    {
+      "code": "TC",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TD",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TF",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "TG",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TH",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "TJ",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "TK",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "Tokelau settlements are below the cities15000 inclusion threshold and absent from cities15000."
+    },
+    {
+      "code": "TL",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TM",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TN",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "TO",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "TR",
+      "places": 58,
+      "capitals": 1
+    },
+    {
+      "code": "TT",
+      "places": 3,
+      "capitals": 1
+    },
+    {
+      "code": "TV",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "TW",
+      "places": 12,
+      "capitals": 1
+    },
+    {
+      "code": "TZ",
+      "places": 15,
+      "capitals": 1
+    },
+    {
+      "code": "UA",
+      "places": 26,
+      "capitals": 1
+    },
+    {
+      "code": "UG",
+      "places": 6,
+      "capitals": 1
+    },
+    {
+      "code": "UM",
+      "places": 0,
+      "capitals": 0,
+      "absence_note": "U.S. Outlying Islands have no municipalities in GeoNames cities15000."
+    },
+    {
+      "code": "US",
+      "places": 94,
+      "capitals": 1
+    },
+    {
+      "code": "UY",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "UZ",
+      "places": 12,
+      "capitals": 1
+    },
+    {
+      "code": "VA",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "VC",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "VE",
+      "places": 20,
+      "capitals": 1
+    },
+    {
+      "code": "VG",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "VI",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "VN",
+      "places": 49,
+      "capitals": 1
+    },
+    {
+      "code": "VU",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "WF",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "WS",
+      "places": 1,
+      "capitals": 1
+    },
+    {
+      "code": "XK",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "YE",
+      "places": 6,
+      "capitals": 1
+    },
+    {
+      "code": "YT",
+      "places": 2,
+      "capitals": 1
+    },
+    {
+      "code": "ZA",
+      "places": 29,
+      "capitals": 1
+    },
+    {
+      "code": "ZM",
+      "places": 7,
+      "capitals": 1
+    },
+    {
+      "code": "ZW",
+      "places": 3,
+      "capitals": 1
+    }
+  ]
+}

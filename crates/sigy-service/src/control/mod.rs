@@ -17,6 +17,7 @@ mod provider;
 mod retained;
 mod schedule;
 mod server;
+mod source_maintenance;
 mod task;
 
 use serde::{Deserialize, Serialize};
@@ -60,9 +61,10 @@ pub use retained::{
 };
 pub use schedule::{ScheduleOccurrenceView, ScheduleOperation, SchedulePage, ScheduleRuleView};
 pub use server::{request, run};
+pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 60;
+pub const PROTOCOL_VERSION: u32 = 61;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -159,6 +161,10 @@ pub enum Operation {
     Claim {
         command: ClaimOperation,
     },
+    /// Bounded local source validation and immutable candidate endpoint repair (EX-04).
+    SourceMaintenance {
+        command: SourceMaintenanceOperation,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -185,6 +191,7 @@ impl std::fmt::Debug for Operation {
             Self::Monitor { .. } => "monitor",
             Self::Task { .. } => "task",
             Self::Claim { .. } => "claim",
+            Self::SourceMaintenance { .. } => "source_maintenance",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -283,6 +290,9 @@ pub struct Snapshot {
     /// A manual claim page. Absent fields are not a score.
     #[serde(default)]
     pub claim: Option<Box<ClaimPage>>,
+    /// Bounded local source validation or candidate endpoint repair receipt (EX-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_maintenance: Option<Box<SourceMaintenancePage>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,6 +389,9 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Monitor { command } => return monitor::apply(store, command),
         Operation::Task { command } => return task::apply(store, command),
         Operation::Claim { command } => return claim::apply(store, command),
+        Operation::SourceMaintenance { command } => {
+            return source_maintenance::apply(store, command);
+        }
         Operation::Record { command } => {
             if let RecordingOperation::Metadata { id } = &command {
                 recording_metadata = Some(crate::recordings::metadata::export(
@@ -421,37 +434,17 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
             url,
             network,
             redirects,
-        } => {
-            let source = HttpSource::new(&name, &url, network)?.with_redirects(redirects)?;
-            let admission = store.register_source(&revision_id, &source)?;
-            Some(SourcePage {
-                entries: vec![admission.revision.into()],
-                next_after: None,
-                newly_created: Some(admission.newly_created),
-            })
-        }
-        Operation::ShowSource { revision_id } => {
-            let revision = store.source(&revision_id)?.ok_or(Error::NotFound)?;
-            Some(SourcePage {
-                entries: vec![revision.into()],
-                next_after: None,
-                newly_created: None,
-            })
-        }
+        } => Some(apply_register_source(
+            store,
+            &revision_id,
+            &name,
+            &url,
+            network,
+            redirects,
+        )?),
+        Operation::ShowSource { revision_id } => Some(apply_show_source(store, &revision_id)?),
         Operation::ListSources { after, limit } => {
-            let entries = store.sources(after.as_deref(), limit)?;
-            let next_after = if let Some(last) = entries.last()
-                && !store.sources(Some(&last.id), 1)?.is_empty()
-            {
-                Some(last.id.clone())
-            } else {
-                None
-            };
-            Some(SourcePage {
-                entries: entries.into_iter().map(Into::into).collect(),
-                next_after,
-                newly_created: None,
-            })
+            Some(apply_list_sources(store, after.as_deref(), limit)?)
         }
         Operation::Status {} | Operation::Stop {} => None,
     };
@@ -461,6 +454,48 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
     view.dvr = dvr_status;
     view.recording_metadata = recording_metadata;
     Ok(view)
+}
+
+fn apply_register_source(
+    store: &mut Store,
+    revision_id: &str,
+    name: &str,
+    url: &str,
+    network: NetworkScope,
+    redirects: RedirectPolicy,
+) -> Result<SourcePage> {
+    let source = HttpSource::new(name, url, network)?.with_redirects(redirects)?;
+    let admission = store.register_source(revision_id, &source)?;
+    Ok(SourcePage {
+        entries: vec![admission.revision.into()],
+        next_after: None,
+        newly_created: Some(admission.newly_created),
+    })
+}
+
+fn apply_show_source(store: &Store, revision_id: &str) -> Result<SourcePage> {
+    let revision = store.source(revision_id)?.ok_or(Error::NotFound)?;
+    Ok(SourcePage {
+        entries: vec![revision.into()],
+        next_after: None,
+        newly_created: None,
+    })
+}
+
+fn apply_list_sources(store: &Store, after: Option<&str>, limit: u32) -> Result<SourcePage> {
+    let entries = store.sources(after, limit)?;
+    let next_after = if let Some(last) = entries.last()
+        && !store.sources(Some(&last.id), 1)?.is_empty()
+    {
+        Some(last.id.clone())
+    } else {
+        None
+    };
+    Ok(SourcePage {
+        entries: entries.into_iter().map(Into::into).collect(),
+        next_after,
+        newly_created: None,
+    })
 }
 
 fn snapshot(store: &Store) -> Result<Snapshot> {
@@ -523,6 +558,7 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         briefing_export: None,
         task: None,
         claim: None,
+        source_maintenance: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

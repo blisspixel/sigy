@@ -169,6 +169,19 @@ pub(crate) fn linked_lines(
             sanitize(&entry.source.origin, 2048),
             entry.registered_station.observed_ms
         ));
+        if let Some(val) = &entry.latest_validation {
+            let decoded = val
+                .decoded_microseconds
+                .map_or_else(|| "decode not run".into(), |us| format!("decoded {us} us"));
+            lines.push(format!(
+                "Local validation {}: {} | {} bytes | {} | observed {} (distinct from directory check).",
+                sanitize(&val.id, 64),
+                sanitize(&val.state, 32),
+                val.bytes_received,
+                decoded,
+                val.completed_ms.unwrap_or(val.started_ms)
+            ));
+        }
         if entry.recordings.is_empty() {
             lines.push("  No recordings for this exact revision.".into());
         }

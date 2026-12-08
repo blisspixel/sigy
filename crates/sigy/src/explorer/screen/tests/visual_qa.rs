@@ -182,7 +182,7 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
     let cases = cases()?;
     assert_eq!(
         cases.iter().map(|(_, _, sizes)| sizes.len()).sum::<usize>(),
-        117
+        133
     );
     for workspace in Workspace::ALL {
         assert!(
@@ -232,6 +232,14 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
         "recordings-linear",
         "recordings-monochrome",
         "system-containment-blocked",
+        "places",
+        "places-monochrome",
+        "places-linear",
+        "places-high-contrast",
+        "recordings-range",
+        "recordings-range-monochrome",
+        "recordings-range-linear",
+        "recordings-range-high-contrast",
     ] {
         assert!(cases.iter().any(|(name, _, _)| *name == expected));
     }
@@ -540,11 +548,11 @@ fn visual_qa_gallery() -> Result<()> {
             manifest.push(serde_json::json!({"name":name,"cols":width,"rows":height,"json":format!("{stem}.json"),"json_sha256":json_hash,"svg":format!("{stem}.svg"),"svg_sha256":svg_hash,"synthetic":true,"workspace":model.workspace().label(),"linear":model.modes().linear,"monochrome":model.modes().monochrome,"high_contrast":model.modes().emphasis.high()}));
         }
     }
-    assert_eq!(manifest.len(), 117, "gallery frame count");
+    assert_eq!(manifest.len(), 133, "gallery frame count");
     std::fs::write(
         directory.join("manifest.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"format":1,"method":"production Ratatui TestBackend","synthetic":true,"source_hashes":{"renderer":sha256(include_bytes!("../../screen.rs")),"state":sha256(include_bytes!("../../state.rs")),"monitor":sha256(include_bytes!("../../monitor.rs")),"context":sha256(include_bytes!("../../context.rs")),"context_state":sha256(include_bytes!("../../state/context.rs")),"context_renderer":sha256(include_bytes!("../context.rs")),"globe":sha256(include_bytes!("../../globe.rs")),"spin":sha256(include_bytes!("../../state/spin.rs")),"popup":sha256(include_bytes!("../popup.rs")),"menu":sha256(include_bytes!("../../state/menu.rs")),"listen":sha256(include_bytes!("../../state/listen.rs")),"actions":sha256(include_bytes!("../../actions.rs")),"jobs":sha256(include_bytes!("../../jobs.rs")),"palette_actions":sha256(include_bytes!("../../actions/palette.rs")),"palette_state":sha256(include_bytes!("../../state/palette.rs")),"palette_renderer":sha256(include_bytes!("../palette.rs")),"welcome_state":sha256(include_bytes!("../../state/welcome.rs")),"gallery":sha256(include_bytes!("visual_qa.rs"))},"frames":manifest}),
+            &serde_json::json!({"format":1,"method":"production Ratatui TestBackend","synthetic":true,"source_hashes":{"renderer":sha256(include_bytes!("../../screen.rs")),"state":sha256(include_bytes!("../../state.rs")),"monitor":sha256(include_bytes!("../../monitor.rs")),"context":sha256(include_bytes!("../../context.rs")),"context_state":sha256(include_bytes!("../../state/context.rs")),"context_renderer":sha256(include_bytes!("../context.rs")),"globe":sha256(include_bytes!("../../globe.rs")),"spin":sha256(include_bytes!("../../state/spin.rs")),"popup":sha256(include_bytes!("../popup.rs")),"menu":sha256(include_bytes!("../../state/menu.rs")),"listen":sha256(include_bytes!("../../state/listen.rs")),"actions":sha256(include_bytes!("../../actions.rs")),"jobs":sha256(include_bytes!("../../jobs.rs")),"palette_actions":sha256(include_bytes!("../../actions/palette.rs")),"palette_state":sha256(include_bytes!("../../state/palette.rs")),"palette_renderer":sha256(include_bytes!("../palette.rs")),"welcome_state":sha256(include_bytes!("../../state/welcome.rs")),"place_state":sha256(include_bytes!("../../place.rs")),"place_renderer":sha256(include_bytes!("../places.rs")),"range_state":sha256(include_bytes!("../../range.rs")),"range_renderer":sha256(include_bytes!("../range.rs")),"gallery":sha256(include_bytes!("visual_qa.rs"))},"frames":manifest}),
         )?,
     )?;
     std::fs::write(directory.join("index.html"), html)?;
@@ -668,7 +676,139 @@ fn cases() -> Result<Vec<Case>> {
     append_recording_cases(&mut cases);
     append_content_cases(&mut cases);
     append_system_cases(&mut cases);
+    append_wave8_cases(&mut cases);
     Ok(cases)
+}
+
+fn sample_range_desk() -> Desk {
+    use sigy_service::storage::dvr::RecordingInterval;
+    let mut desk = sample_desk();
+    if let Some(recording) = desk.recordings.first_mut() {
+        recording.seal = crate::explorer::state::SealMap {
+            state: "running".into(),
+            open_ceiling: 32 * 1024 * 1024,
+            open_object_key: Some("c".repeat(32)),
+            intervals: vec![
+                RecordingInterval {
+                    ordinal: 0,
+                    decoded_start_us: 0,
+                    decoded_end_us: 30_000_000,
+                    byte_start: 0,
+                    byte_end: 480_000,
+                    object_key: "a".repeat(32),
+                    sha256: "a".repeat(64),
+                    format: "wav".into(),
+                    ceiling_bytes: 32 * 1024 * 1024,
+                    released: false,
+                },
+                RecordingInterval {
+                    ordinal: 1,
+                    decoded_start_us: 30_000_000,
+                    decoded_end_us: 60_000_000,
+                    byte_start: 480_000,
+                    byte_end: 960_000,
+                    object_key: "b".repeat(32),
+                    sha256: "b".repeat(64),
+                    format: "wav".into(),
+                    ceiling_bytes: 32 * 1024 * 1024,
+                    released: false,
+                },
+                RecordingInterval {
+                    ordinal: 2,
+                    decoded_start_us: 60_000_000,
+                    decoded_end_us: 90_000_000,
+                    byte_start: 960_000,
+                    byte_end: 1_440_000,
+                    object_key: "c".repeat(32),
+                    sha256: "c".repeat(64),
+                    format: "wav".into(),
+                    ceiling_bytes: 32 * 1024 * 1024,
+                    released: false,
+                },
+            ],
+            gaps: Vec::new(),
+            truncated: false,
+        };
+    }
+    desk
+}
+
+fn append_wave8_cases(cases: &mut Vec<Case>) {
+    let modes_set = [
+        ("", false, false, crate::explorer::state::Emphasis::Standard),
+        (
+            "-monochrome",
+            false,
+            true,
+            crate::explorer::state::Emphasis::Standard,
+        ),
+        (
+            "-linear",
+            true,
+            false,
+            crate::explorer::state::Emphasis::Standard,
+        ),
+        (
+            "-high-contrast",
+            false,
+            false,
+            crate::explorer::state::Emphasis::HighContrast,
+        ),
+    ];
+    let sizes = vec![(80, 24), (132, 40)];
+    for (suffix, linear, monochrome, emphasis) in modes_set {
+        let mut place_model = Explorer::new(
+            Modes {
+                reduced_motion: true,
+                linear,
+                monochrome,
+                emphasis,
+            },
+            10_000,
+        );
+        place_model.apply_desk(sample_desk());
+        place_model.place_for_actions(Workspace::Explore, Focus::Results);
+        place_model.handle(Key::Char('G'));
+        place_model.handle(Key::Paste("London".into()));
+        assert!(
+            place_model.place_picker.is_some(),
+            "place picker must open on Explore"
+        );
+        let place_name = match suffix {
+            "" => "places",
+            "-monochrome" => "places-monochrome",
+            "-linear" => "places-linear",
+            _ => "places-high-contrast",
+        };
+        cases.push((place_name, place_model, sizes.clone()));
+
+        let mut range_model = Explorer::new(
+            Modes {
+                reduced_motion: true,
+                linear,
+                monochrome,
+                emphasis,
+            },
+            10_000,
+        );
+        range_model.apply_desk(sample_range_desk());
+        range_model.place_for_actions(Workspace::Recordings, Focus::Results);
+        range_model.handle(Key::Char('g'));
+        range_model.handle(Key::Right);
+        range_model.handle(Key::Tab);
+        range_model.handle(Key::Right);
+        assert!(
+            range_model.range_editor.is_some(),
+            "range editor must open on sample recording"
+        );
+        let range_name = match suffix {
+            "" => "recordings-range",
+            "-monochrome" => "recordings-range-monochrome",
+            "-linear" => "recordings-range-linear",
+            _ => "recordings-range-high-contrast",
+        };
+        cases.push((range_name, range_model, sizes.clone()));
+    }
 }
 
 fn append_system_cases(cases: &mut Vec<Case>) {

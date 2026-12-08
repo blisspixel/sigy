@@ -77,6 +77,7 @@ fn filters_favorites_empty_and_service_authority_are_shared() -> TestResult {
         language: "FRENCH".into(),
         tag: "NEWS".into(),
         healthy_only: true,
+        near: None,
     };
     let pick = store
         .guarded_directory_read(|store| store.random_station_with(&filter, false, || Ok(7)))?;

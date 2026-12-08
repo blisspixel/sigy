@@ -52,7 +52,7 @@ impl DirectoryHint {
 
     fn build_command(&self, fetch: bool) -> String {
         let mut command = String::from("sigy radio search");
-        push_filters(&mut command, &self.filter);
+        push_filters(&mut command, &self.filter, true);
         if self.favorites {
             command.push_str(" --favorites");
         }
@@ -65,7 +65,7 @@ impl DirectoryHint {
                 SearchOrder::Name => " --order name",
             });
         }
-        if fetch && !self.favorites {
+        if fetch && !self.favorites && self.filter.near.is_none() {
             command.push_str(" --fetch");
         }
         command
@@ -82,7 +82,7 @@ pub fn refresh_retry(
     pin: Option<&str>,
 ) -> String {
     let mut command = String::from("sigy radio refresh");
-    push_filters(&mut command, filter);
+    push_filters(&mut command, filter, false);
     if let Some(mirror) = mirror.filter(|value| !value.is_empty()) {
         let _ = write!(command, " --mirror {}", shell_quote(mirror));
     }
@@ -126,7 +126,7 @@ pub fn shell_quote(value: &str) -> String {
     format!("'{value}'")
 }
 
-fn push_filters(command: &mut String, filter: &StationFilter) {
+fn push_filters(command: &mut String, filter: &StationFilter, include_near: bool) {
     for (flag, value) in [
         ("name", filter.name.as_str()),
         ("country", filter.country.as_str()),
@@ -139,6 +139,19 @@ fn push_filters(command: &mut String, filter: &StationFilter) {
     }
     if filter.healthy_only {
         command.push_str(" --healthy");
+    }
+    if include_near && let Some(near) = &filter.near {
+        if let Some(place_id) = &near.place_id {
+            let _ = write!(command, " --place {}", shell_quote(place_id));
+        } else {
+            let _ = write!(
+                command,
+                " --near {:.5},{:.5}",
+                near.center_lat(),
+                near.center_lon()
+            );
+        }
+        let _ = write!(command, " --radius-km {}", near.radius_km);
     }
 }
 
@@ -163,6 +176,7 @@ mod tests {
                 language: String::new(),
                 tag: "news".into(),
                 healthy_only: true,
+                near: None,
             },
             favorites: false,
             order: Some(super::SearchOrder::Name),

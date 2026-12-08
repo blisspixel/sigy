@@ -2684,3 +2684,125 @@ fn partial_control_client(
         directory.join("control.sock"),
     )?))
 }
+
+fn wait_validation(
+    directory: &std::path::Path,
+    id: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let reply = success(directory, &["source", "validation-status", id])?;
+        let item = &reply["source_maintenance"]["validation"];
+        if item["state"] != "running" {
+            return Ok(item.clone());
+        }
+        assert!(Instant::now() < deadline, "{item}");
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+#[ignore = "requires SIGY_TEST_FFMPEG; run cargo verify-media"]
+fn source_validation_decodes_local_bytes_without_charging_dvr_and_repairs_immutably() -> TestResult
+{
+    let directory = tempfile::tempdir()?;
+    let audio = wave();
+    let mut fixture = AudioServer::start_configured(audio.clone(), Duration::ZERO, true)?;
+    let decoder = std::env::var("SIGY_TEST_FFMPEG")?;
+    success(directory.path(), &["library", "init"])?;
+    success(
+        directory.path(),
+        &["dvr", "configure", "--decoder", &decoder, "--quota-gb", "1"],
+    )?;
+    let mut service = RunningChild::start(directory.path())?;
+    let add = [
+        "source",
+        "add",
+        "val-src:v1",
+        "--name",
+        "Val Stream",
+        "--url",
+        &fixture.url,
+        "--pin-address",
+        "127.0.0.1",
+        "--redirects",
+        "same-origin",
+    ];
+    success(directory.path(), &add)?;
+    let validate = [
+        "source",
+        "validate",
+        "val-1",
+        "--revision",
+        "val-src:v1",
+        "--max-kib",
+        "64",
+        "--seconds",
+        "8",
+        "--decode",
+    ];
+    success(directory.path(), &validate)?;
+    let validation = wait_validation(directory.path(), "val-1")?;
+    fixture.finish()?;
+    assert_eq!(validation["state"], "completed", "{validation}");
+    assert_eq!(validation["decode_check"], true);
+    assert_eq!(validation["format"], "wav");
+    assert_eq!(validation["bytes_received"], audio.len());
+    assert!(validation["decoded_microseconds"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(validation["route"].as_array().map_or(0, Vec::len), 2);
+    assert!(!validation.to_string().contains("/resolved"));
+    assert_eq!(
+        success(directory.path(), &["dvr", "status"])?["dvr"]["charged_bytes"],
+        0
+    );
+    let origin = fixture.url.strip_suffix("/audio").ok_or("fixture origin")?;
+    let candidate = format!("{origin}/resolved");
+    let propose = [
+        "source",
+        "repair",
+        "propose",
+        "rep-1",
+        "--parent",
+        "val-src:v1",
+        "--url",
+        &candidate,
+        "--kind",
+        "validation-redirect",
+        "--validation",
+        "val-1",
+    ];
+    let proposed = success(directory.path(), &propose)?;
+    assert_eq!(
+        proposed["source_maintenance"]["repair"]["state"],
+        "proposed"
+    );
+    assert!(!proposed.to_string().contains("/resolved"));
+    let accepted = success(
+        directory.path(),
+        &[
+            "source",
+            "repair",
+            "accept",
+            "rep-1",
+            "--revision",
+            "val-src:v2",
+        ],
+    )?;
+    assert_eq!(
+        accepted["source_maintenance"]["repair"]["state"],
+        "accepted"
+    );
+    assert_eq!(
+        accepted["source_maintenance"]["repair"]["child_revision"],
+        "val-src:v2"
+    );
+    for id in ["val-src:v1", "val-src:v2"] {
+        assert_eq!(
+            success(directory.path(), &["source", "show", id])?["source_page"]["entries"][0]["revision_id"],
+            id
+        );
+    }
+    success(directory.path(), &["service", "stop"])?;
+    service.wait()?;
+    Ok(())
+}

@@ -9,7 +9,9 @@ mod context;
 mod countries;
 mod filters;
 mod palette;
+mod places;
 mod popup;
+mod range;
 
 use crate::style::{Tone, tone_for_state};
 
@@ -43,6 +45,12 @@ pub fn render(frame: &mut Frame<'_>, model: &Explorer) {
     }
     if model.context.is_some() {
         context::render(frame, area, model);
+    } else if let Some(picker) = &model.place_picker {
+        places::render(frame, area, picker);
+    } else if let Some(editor) = &model.range_editor
+        && let Some(recording) = model.selected_recording()
+    {
+        range::render(frame, area, model, editor, recording);
     } else if let Some(picker) = &model.search.picker {
         countries::render(frame, area, picker);
     } else if model.search.editing_filters() {
@@ -81,6 +89,8 @@ pub(super) fn globe_visible(model: &Explorer, area: Rect) -> bool {
         || model.menu_open()
         || model.confirming()
         || model.context.is_some()
+        || model.place_picker.is_some()
+        || model.range_editor.is_some()
         || model.search.picker.is_some()
         || model.search.editing_filters()
     {
@@ -105,6 +115,8 @@ pub(super) fn globe_flourish_canvas(model: &Explorer, area: Rect) -> Option<(u16
         || model.menu_open()
         || model.confirming()
         || model.context.is_some()
+        || model.place_picker.is_some()
+        || model.range_editor.is_some()
         || model.search.picker.is_some()
         || model.search.editing_filters()
         || area.width < 20

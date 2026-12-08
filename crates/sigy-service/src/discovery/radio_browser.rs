@@ -8,6 +8,51 @@ use crate::{
 use serde::Deserialize;
 use std::{collections::HashSet, time::Duration};
 
+pub(crate) async fn refresh_pages(
+    acquirer: &HttpAcquirer,
+    request: &RefreshRequest,
+    max_pages: u8,
+) -> Result<RefreshBatch> {
+    let pages = max_pages.clamp(
+        1,
+        crate::storage::directory_policy::MAX_DIRECTORY_POLICY_PAGES,
+    );
+    if pages == 1 {
+        return refresh(acquirer, request).await;
+    }
+    let mut combined = Vec::new();
+    let mut seen = HashSet::new();
+    let mut total_skipped = 0_u32;
+    let mut origin = String::new();
+    let mut page_request = request.clone();
+    for page in 0..pages {
+        let batch = refresh(acquirer, &page_request).await?;
+        origin = batch.origin;
+        let received = batch.candidates.len();
+        total_skipped = total_skipped.saturating_add(batch.skipped);
+        for candidate in batch.candidates {
+            if seen.insert(candidate.station.id.clone()) {
+                combined.push(candidate);
+            }
+        }
+        if received < page_request.limit as usize || page + 1 == pages {
+            break;
+        }
+        let Some(next_offset) = page_request.offset.checked_add(page_request.limit) else {
+            break;
+        };
+        if next_offset > 100_000 {
+            break;
+        }
+        page_request.offset = next_offset;
+    }
+    Ok(RefreshBatch {
+        candidates: combined,
+        skipped: total_skipped,
+        origin,
+    })
+}
+
 pub(crate) async fn refresh(
     acquirer: &HttpAcquirer,
     request: &RefreshRequest,

@@ -1,0 +1,47 @@
+{
+  "reviewed": "2026-12-08",
+  "version": "geonames-2026-12-08-policy-1",
+  "license": "CC-BY-4.0",
+  "attribution": "GeoNames (https://www.geonames.org/) licensed under Creative Commons Attribution 4.0 International (CC BY 4.0).",
+  "upstream_files": [
+    {
+      "file": "cities15000.zip",
+      "url": "https://download.geonames.org/export/dump/cities15000.zip",
+      "sha256": "a8d9b205f6aa6c6e9201ab001a9e649217cd49ac48bd4c8be49101063510b77b"
+    },
+    {
+      "file": "admin1CodesASCII.txt",
+      "url": "https://download.geonames.org/export/dump/admin1CodesASCII.txt",
+      "sha256": "2e4867f5397acb056ea26377601b57af37cb4c81399770225018e9e439e91ad3"
+    },
+    {
+      "file": "alternateNamesV2.zip",
+      "url": "https://download.geonames.org/export/dump/alternateNamesV2.zip",
+      "sha256": "31fc500347945374106c397fe0adfaec9d2066ea5a7f3dc67e19e0509cf60a63"
+    },
+    {
+      "file": "readme.txt",
+      "url": "https://download.geonames.org/export/dump/readme.txt",
+      "sha256": "b1957379b6c1242c700c98ac9a8aa0a09f56c3c0a50ee72175527005f48ef2c5"
+    },
+    {
+      "file": "cc-by-4.0.txt",
+      "url": "https://creativecommons.org/licenses/by/4.0/legalcode.txt",
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+    }
+  ],
+  "derived_files": [
+    {
+      "file": "places.json",
+      "sha256": "6d683241e0c70d9dd2768d83b0edecd333ef00f61108b4db78792c14aac597e7"
+    },
+    {
+      "file": "coverage-manifest.json",
+      "sha256": "05d360ad1d6ccf10f234b7d276143860af003264285c2838cac3bc1622be7171"
+    },
+    {
+      "file": "LICENSE",
+      "sha256": "9ba9550ad48438d0836ddab3da480b3b69ffa0aac7b7878b5a0039e7ab429411"
+    }
+  ]
+}

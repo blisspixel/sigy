@@ -317,6 +317,7 @@ impl Reads {
             | Effect::PlayRecording { .. }
             | Effect::PlayFinding { .. }
             | Effect::PlayInterval { .. }
+            | Effect::PlayRange { .. }
             | Effect::PlayLatest { .. }
             | Effect::HoldRetained
             | Effect::SeekRetained { .. }

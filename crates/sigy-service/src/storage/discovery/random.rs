@@ -39,6 +39,41 @@ impl Store {
             filter.healthy_only,
             favorites_only
         ];
+        if let Some(near) = &filter.near {
+            let sql = format!(
+                "SELECT d.id,d.metadata_json,d.endpoint,d.name_ordered,EXISTS(SELECT 1 FROM station_favorites f WHERE f.provider=d.provider AND f.station_id=d.id),d.latitude,d.longitude {ELIGIBLE} ORDER BY d.id"
+            );
+            let mut statement = self.connection.prepare(&sql)?;
+            let mut rows = statement.query(arguments)?;
+            let mut eligible = Vec::new();
+            while let Some(row) = rows.next()? {
+                let lat: Option<f64> = row.get(5)?;
+                let lon: Option<f64> = row.get(6)?;
+                if let Some((lat, lon)) = lat.zip(lon)
+                    && near.contains(lat, lon)
+                {
+                    let (station, _, favorite) = ordered::station_row(row)?;
+                    eligible.push((station, favorite));
+                }
+            }
+            let eligible_count =
+                u32::try_from(eligible.len()).map_err(|_| Error::SourceIntegrity)?;
+            let mut result = RandomStation {
+                station: None,
+                favorite: false,
+                eligible_count,
+                catalog,
+            };
+            if eligible_count != 0 {
+                let rank = usize::try_from(uniform_rank(eligible_count, entropy)?)
+                    .map_err(|_| Error::SourceIntegrity)?;
+                let (station, favorite) = eligible.swap_remove(rank);
+                result.station = Some(station);
+                result.favorite = favorite;
+            }
+            ordered::encode(&result, 16 * 1024)?;
+            return Ok(result);
+        }
         let eligible_count: u32 = self.connection.query_row(
             &format!("SELECT count(*) {ELIGIBLE}"),
             arguments,

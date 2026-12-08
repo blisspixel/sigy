@@ -82,7 +82,14 @@ fn task_publication_and_cancellation_remain_outside_mcp_authority() -> TestResul
         .spawn()?;
     let mut stdin = child.stdin.take().ok_or("stdin")?;
     let stdout = child.stdout.take().ok_or("stdout")?;
-    for (id, name) in [(1, "task_execute"), (2, "task_cancel"), (3, "task_create")] {
+    for (id, name) in [
+        (1, "task_execute"),
+        (2, "task_cancel"),
+        (3, "task_create"),
+        (4, "source_validate"),
+        (5, "source_repair_propose"),
+        (6, "source_repair_accept"),
+    ] {
         serde_json::to_writer(
             &mut stdin,
             &serde_json::json!({"jsonrpc":"2.0", "id":id, "method":"tools/call", "params":{"name":name,"arguments":{"id":"private-task-canary", "shell":"arbitrary", "paid_allowance":"20"}}}),
@@ -96,7 +103,7 @@ fn task_publication_and_cancellation_remain_outside_mcp_authority() -> TestResul
         .collect::<Result<Vec<_>, _>>()?;
     let status = child.wait()?;
     assert!(status.success());
-    assert_eq!(replies.len(), 3);
+    assert_eq!(replies.len(), 6);
     for reply in replies {
         let value: serde_json::Value = serde_json::from_str(&reply)?;
         assert_eq!(value["result"]["isError"], true);
@@ -108,6 +115,51 @@ fn task_publication_and_cancellation_remain_outside_mcp_authority() -> TestResul
         );
         assert!(!reply.contains("private-task-canary"));
     }
+    assert!(!directory.path().join("catalog.sqlite").exists());
+    Ok(())
+}
+
+#[test]
+fn mcp_radio_places_resolves_offline_without_creating_a_catalog() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(directory.path())
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    serde_json::to_writer(
+        &mut stdin,
+        &serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "radio_places",
+                "arguments": { "query": "東京", "country": "JP", "locale": "zh" }
+            }
+        }),
+    )?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()?;
+    drop(stdin);
+    let reply = BufReader::new(stdout)
+        .lines()
+        .next()
+        .ok_or("missing mcp reply")??;
+    let status = child.wait()?;
+    assert!(status.success());
+    let value: serde_json::Value = serde_json::from_str(&reply)?;
+    assert_eq!(value["result"]["isError"], false, "{value}");
+    let entries = value["result"]["structuredContent"]["entries"]
+        .as_array()
+        .ok_or("entries")?;
+    assert!(!entries.is_empty(), "{value}");
+    assert_eq!(entries[0]["country_code"], "JP");
     assert!(!directory.path().join("catalog.sqlite").exists());
     Ok(())
 }

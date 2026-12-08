@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, TransactionBehavior, params};
 
 pub(crate) const MIN_DIRECTORY_POLICY_MS: i64 = 3_600_000;
 pub(crate) const MAX_DIRECTORY_POLICY_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+pub const MAX_DIRECTORY_POLICY_PAGES: u8 = 4;
 const MAX_DIRECTORY_POLICIES: i64 = 8;
 
 #[derive(Clone)]
@@ -13,6 +14,7 @@ pub(crate) struct PolicyDraft {
     pub id: String,
     pub request: RefreshRequest,
     pub interval_ms: i64,
+    pub max_pages: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +29,7 @@ pub(crate) struct DirectoryPolicyRecord {
     pub id: String,
     pub request: RefreshRequest,
     pub interval_ms: i64,
+    pub max_pages: u8,
     pub revision: i64,
     pub updated_ms: i64,
     pub next_due_ms: i64,
@@ -37,12 +40,14 @@ pub(crate) struct DirectoryPolicyRecord {
 pub(crate) struct DuePolicy {
     pub id: String,
     pub request: RefreshRequest,
+    pub max_pages: u8,
 }
 
 struct PolicyRow {
     id: String,
     request_json: String,
     interval_ms: i64,
+    max_pages: u8,
     revision: i64,
     updated_ms: i64,
 }
@@ -60,6 +65,11 @@ impl Store {
                 "directory policy interval is 1 to 168 hours",
             ));
         }
+        if !(1..=MAX_DIRECTORY_POLICY_PAGES).contains(&draft.max_pages) {
+            return Err(Error::InvalidInput(
+                "directory policy page budget is 1 to 4 pages",
+            ));
+        }
         let json = serde_json::to_string(&draft.request)?;
         if json.len() > 8192 {
             return Err(Error::InvalidInput("directory policy request size"));
@@ -67,20 +77,23 @@ impl Store {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let existing: Option<(String, i64)> = transaction
+        let existing: Option<(String, i64, i64)> = transaction
             .query_row(
-                "SELECT request_json, interval_ms FROM directory_refresh_policies WHERE id = ?1",
+                "SELECT request_json, interval_ms, max_pages FROM directory_refresh_policies WHERE id = ?1",
                 [&draft.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let disposition = if let Some((stored, interval_ms)) = existing {
-            if stored == json && interval_ms == draft.interval_ms {
+        let disposition = if let Some((stored, interval_ms, max_pages)) = existing {
+            if stored == json
+                && interval_ms == draft.interval_ms
+                && max_pages == i64::from(draft.max_pages)
+            {
                 SaveResult::Unchanged
             } else {
                 transaction.execute(
-                    "UPDATE directory_refresh_policies SET request_json = ?2, interval_ms = ?3, revision = revision + 1, updated_ms = ?4 WHERE id = ?1",
-                    params![draft.id, json, draft.interval_ms, now],
+                    "UPDATE directory_refresh_policies SET request_json = ?2, interval_ms = ?3, max_pages = ?4, revision = revision + 1, updated_ms = ?5 WHERE id = ?1",
+                    params![draft.id, json, draft.interval_ms, draft.max_pages, now],
                 )?;
                 SaveResult::Revised
             }
@@ -94,8 +107,8 @@ impl Store {
                 return Err(Error::InvalidInput("directory policy capacity reached"));
             }
             transaction.execute(
-                "INSERT INTO directory_refresh_policies(id, request_json, interval_ms, revision, created_ms, updated_ms) VALUES (?1, ?2, ?3, 1, ?4, ?4)",
-                params![draft.id, json, draft.interval_ms, now],
+                "INSERT INTO directory_refresh_policies(id, request_json, interval_ms, max_pages, revision, created_ms, updated_ms) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+                params![draft.id, json, draft.interval_ms, draft.max_pages, now],
             )?;
             SaveResult::Created
         };
@@ -152,6 +165,7 @@ impl Store {
             return Ok(Some(DuePolicy {
                 id,
                 request: serde_json::from_str(&row.request_json)?,
+                max_pages: row.max_pages,
             }));
         }
         Ok(None)
@@ -159,16 +173,18 @@ impl Store {
 
     fn policy_rows(&self) -> Result<Vec<PolicyRow>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, request_json, interval_ms, revision, updated_ms FROM directory_refresh_policies ORDER BY updated_ms, id",
+            "SELECT id, request_json, interval_ms, max_pages, revision, updated_ms FROM directory_refresh_policies ORDER BY updated_ms, id",
         )?;
         let rows = statement
             .query_map([], |row| {
+                let pages: i64 = row.get(3)?;
                 Ok(PolicyRow {
                     id: row.get(0)?,
                     request_json: row.get(1)?,
                     interval_ms: row.get(2)?,
-                    revision: row.get(3)?,
-                    updated_ms: row.get(4)?,
+                    max_pages: u8::try_from(pages).unwrap_or(1),
+                    revision: row.get(4)?,
+                    updated_ms: row.get(5)?,
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -202,6 +218,7 @@ impl Store {
             id: row.id,
             request,
             interval_ms: row.interval_ms,
+            max_pages: row.max_pages,
             revision: row.revision,
             updated_ms: row.updated_ms,
             next_due_ms: next_due_ms(row.updated_ms, row.interval_ms, slot, taken),
@@ -266,6 +283,7 @@ mod tests {
                 network: NetworkScope::PublicInternet {},
             },
             interval_ms: MIN_DIRECTORY_POLICY_MS,
+            max_pages: 1,
         }
     }
 
