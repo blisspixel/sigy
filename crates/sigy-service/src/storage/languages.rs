@@ -572,6 +572,7 @@ fn is_retryable_sqlite(error: &Error) -> bool {
 /// Removes an unused failure table so older fixtures can replay migration 55.
 #[cfg(test)]
 pub(crate) fn revert_055_for_tests(connection: &Connection) -> Result<()> {
+    super::resources::revert_056_for_tests(connection)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'recognition_evidence_failures')",
         [],

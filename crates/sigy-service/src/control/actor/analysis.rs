@@ -164,8 +164,19 @@ pub(super) struct Prepared<T> {
     pub replay: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaunchOutcome {
+    Started,
+    /// Deferred by the aggregate host resource envelope; leave the job queued
+    /// and preserve the fairness cursor for its next scheduling pass.
+    Deferred,
+    /// Job invalidated, already claimed, or failed before launch.
+    Skipped,
+}
+
 impl Actor {
-    /// Start queued jobs until each kind reaches its cap or runs out of eligible work.
+    /// Start queued jobs until each kind reaches its cap, the host resource envelope
+    /// defers work, or no eligible job remains.
     /// # Errors
     /// Returns catalog failures and a worker that could not be started.
     pub(super) fn schedule(&mut self) -> Result<()> {
@@ -189,13 +200,15 @@ impl Actor {
                     break;
                 };
                 claims += 1;
-                let started = match kind {
+                let outcome = match kind {
                     JobKind::Verification => self.launch_verification(&pick.id)?,
                     JobKind::Recognition => self.launch_recognition(&pick.id)?,
                     JobKind::Translation => self.launch_translation(&pick.id)?,
                 };
-                if started {
-                    self.pool.fairness.advance(kind, &pick);
+                match outcome {
+                    LaunchOutcome::Started => self.pool.fairness.advance(kind, &pick),
+                    LaunchOutcome::Deferred => break,
+                    LaunchOutcome::Skipped => {}
                 }
             }
         }
@@ -214,14 +227,25 @@ impl Actor {
         self.schedule()
     }
 
-    fn launch_verification(&mut self, id: &str) -> Result<bool> {
+    fn launch_verification(&mut self, id: &str) -> Result<LaunchOutcome> {
         let owner = self.pool.owner.clone();
         let Some((job, manifest)) =
             self.library
                 .store_mut()
                 .claim_verification(id, &owner, now_ms()?)?
         else {
-            return Ok(false);
+            return Ok(
+                if self
+                    .library
+                    .store()
+                    .analysis_job(id)
+                    .is_ok_and(|job| job.state == "queued")
+                {
+                    LaunchOutcome::Deferred
+                } else {
+                    LaunchOutcome::Skipped
+                },
+            );
         };
         let directory = self.library.directory().to_path_buf();
         let ownership = self.library.hold_ownership();
@@ -240,7 +264,7 @@ impl Actor {
                 self.pool
                     .verification
                     .insert(job.id, VerificationWorker { generation, worker });
-                Ok(true)
+                Ok(LaunchOutcome::Started)
             }
             Err(error) => {
                 self.fail_analysis_spawn(&job)?;
@@ -466,7 +490,7 @@ impl Actor {
         })
     }
 
-    fn launch_recognition(&mut self, id: &str) -> Result<bool> {
+    fn launch_recognition(&mut self, id: &str) -> Result<LaunchOutcome> {
         let decoder = self.decoder()?;
         let owner = self.pool.owner.clone();
         let Some(work) = self
@@ -474,7 +498,18 @@ impl Actor {
             .store_mut()
             .claim_local_asr(id, &owner, now_ms()?)?
         else {
-            return Ok(false);
+            return Ok(
+                if self
+                    .library
+                    .store()
+                    .local_asr_job(id)
+                    .is_ok_and(|job| job.state == "queued")
+                {
+                    LaunchOutcome::Deferred
+                } else {
+                    LaunchOutcome::Skipped
+                },
+            );
         };
         let profile = self
             .library
@@ -514,7 +549,7 @@ impl Actor {
                         work,
                     },
                 );
-                Ok(true)
+                Ok(LaunchOutcome::Started)
             }
             Err(_spawn_error) => {
                 // The claim is already committed. Settle the existing not-started refusal in
@@ -522,7 +557,7 @@ impl Actor {
                 // because the worker process never started. An integrity fault still does.
                 let reaped = recognizer::not_started(&work.job)?;
                 self.park_recognition(work, reaped)?;
-                Ok(false)
+                Ok(LaunchOutcome::Skipped)
             }
         }
     }
@@ -619,14 +654,25 @@ impl Actor {
         })
     }
 
-    fn launch_translation(&mut self, id: &str) -> Result<bool> {
+    fn launch_translation(&mut self, id: &str) -> Result<LaunchOutcome> {
         let owner = self.pool.owner.clone();
         let Some(work) = self
             .library
             .store_mut()
             .claim_translation(id, &owner, now_ms()?)?
         else {
-            return Ok(false);
+            return Ok(
+                if self
+                    .library
+                    .store()
+                    .translation_job(id)
+                    .is_ok_and(|job| job.state == "queued")
+                {
+                    LaunchOutcome::Deferred
+                } else {
+                    LaunchOutcome::Skipped
+                },
+            );
         };
         let spawned = self
             .library
@@ -661,7 +707,7 @@ impl Actor {
                         work,
                     },
                 );
-                Ok(true)
+                Ok(LaunchOutcome::Started)
             }
             Err(_spawn_error) => {
                 let envelope = execution::refuse_translation(
@@ -671,7 +717,7 @@ impl Actor {
                 );
                 let outcome = TranslationOutcome::from_envelope(&work.job, envelope, None)?;
                 self.park_translation(work, outcome)?;
-                Ok(false)
+                Ok(LaunchOutcome::Skipped)
             }
         }
     }

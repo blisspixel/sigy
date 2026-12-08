@@ -174,7 +174,10 @@ async fn a_committed_launch_refusal_does_not_stop_the_service() -> TestResult {
     let (sender, _receiver) = mpsc::channel(4);
     let mut actor = actor(root.path(), &sender)?;
     enqueue(&mut actor)?;
-    assert!(!actor.launch_recognition("asr")?);
+    assert_eq!(
+        actor.launch_recognition("asr")?,
+        crate::control::actor::analysis::LaunchOutcome::Skipped
+    );
     let job = actor.library.store().local_asr_job("asr")?;
     assert_eq!(job.state, "failed");
     assert_eq!(job.reason.as_deref(), Some("recognizer-failed"));
@@ -430,7 +433,10 @@ async fn a_committed_translation_launch_refusal_does_not_stop_the_service() -> T
     // The profile row cannot be removed. Dropping the catalog sender makes worker
     // spawn fail after the claim, which is the launch refusal that must settle.
     drop(sender);
-    assert!(!actor.launch_translation("mt")?);
+    assert_eq!(
+        actor.launch_translation("mt")?,
+        crate::control::actor::analysis::LaunchOutcome::Skipped
+    );
     let job = actor.library.store().translation_job("mt")?;
     assert_eq!(job.state, "failed");
     assert_eq!(job.reason.as_deref(), Some("worker-start-failed"));

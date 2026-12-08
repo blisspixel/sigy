@@ -147,17 +147,26 @@ impl Store {
                 {
                     Some("transcript-parent-conflict")
                 } else {
-                    // A profile row is not a foreign key of the job; bound by the maximum.
-                    let deadline: i64 = tx
-                        .query_row(
-                            "SELECT deadline_ms FROM recognition_profiles WHERE id = ?1",
-                            [&job.request.profile],
-                            |row| row.get(0),
-                        )
-                        .optional()?
-                        .unwrap_or(3_600_000);
+                    let (deadline, memory_bytes, threads) =
+                        recognition_profile_bounds(&tx, &job.request.profile)?;
                     let lease = now + deadline + job_pool::LEASE_MARGIN_MS;
                     if !job_pool::claim_row(&tx, Family::Analysis, id, owner, lease, now)? {
+                        return Ok(None);
+                    }
+                    if matches!(
+                        crate::storage::resources::acquire_in(
+                            &tx,
+                            &crate::storage::resources::ResourceRequest::recognition(
+                                id,
+                                job.generation,
+                                memory_bytes,
+                                threads,
+                                None,
+                            ),
+                            now,
+                        )?,
+                        crate::storage::resources::AcquireOutcome::Exhausted(_)
+                    ) {
                         return Ok(None);
                     }
                     let (attempt, stored_owner) =
@@ -283,4 +292,26 @@ fn latest_parent(connection: &rusqlite::Connection, analysis_id: &str) -> Result
         [analysis_id],
         |row| row.get(0),
     )?)
+}
+
+fn recognition_profile_bounds(
+    connection: &rusqlite::Connection,
+    profile_id: &str,
+) -> Result<(i64, u64, u32)> {
+    // A profile row is not a foreign key of the job; bound missing profiles safely.
+    let row: Option<(i64, i64, u32)> = connection
+        .query_row(
+            "SELECT deadline_ms, memory_bytes, threads FROM recognition_profiles WHERE id = ?1",
+            [profile_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    match row {
+        Some((deadline, mem, threads)) => Ok((
+            deadline,
+            u64::try_from(mem).map_err(|_| Error::StorageIntegrity)?,
+            threads,
+        )),
+        None => Ok((3_600_000, crate::recognition::MIN_WORKER_MEMORY, 1)),
+    }
 }

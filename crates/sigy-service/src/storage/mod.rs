@@ -37,6 +37,7 @@ pub(crate) mod job_pool;
 pub(crate) mod monitors;
 pub(crate) mod providers;
 pub(crate) mod query_work;
+pub mod resources;
 pub(crate) mod schedules;
 pub mod sources;
 pub(crate) mod tasks;
@@ -47,7 +48,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 55;
+pub const SCHEMA_VERSION: u32 = 56;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -141,6 +142,7 @@ impl Store {
         store.audit_withdrawals()?;
         store.audit_task_processing()?;
         store.audit_task_evidence_snapshots()?;
+        store.audit_host_resources()?;
         Ok(store)
     }
 
@@ -350,6 +352,9 @@ fn migrate_recent(transaction: &rusqlite::Transaction<'_>, version: i64) -> Resu
     }
     if (0..=54).contains(&version) {
         transaction.execute_batch(include_str!("055-recognition-evidence-failures.sql"))?;
+    }
+    if (0..=55).contains(&version) {
+        transaction.execute_batch(include_str!("056-host-resources.sql"))?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,

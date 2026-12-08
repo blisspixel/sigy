@@ -60,6 +60,14 @@ impl Store {
         if count >= 4096 {
             return Err(Error::InvalidInput("listen receipt capacity reached"));
         }
+        if matches!(
+            super::resources::acquire_in(&tx, &super::resources::ResourceRequest::listen(id), now,)?,
+            super::resources::AcquireOutcome::Exhausted(_)
+        ) {
+            return Err(Error::InvalidInput(
+                "host resource envelope reached for direct listen",
+            ));
+        }
         tx.execute(
             "INSERT INTO listen_sessions(id, source_revision, state, started_ms) VALUES (?1, ?2, 'running', ?3)",
             params![id, revision, now],
@@ -74,13 +82,24 @@ impl Store {
         validate_key(id, "listen ID")?;
         let format = audio_format(format)?;
         let now = now_ms()?;
-        if self.connection.execute(
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
             "UPDATE listen_sessions SET state = 'completed', completed_ms = ?2, format = ?3 WHERE id = ?1 AND state = 'running'",
             params![id, now, format],
         )? != 1
         {
             return Err(Error::RequestState);
         }
+        super::resources::release_in(
+            &tx,
+            super::resources::WorkloadClass::Listen,
+            id,
+            now,
+            "completed",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -88,13 +107,25 @@ impl Store {
     /// Rejects an unknown session or a failure detail that cannot be stored.
     pub(crate) fn fail_listen(&mut self, id: &str, error: &Error) -> Result<()> {
         let detail = listen_failure(error);
-        if self.connection.execute(
+        let now = now_ms()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
             "UPDATE listen_sessions SET state = 'failed', failure = ?2 WHERE id = ?1 AND state = 'running'",
             params![id, detail],
         )? != 1
         {
             return Err(Error::RequestState);
         }
+        super::resources::release_in(
+            &tx,
+            super::resources::WorkloadClass::Listen,
+            id,
+            now,
+            "failed",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -104,21 +135,43 @@ impl Store {
         validate_key(id, "listen ID")?;
         validate_detail(reason)?;
         let now = now_ms()?;
-        if self.connection.execute(
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if tx.execute(
             "UPDATE listen_sessions SET state = 'interrupted', completed_ms = ?2, failure = ?3 WHERE id = ?1 AND state = 'running'",
             params![id, now, reason],
         )? != 1
         {
             return Err(Error::RequestState);
         }
+        super::resources::release_in(
+            &tx,
+            super::resources::WorkloadClass::Listen,
+            id,
+            now,
+            reason,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
     pub(crate) fn recover_listens(&mut self) -> Result<()> {
-        self.connection.execute(
+        let now = now_ms()?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE listen_sessions SET state = 'interrupted', failure = 'service stopped before the listen completed' WHERE state = 'running'",
             [],
         )?;
+        super::resources::release_all_active_in(
+            &tx,
+            super::resources::WorkloadClass::Listen,
+            now,
+            "service-restarted",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

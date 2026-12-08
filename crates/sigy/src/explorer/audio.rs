@@ -111,6 +111,11 @@ impl Audio {
         self.follow.request(runtime, directory);
     }
 
+    #[cfg(test)]
+    pub(super) fn live_mut(&mut self) -> &mut Player {
+        &mut self.live
+    }
+
     pub(super) fn apply(
         &mut self,
         runtime: &Runtime,

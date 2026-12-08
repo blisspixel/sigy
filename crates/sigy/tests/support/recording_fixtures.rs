@@ -2260,6 +2260,169 @@ fn running_capture_seals_ordered_segments_on_one_socket() -> TestResult {
     Ok(())
 }
 
+fn verify_fault_matrix_recovery_and_restore(
+    root: &std::path::Path,
+    library_dir: &std::path::Path,
+    segment_sha: &str,
+) -> TestResult {
+    let mut restarted = RunningChild::start(library_dir)?;
+    let recovered =
+        &success(library_dir, &["record", "show", "segments"])?["recording_page"]["entries"][0];
+    assert_eq!(recovered["state"], "interrupted");
+    assert_eq!(recovered["open_ceiling"], 0);
+    let recovered_intervals = recovered["intervals"]
+        .as_array()
+        .ok_or("recovered intervals")?;
+    assert_eq!(recovered_intervals.len(), 2);
+    assert_eq!(recovered_intervals[0]["sha256"], segment_sha);
+    assert_eq!(recovered_intervals[1]["sha256"], segment_sha);
+    let gaps = recovered["gaps"].as_array().ok_or("gaps")?;
+    assert!(
+        gaps.iter().any(|gap| gap["cause"] == "recovery"),
+        "expected recovery gap: {gaps:?}"
+    );
+    let played0 = success(
+        library_dir,
+        &[
+            "listen",
+            "file",
+            "segments",
+            "--destination",
+            "null",
+            "--seek-us",
+            "200000",
+        ],
+    )?;
+    assert_eq!(played0["segment_ordinal"], 0);
+    let second_start = recovered_intervals[1]["decoded_start_us"]
+        .as_u64()
+        .ok_or("second start")?;
+    let played1 = success(
+        library_dir,
+        &[
+            "listen",
+            "file",
+            "segments",
+            "--destination",
+            "null",
+            "--seek-us",
+            &second_start.to_string(),
+        ],
+    )?;
+    assert_eq!(played1["segment_ordinal"], 1);
+
+    let doctor = invoke(library_dir, &["doctor"])?;
+    let doctor_doc: serde_json::Value = serde_json::from_slice(&doctor.stdout)?;
+    let host_check = doctor_doc["doctor"]["checks"]
+        .as_array()
+        .ok_or("doctor checks")?
+        .iter()
+        .find(|item| item["name"] == "host_resources")
+        .ok_or("host_resources check missing")?;
+    assert_eq!(host_check["state"], "ok", "{host_check}");
+
+    success(library_dir, &["service", "stop"])?;
+    restarted.wait()?;
+
+    let backup_dir = root.join("backup");
+    let restored_dir = root.join("restored");
+    let backup_arg = backup_dir.to_string_lossy().into_owned();
+    let restored_arg = restored_dir.to_string_lossy().into_owned();
+    success(library_dir, &["library", "backup", &backup_arg])?;
+    success(library_dir, &["library", "verify-backup", &backup_arg])?;
+    success(
+        library_dir,
+        &["library", "restore", &backup_arg, "--into", &restored_arg],
+    )?;
+
+    let restored_record =
+        &success(&restored_dir, &["record", "show", "segments"])?["recording_page"]["entries"][0];
+    let restored_intervals = restored_record["intervals"]
+        .as_array()
+        .ok_or("restored intervals")?;
+    assert_eq!(restored_intervals.len(), 2);
+    assert_eq!(restored_intervals[0]["sha256"], segment_sha);
+    assert_eq!(restored_intervals[1]["sha256"], segment_sha);
+    Ok(())
+}
+
+/// S-07 Tier-2 real-FFmpeg multi-segment mixed-workload fault matrix:
+/// seals two real segments under stalled control clients, exercises concurrent
+/// retained playback and prune, abruptly kills the live service while segment 2's
+/// open tail is in flight, verifies recovery and sealed-segment playback after
+/// restart, and verifies clean-destination backup/verify/restore.
+#[test]
+#[ignore = "requires SIGY_TEST_FFMPEG; run cargo verify-media"]
+fn multi_segment_fault_matrix_survives_kill_restart_and_clean_restore() -> TestResult {
+    use sha2::{Digest, Sha256};
+    let root = tempfile::tempdir()?;
+    let library_dir = root.path().join("library");
+    let audio = wave();
+    let mut server = SegmentServer::start(audio.clone(), audio.clone())?;
+    let decoder = std::env::var("SIGY_TEST_FFMPEG")?;
+    success(&library_dir, &["library", "init"])?;
+    success(
+        &library_dir,
+        &["dvr", "configure", "--decoder", &decoder, "--quota-gb", "1"],
+    )?;
+    success(
+        &library_dir,
+        &[
+            "source",
+            "add",
+            "radio:v1",
+            "--name",
+            "Fault Matrix Radio",
+            "--url",
+            &server.url,
+            "--pin-address",
+            "127.0.0.1",
+        ],
+    )?;
+    let mut service = RunningChild::start(&library_dir)?;
+    success(
+        &library_dir,
+        &[
+            "record",
+            "start",
+            "segments",
+            "--source",
+            "radio:v1",
+            "--seconds",
+            "60",
+            "--max-mib",
+            "64",
+        ],
+    )?;
+    let _first = wait_segments(&library_dir, 1)?;
+    let (second, stalled_clients) = wait_segments_with_stalled_clients(&library_dir, 2)?;
+    assert_eq!(second["state"], "running");
+    assert_eq!(server.hits(), 1);
+    let intervals = second["intervals"].as_array().ok_or("intervals")?;
+    assert_eq!(intervals.len(), 2);
+
+    check_open_tail_before_playback(&library_dir, intervals)?;
+    play_two_segments_without_stopping_capture(&library_dir, intervals)?;
+    success(&library_dir, &["dvr", "prune"])?;
+    assert_eq!(
+        success(&library_dir, &["record", "show", "segments"])?["recording_page"]["entries"][0]
+            ["intervals"]
+            .as_array()
+            .ok_or("intervals after prune")?
+            .len(),
+        2
+    );
+
+    service.kill()?;
+    service.0.wait()?;
+    drop(stalled_clients);
+    let _ = server.release_tail();
+    let _ = server.finish();
+
+    let segment_sha = hex_encode(&Sha256::digest(audio.as_slice()));
+    verify_fault_matrix_recovery_and_restore(root.path(), &library_dir, &segment_sha)
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write;
     bytes.iter().fold(String::new(), |mut output, byte| {

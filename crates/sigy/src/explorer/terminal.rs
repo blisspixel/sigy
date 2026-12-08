@@ -35,12 +35,14 @@ pub fn drive(
     let mut playback_unresolved = false;
     let result = run_loop(
         &mut session,
-        runtime,
-        directory,
-        model,
-        inspect,
-        &stop,
-        &mut playback_unresolved,
+        &mut LoopContext {
+            runtime,
+            directory,
+            model,
+            inspect,
+            stop: &stop,
+            playback_unresolved: &mut playback_unresolved,
+        },
     );
     let restored = session.restore();
     if playback_unresolved {
@@ -52,79 +54,104 @@ pub fn drive(
     result
 }
 
-fn run_loop(
-    session: &mut Session,
-    runtime: &tokio::runtime::Runtime,
-    directory: &Path,
-    model: &mut Explorer,
-    inspect: Option<&Path>,
-    stop: &AtomicBool,
-    playback_unresolved: &mut bool,
+struct LoopContext<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    directory: &'a Path,
+    model: &'a mut Explorer,
+    inspect: Option<&'a Path>,
+    stop: &'a AtomicBool,
+    playback_unresolved: &'a mut bool,
+}
+
+fn run_loop<D: Driver>(
+    session: &mut D,
+    context: &mut LoopContext<'_>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if stopped(stop) {
+    let mut audio = super::audio::Audio::default();
+    run_loop_with_audio(session, context, &mut audio)
+}
+
+fn run_loop_with_audio<D: Driver>(
+    session: &mut D,
+    context: &mut LoopContext<'_>,
+    audio: &mut super::audio::Audio,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if stopped(context.stop) {
         return Err(Interrupted.into());
     }
-    note_canvas(session, model)?;
-    let text = session.draw(model)?;
-    if let Some(path) = inspect {
-        write_inspect(path, session.size()?, model, &text)?;
+    note_canvas(session, context.model)?;
+    let text = session.draw(context.model, context.inspect.is_some())?;
+    let _ = context.model.take_dirty();
+    if let Some(path) = context.inspect {
+        write_inspect(path, session.size()?, context.model, &text)?;
         if session.size()?.0 >= 80 && session.size()?.1 >= 24 && !frame_has_labels(&text) {
             return Err("list frame is missing search, identity, playback, or help".into());
         }
-        if stopped(stop) {
+        if stopped(context.stop) {
             return Err(Interrupted.into());
         }
         return Ok(());
     }
     let mut clock_tick = std::time::Instant::now();
-    let mut audio = super::audio::Audio::default();
     let mut fetcher = super::fetch::Fetcher::default();
     let mut metadata = super::metadata::Reads::default();
     loop {
-        if stopped(stop) {
-            *playback_unresolved = audio.quit(runtime, directory, model);
+        if stopped(context.stop) {
+            *context.playback_unresolved =
+                audio.quit(context.runtime, context.directory, context.model);
             return Err(Interrupted.into());
         }
-        fetcher.poll(model);
-        audio.poll(directory, model);
-        metadata.poll(runtime, directory, model);
-        note_canvas(session, model)?;
-        let visible = if model.spin_requested() {
+        fetcher.poll(context.model);
+        audio.poll(context.directory, context.model);
+        metadata.poll(context.runtime, context.directory, context.model);
+        note_canvas(session, context.model)?;
+        let visible = if context.model.spin_requested() {
             let (width, height) = session.size()?;
-            super::screen::globe_visible(model, ratatui::layout::Rect::new(0, 0, width, height))
+            super::screen::globe_visible(
+                context.model,
+                ratatui::layout::Rect::new(0, 0, width, height),
+            )
         } else {
             false
         };
-        let timeout = model.advance_spin(std::time::Instant::now(), visible);
+        let timeout = context
+            .model
+            .advance_spin(std::time::Instant::now(), visible);
         if clock_tick.elapsed() >= Duration::from_secs(1) {
-            model.tick_clock(super::now_ms()?);
-            audio.request_status(runtime, directory);
+            context.model.tick_clock(super::now_ms()?);
+            audio.request_status(context.runtime, context.directory);
             clock_tick = std::time::Instant::now();
         }
-        if model.take_dirty() {
-            session.draw(model)?;
+        if context.model.take_dirty() {
+            session.draw(context.model, false)?;
         }
         let Some(key) = session.poll(poll_wait(timeout))? else {
             continue;
         };
         if !matches!(key, Key::Redraw) {
-            model.motion_input(std::time::Instant::now());
+            context.model.motion_input(std::time::Instant::now());
         }
         if let Ok((width, height)) = session.size() {
-            model.note_window(width, height);
+            context.model.note_window(width, height);
         }
-        let effect = model.handle(key);
-        audio.apply(runtime, directory, model, &effect);
+        let effect = context.model.handle(key);
+        audio.apply(context.runtime, context.directory, context.model, &effect);
         if matches!(effect, Effect::Detach) {
-            *playback_unresolved = audio.quit(runtime, directory, model);
+            *context.playback_unresolved =
+                audio.quit(context.runtime, context.directory, context.model);
             return Ok(());
         }
         if let Effect::Fetch(query) = &effect {
-            fetcher.start(runtime, directory, model, query);
+            fetcher.start(context.runtime, context.directory, context.model, query);
         }
-        dispatch_metadata(model, &effect, &mut metadata, runtime, directory, |model| {
-            session.draw(model).map(|_| ()).map_err(Into::into)
-        })?;
+        dispatch_metadata(
+            context.model,
+            &effect,
+            &mut metadata,
+            context.runtime,
+            context.directory,
+            |model| session.draw(model, false).map(|_| ()).map_err(Into::into),
+        )?;
     }
 }
 
@@ -180,6 +207,12 @@ fn write_inspect(path: &Path, size: (u16, u16), model: &Explorer, text: &str) ->
     std::fs::write(path, format!("{report}\n"))
 }
 
+trait Driver {
+    fn draw(&mut self, model: &Explorer, capture_text: bool) -> io::Result<String>;
+    fn poll(&mut self, timeout: Duration) -> io::Result<Option<Key>>;
+    fn size(&mut self) -> io::Result<(u16, u16)>;
+}
+
 struct Session {
     terminal: Option<Terminal<TerminaBackend<PlatformTerminal>>>,
     reader: EventReader,
@@ -210,7 +243,7 @@ impl Session {
         })
     }
 
-    fn draw(&mut self, model: &Explorer) -> io::Result<String> {
+    fn draw_frame(&mut self, model: &Explorer, capture_text: bool) -> io::Result<String> {
         let Some(terminal) = self.terminal.as_mut() else {
             return Err(io::Error::other("terminal already closed"));
         };
@@ -221,7 +254,9 @@ impl Session {
         let draw_error = terminal
             .draw(|frame| {
                 render(frame, model);
-                text = plain(frame);
+                if capture_text {
+                    text = plain(frame);
+                }
             })
             .err();
         let end_error = write!(terminal.backend_mut(), "{end}").err();
@@ -230,6 +265,25 @@ impl Session {
             return Err(error);
         }
         Ok(text)
+    }
+
+    fn restore(&mut self) -> io::Result<()> {
+        if self.restored {
+            return Ok(());
+        }
+        self.restored = true;
+        if let Some(mut terminal) = self.terminal.take() {
+            let backend = terminal.backend_mut();
+            write!(backend, "{}", restored_modes())?;
+            backend.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl Driver for Session {
+    fn draw(&mut self, model: &Explorer, capture_text: bool) -> io::Result<String> {
+        self.draw_frame(model, capture_text)
     }
 
     fn poll(&mut self, timeout: Duration) -> io::Result<Option<Key>> {
@@ -245,19 +299,6 @@ impl Session {
         };
         let size = terminal.size()?;
         Ok((size.width, size.height))
-    }
-
-    fn restore(&mut self) -> io::Result<()> {
-        if self.restored {
-            return Ok(());
-        }
-        self.restored = true;
-        if let Some(mut terminal) = self.terminal.take() {
-            let backend = terminal.backend_mut();
-            write!(backend, "{}", restored_modes())?;
-            backend.flush()?;
-        }
-        Ok(())
     }
 }
 
@@ -443,7 +484,7 @@ impl std::fmt::Display for Interrupted {
 
 impl std::error::Error for Interrupted {}
 
-fn note_canvas(session: &mut Session, model: &mut Explorer) -> io::Result<()> {
+fn note_canvas<D: Driver>(session: &mut D, model: &mut Explorer) -> io::Result<()> {
     let (width, height) = session.size()?;
     if let Some((canvas_width, canvas_height)) =
         super::screen::globe_flourish_canvas(model, ratatui::layout::Rect::new(0, 0, width, height))
@@ -465,6 +506,9 @@ fn csi_mode(enable: bool, code: DecPrivateModeCode) -> Csi {
         Mode::ResetDecPrivateMode(mode)
     })
 }
+
+#[cfg(test)]
+mod timing_tests;
 
 #[cfg(test)]
 mod tests {

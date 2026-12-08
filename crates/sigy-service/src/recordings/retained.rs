@@ -61,6 +61,14 @@ impl RetainedReadReceipt {
     pub(crate) fn matches(&self, spec: &RetainedReadSpec) -> bool {
         self.spec == *spec
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_completed(spec: RetainedReadSpec) -> Self {
+        Self {
+            spec,
+            reason: "completed",
+        }
+    }
 }
 
 struct ReadCompletion(Result<()>);
