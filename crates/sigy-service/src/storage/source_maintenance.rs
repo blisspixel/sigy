@@ -163,6 +163,7 @@ pub(in crate::storage) fn migrate_058(transaction: &rusqlite::Transaction<'_>) -
 
 #[cfg(test)]
 pub(in crate::storage) fn revert_058_for_tests(connection: &Connection) -> Result<()> {
+    crate::storage::tasks::planner::revert_059_for_tests(connection)?;
     let has_lat: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('directory_stations') WHERE name = 'latitude')",
         [],

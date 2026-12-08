@@ -18,6 +18,7 @@ mod claim;
 mod copy;
 #[cfg(target_os = "linux")]
 mod delegation;
+mod diagnostics;
 mod doctor_view;
 mod dvr;
 mod exit;
@@ -33,6 +34,7 @@ mod play;
 mod podcast;
 mod provider;
 mod radio;
+mod report;
 mod schedule;
 mod service;
 mod sources;
@@ -214,11 +216,24 @@ enum Command {
     },
     /// Speak MCP 2026-07-28 on stdin and stdout for one configured library.
     Mcp,
+    /// Inspect or clear the private finite local diagnostics ring, or export a redacted support bundle.
+    Diagnostics {
+        #[command(subcommand)]
+        command: diagnostics::DiagnosticsCommand,
+    },
+    /// Export redacted self-contained provenance report bundles and verify them offline.
+    Report {
+        #[command(subcommand)]
+        command: report::ReportCommand,
+    },
     /// Check the catalog, decoder, quota, and cache age. This does not use the network.
     Doctor {
         /// Exit with an error when any check needs attention.
         #[arg(long)]
         strict: bool,
+        /// Write a redacted local support snapshot to a new directory without network egress.
+        #[arg(long)]
+        export_support: Option<PathBuf>,
     },
     /// Check or install the latest main commit from GitHub. This does not use a library.
     Update {
@@ -342,6 +357,10 @@ async fn execute(cli: &Cli) -> Result<Option<Snapshot>, Box<dyn std::error::Erro
         command.operation()?
     } else if let Command::Provider { command } = &cli.command {
         command.operation()
+    } else if let Command::Diagnostics { command } = &cli.command {
+        command
+            .operation()
+            .ok_or("diagnostics export runs directly against the library")?
     } else if matches!(cli.command, Command::Doctor { .. }) {
         Operation::Doctor {}
     } else {
@@ -404,9 +423,7 @@ async fn run_library(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
         ))
         .await;
     }
-    if let Command::Library { command } = &cli.command
-        && let Some(result) = backup::execute(cli, command)
-    {
+    if let Some(result) = run_local_command(cli) {
         return result;
     }
     if let Command::Listen { command } = &cli.command {
@@ -468,13 +485,34 @@ async fn run_library(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
     if let Command::Explore { filters, favorites } = &cli.command {
         radio::write_explore_next(&mut stdout, filters, *favorites, &view, cli)?;
     }
-    if let Command::Doctor { strict } = &cli.command {
+    if let Command::Doctor { strict, .. } = &cli.command {
         refuse_doctor(&view, *strict, cli.json)?;
     }
     if view.task.as_deref().is_some_and(task::is_partial) {
         return Err(exit::Partial.into());
     }
     Ok(())
+}
+
+fn run_local_command(cli: &Cli) -> Option<Result<(), Box<dyn std::error::Error>>> {
+    match &cli.command {
+        Command::Library { command } => backup::execute(cli, command),
+        Command::Report { command } => {
+            Some(library_dir(cli).and_then(|dir| report::execute_library(dir, command, cli.json)))
+        }
+        Command::Diagnostics {
+            command: diagnostics::DiagnosticsCommand::Export { destination },
+        } => Some(
+            library_dir(cli).and_then(|dir| diagnostics::export_local(dir, destination, cli.json)),
+        ),
+        Command::Doctor {
+            export_support: Some(destination),
+            ..
+        } => Some(
+            library_dir(cli).and_then(|dir| diagnostics::export_local(dir, destination, cli.json)),
+        ),
+        _ => None,
+    }
 }
 
 fn write_recording_path(
@@ -553,6 +591,12 @@ fn render_library_snapshot(
         task::render(stdout, page)?;
     } else if let Some(page) = &view.provider {
         provider::render(stdout, page)?;
+    } else if let Some(page) = &view.diagnostics {
+        diagnostics::render(stdout, page)?;
+    } else if let Some(comparison) = &view.revision_comparison {
+        analysis::render_revision_comparison(stdout, comparison)?;
+    } else if let Some(dependencies) = &view.revision_dependencies {
+        analysis::render_revision_dependencies(stdout, dependencies)?;
     } else if let Some(page) = &view.schedule {
         schedule::render(stdout, page)?;
     } else if let Some(recognition) = &view.recognition {
@@ -760,6 +804,11 @@ fn main() -> ExitCode {
         }
         if let Some(refusal) = blocked_desk(&cli) {
             return Err(refusal.into());
+        }
+        if let Command::Report { command } = &cli.command
+            && report::execute_offline(command, cli.json)?
+        {
+            return Ok(());
         }
         init::resolve_directory(&mut cli)?;
         #[cfg(target_os = "linux")]

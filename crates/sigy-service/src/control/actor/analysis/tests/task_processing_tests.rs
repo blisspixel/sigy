@@ -456,6 +456,8 @@ async fn a_receipt_fault_rolls_back_its_job_and_a_restart_admits_the_rest_once()
         podcast_worker: None,
         text_worker: None,
         validation_worker: None,
+        planner_worker: None,
+        diagnostics: crate::diagnostics::DiagnosticSink::new(root.path().to_path_buf()),
         pool: super::super::Pool::new("local-restarted".into()),
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),

@@ -81,8 +81,12 @@ fn task_help_and_parser_expose_bounded_observation_commands()
         "execute",
         "execution",
         "cancel",
+        "planner-profile",
+        "plan",
+        "plan-status",
+        "cancel-plan",
     ] {
-        assert!(help.contains(command));
+        assert!(help.contains(command), "missing {command} in help");
     }
     assert!(help.contains("Creates no worker jobs"));
     for arguments in [
@@ -133,10 +137,121 @@ fn task_help_and_parser_expose_bounded_observation_commands()
             "--expected-generation",
             "0",
         ],
+        vec![
+            "task",
+            "plan",
+            "p1",
+            "--task",
+            "t1",
+            "--request-id",
+            "r1",
+            "--profile",
+            "prof1",
+            "--max-steps",
+            "17",
+        ],
     ] {
         let refused = invoke(&directory, &arguments)?;
         assert!(!refused.status.success());
     }
     assert!(!directory.exists());
+    Ok(())
+}
+
+#[test]
+fn wave9_cli_diagnostics_support_export_and_offline_report_verify_contracts()
+-> Result<(), Box<dyn std::error::Error>> {
+    use sigy_service::diagnostics::{DiagnosticComponent, DiagnosticRecord, DiagnosticSink};
+    let root = tempfile::tempdir()?;
+    let lib_dir = root.path().join("lib");
+    let url_canary = "CANARY_CLI_URL_SECRET_5512";
+
+    let init = invoke(&lib_dir, &["--json", "library", "init"])?;
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let add_src = invoke(
+        &lib_dir,
+        &[
+            "--json",
+            "source",
+            "add",
+            "radio:v1",
+            "--name",
+            "Canary Station",
+            "--url",
+            &format!("https://radio.example/private/{url_canary}?token=secret"),
+        ],
+    )?;
+    assert!(
+        add_src.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add_src.stderr)
+    );
+
+    // Write a diagnostic event containing a hostile URL canary; allow-list drops unsafe entity_id.
+    let mut sink = DiagnosticSink::new(lib_dir.clone());
+    sink.record(DiagnosticRecord {
+        component: DiagnosticComponent::Control,
+        stage: "ipc_request",
+        outcome: "ok",
+        error: None,
+        entity_id: Some(&format!("https://radio.example/{url_canary}")),
+        duration_ms: Some(4),
+        count: Some(1),
+    });
+
+    let status_out = invoke(&lib_dir, &["--json", "diagnostics", "status"])?;
+    assert!(
+        status_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_json: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+    assert_eq!(status_json["diagnostics"]["status"]["events_readable"], 1);
+
+    let tail_out = invoke(&lib_dir, &["--json", "diagnostics", "tail", "--limit", "8"])?;
+    assert!(
+        tail_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&tail_out.stderr)
+    );
+    let tail_text = String::from_utf8(tail_out.stdout)?;
+    assert!(!tail_text.contains(url_canary));
+
+    let support_dir = root.path().join("support-out");
+    let support_arg = support_dir.to_str().ok_or("support path")?;
+    let doc_out = invoke(
+        &lib_dir,
+        &["--json", "doctor", "--export-support", support_arg],
+    )?;
+    assert!(
+        doc_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&doc_out.stderr)
+    );
+    let support_body = std::fs::read_to_string(support_dir.join("support.json"))?;
+    assert!(!support_body.contains(url_canary));
+
+    let clear_out = invoke(&lib_dir, &["--json", "diagnostics", "clear"])?;
+    assert!(
+        clear_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&clear_out.stderr)
+    );
+    let clear_json: serde_json::Value = serde_json::from_slice(&clear_out.stdout)?;
+    assert_eq!(clear_json["diagnostics"]["cleared_files"], 1);
+
+    // Offline report verify runs without --data-dir and fails closed on missing/invalid directory.
+    let missing_bundle = root.path().join("no-such-bundle");
+    let verify_out = common::output(Command::new(env!("CARGO_BIN_EXE_sigy")).args([
+        "--json",
+        "report",
+        "verify",
+        missing_bundle.to_str().ok_or("bundle path")?,
+    ]))?;
+    assert!(!verify_out.status.success());
     Ok(())
 }

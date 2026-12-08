@@ -1359,6 +1359,7 @@ mod tests {
             | Operation::RegisterSource { .. }
             | Operation::Playlist { .. }
             | Operation::SourceMaintenance { .. }
+            | Operation::Diagnostics { .. }
             | Operation::Task { .. } => true,
             Operation::Claim { command } => !matches!(
                 command,

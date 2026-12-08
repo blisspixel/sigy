@@ -21,10 +21,12 @@ pub(crate) const SPEC_VERSION: &str = "sigy-task-spec-v1";
 pub(crate) const DECODER_TEMPLATE: &str = "ffmpeg-s16le-mono-16k-v1";
 pub(crate) const RECOGNITION_OUTPUT_BYTES: u64 = 1024 * 1024;
 pub(crate) const TRANSLATION_OUTPUT_BYTES: u64 = 64 * 1024;
+pub(crate) const PLANNER_OUTPUT_BYTES: u64 = 16 * 1024;
 pub(crate) const DECODER_MEMORY: u64 = 512 * 1024 * 1024;
 pub(crate) const DECODER_DEADLINE_MS: u64 = 60_000;
 const MAX_TOKEN_BYTES: usize = 256;
 const MAX_INLINE_BYTES: u64 = 4096;
+const MAX_PLANNER_INLINE_BYTES: u64 = 12 * 1024;
 const MAX_INPUTS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +34,7 @@ const MAX_INPUTS: usize = 256;
 pub(crate) enum TaskKind {
     Recognition,
     Translation,
+    Planning,
 }
 
 /// Content named by hash. The media type is a Sigy token such as `audio-wav`, not a
@@ -144,10 +147,19 @@ pub(crate) struct TranslationParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PlanningParams {
+    pub skill_id: String,
+    pub skill_sha256: String,
+    pub threads: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "task", rename_all = "snake_case")]
 pub(crate) enum TaskParams {
     Recognition(RecognitionParams),
     Translation(TranslationParams),
+    Planning(PlanningParams),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,7 +254,13 @@ impl TaskSpec {
             (self.kind, &self.params),
             (TaskKind::Recognition, TaskParams::Recognition(_))
                 | (TaskKind::Translation, TaskParams::Translation(_))
+                | (TaskKind::Planning, TaskParams::Planning(_))
         );
+        let max_inline = if self.kind == TaskKind::Planning {
+            MAX_PLANNER_INLINE_BYTES
+        } else {
+            MAX_INLINE_BYTES
+        };
         if self.version != SPEC_VERSION
             || !(1..=64).contains(&self.generation)
             || !kind_matches
@@ -251,7 +269,10 @@ impl TaskSpec {
             || !is_sha256(&self.profile_sha256)
             || self.inputs.is_empty()
             || self.inputs.len() > MAX_INPUTS
-            || !self.inputs.iter().all(input_valid)
+            || !self
+                .inputs
+                .iter()
+                .all(|input| input_valid(input, max_inline))
             || !self.assets.iter().all(asset_valid)
             || !params_valid(&self.params)
             || !execution_valid(self)
@@ -291,14 +312,14 @@ pub(crate) fn token(value: &str) -> bool {
             .any(|c| c.is_control() || matches!(c, '/' | '\\'))
 }
 
-fn input_valid(input: &TaskInput) -> bool {
+fn input_valid(input: &TaskInput, max_inline_bytes: u64) -> bool {
     match input {
         TaskInput::Blob(blob) => {
             is_sha256(&blob.sha256) && blob.bytes > 0 && token(&blob.media_type)
         }
         TaskInput::Text(text) => {
             text.bytes == text.text.len() as u64
-                && text.bytes <= MAX_INLINE_BYTES
+                && text.bytes <= max_inline_bytes
                 && text.sha256 == sha256_hex(text.text.as_bytes())
         }
     }
@@ -347,6 +368,11 @@ fn params_valid(params: &TaskParams) -> bool {
                     targets_valid(targets) && targets.split(',').any(|tag| tag == params.target)
                 })
                 && (1..=MAX_WORKER_THREADS).contains(&params.threads)
+        }
+        TaskParams::Planning(params) => {
+            params.skill_id == crate::task::planner::MONITOR_OBSERVATION_SKILL_ID
+                && params.skill_sha256 == crate::task::planner::monitor_observation_skill_sha256()
+                && (1..=crate::task::planner::MAX_PLAN_THREADS).contains(&params.threads)
         }
     }
 }
@@ -398,6 +424,19 @@ fn execution_valid(spec: &TaskSpec) -> bool {
                 params.threads,
                 MAX_CUE_DEADLINE_MS,
                 TRANSLATION_OUTPUT_BYTES,
+            )
+        }
+        TaskParams::Planning(params) => {
+            if spec.engine != crate::task::planner::PLANNER_ENGINE
+                || spec.template != crate::task::planner::MONITOR_OBSERVATION_SKILL_ID
+                || limits.decoder.is_some()
+            {
+                return false;
+            }
+            (
+                params.threads,
+                crate::task::planner::MAX_PLAN_WALL_MS,
+                PLANNER_OUTPUT_BYTES,
             )
         }
     };

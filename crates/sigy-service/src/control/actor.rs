@@ -29,6 +29,7 @@ mod click;
 mod discovery;
 mod listen;
 mod monitor;
+mod planner;
 mod playlist;
 mod podcast;
 mod retained;
@@ -69,6 +70,12 @@ pub(super) enum Message {
     ValidationFinished {
         id: String,
         result: Result<crate::storage::source_maintenance::ValidationSuccess>,
+    },
+    PlannerStepFinished {
+        plan: Box<crate::storage::tasks::planner::ActivePlan>,
+        context: Box<crate::task::planner::PlanContext>,
+        spec_sha256: String,
+        result: Result<crate::execution::ResultEnvelope>,
     },
     PlaylistFinished {
         id: String,
@@ -147,6 +154,8 @@ struct Actor {
     podcast_worker: Option<Worker>,
     text_worker: Option<Worker>,
     validation_worker: Option<Worker>,
+    planner_worker: Option<(String, Worker)>,
+    diagnostics: crate::diagnostics::DiagnosticSink,
     pool: analysis::Pool,
     listen_workers: HashMap<String, LiveListen>,
     retained_workers: HashMap<String, retained::LiveRetained>,
@@ -189,54 +198,21 @@ impl Actor {
             Operation::Retained { command } => return self.apply_retained(command),
             Operation::Analysis { command } => self.analysis(command)?,
             Operation::Radio {
-                command: super::DirectoryOperation::Refresh { id, request },
-            } => {
-                self.start_directory(&id, request)?;
-                Operation::Radio {
-                    command: super::DirectoryOperation::RefreshStatus { id },
-                }
-            }
-            Operation::Playlist {
-                command: super::PlaylistOperation::Resolve { id, revision_id },
-            } => {
-                self.start_playlist(&id, &revision_id)?;
-                Operation::Playlist {
-                    command: super::PlaylistOperation::Status { id },
-                }
-            }
-            Operation::SourceMaintenance {
                 command:
-                    super::SourceMaintenanceOperation::Validate {
-                        id,
-                        revision_id,
-                        max_bytes,
-                        max_ms,
-                        decode_check,
-                    },
-            } => {
-                self.start_source_validation(&id, &revision_id, max_bytes, max_ms, decode_check)?;
-                Operation::SourceMaintenance {
-                    command: super::SourceMaintenanceOperation::ValidationStatus { id },
-                }
+                    super::DirectoryOperation::Refresh { .. } | super::DirectoryOperation::Click { .. },
             }
-            Operation::Podcast { command }
-                if matches!(
-                    command,
+            | Operation::Playlist {
+                command: super::PlaylistOperation::Resolve { .. },
+            }
+            | Operation::SourceMaintenance {
+                command: super::SourceMaintenanceOperation::Validate { .. },
+            }
+            | Operation::Podcast {
+                command:
                     super::PodcastOperation::Refresh { .. }
-                        | super::PodcastOperation::Download { .. }
-                        | super::PodcastOperation::Text { .. }
-                ) =>
-            {
-                self.stage_podcast(command)?
-            }
-            Operation::Radio {
-                command: super::DirectoryOperation::Click { id, request },
-            } => {
-                self.start_click(&id, request)?;
-                Operation::Radio {
-                    command: super::DirectoryOperation::ClickStatus { id },
-                }
-            }
+                    | super::PodcastOperation::Download { .. }
+                    | super::PodcastOperation::Text { .. },
+            } => self.stage_network_operation(operation)?,
             Operation::Record { command }
                 if matches!(
                     command,
@@ -267,6 +243,15 @@ impl Actor {
                     command: super::ListenOperation::Status { id },
                 }
             }
+            Operation::Task { command }
+                if matches!(
+                    command,
+                    super::TaskOperation::Plan { .. } | super::TaskOperation::CancelPlan { .. }
+                ) =>
+            {
+                self.stage_planner(command)?
+            }
+            Operation::Diagnostics { command } => return self.apply_diagnostics(command),
             Operation::Playback { command } => return self.playback(command),
             Operation::Schedule { command }
                 if matches!(
@@ -280,6 +265,87 @@ impl Actor {
             other => other,
         };
         self.finish_snapshot(operation, created)
+    }
+
+    fn stage_network_operation(&mut self, operation: Operation) -> Result<Operation> {
+        match operation {
+            Operation::Radio {
+                command: super::DirectoryOperation::Refresh { id, request },
+            } => {
+                self.start_directory(&id, request)?;
+                Ok(Operation::Radio {
+                    command: super::DirectoryOperation::RefreshStatus { id },
+                })
+            }
+            Operation::Radio {
+                command: super::DirectoryOperation::Click { id, request },
+            } => {
+                self.start_click(&id, request)?;
+                Ok(Operation::Radio {
+                    command: super::DirectoryOperation::ClickStatus { id },
+                })
+            }
+            Operation::Playlist {
+                command: super::PlaylistOperation::Resolve { id, revision_id },
+            } => {
+                self.start_playlist(&id, &revision_id)?;
+                Ok(Operation::Playlist {
+                    command: super::PlaylistOperation::Status { id },
+                })
+            }
+            Operation::SourceMaintenance {
+                command:
+                    super::SourceMaintenanceOperation::Validate {
+                        id,
+                        revision_id,
+                        max_bytes,
+                        max_ms,
+                        decode_check,
+                    },
+            } => {
+                self.start_source_validation(&id, &revision_id, max_bytes, max_ms, decode_check)?;
+                Ok(Operation::SourceMaintenance {
+                    command: super::SourceMaintenanceOperation::ValidationStatus { id },
+                })
+            }
+            Operation::Podcast { command } => self.stage_podcast(command),
+            other => Ok(other),
+        }
+    }
+
+    fn stage_planner(&mut self, command: super::TaskOperation) -> Result<Operation> {
+        match command {
+            super::TaskOperation::Plan {
+                id,
+                task_id,
+                request_id,
+                spec,
+            } => {
+                self.start_task_plan(&id, &task_id, &request_id, &spec)?;
+                Ok(Operation::Task {
+                    command: super::TaskOperation::PlanStatus { id },
+                })
+            }
+            super::TaskOperation::CancelPlan { id } => {
+                self.cancel_task_plan_live(&id)?;
+                Ok(Operation::Task {
+                    command: super::TaskOperation::PlanStatus { id },
+                })
+            }
+            other => Ok(Operation::Task { command: other }),
+        }
+    }
+
+    fn apply_diagnostics(&mut self, command: super::DiagnosticsOperation) -> Result<Snapshot> {
+        let mut snapshot = super::diagnostics::apply(
+            self.library.store(),
+            Some(self.library.directory()),
+            command,
+            self.diagnostics.dropped_events(),
+            self.diagnostics.last_write_fault(),
+        )?;
+        self.apply_capture_dispatch(&mut snapshot)?;
+        Ok(snapshot)
     }
 
     fn finish_snapshot(&mut self, operation: Operation, created: Option<bool>) -> Result<Snapshot> {
@@ -298,15 +364,21 @@ impl Actor {
                 self.attach_listen(listen);
             }
         }
-        if let Some(doctor) = snapshot.doctor.as_mut()
-            && !self.unrecorded_evidence_failures.is_empty()
-        {
-            let failures: Vec<_> = self
-                .unrecorded_evidence_failures
-                .values()
-                .cloned()
-                .collect();
-            super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
+        if let Some(doctor) = snapshot.doctor.as_mut() {
+            if !self.unrecorded_evidence_failures.is_empty() {
+                let failures: Vec<_> = self
+                    .unrecorded_evidence_failures
+                    .values()
+                    .cloned()
+                    .collect();
+                super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
+            }
+            super::doctor::note_diagnostics_runtime(
+                doctor,
+                self.library.directory(),
+                self.diagnostics.dropped_events(),
+                self.diagnostics.last_write_fault(),
+            );
         }
         self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
@@ -611,15 +683,21 @@ impl Actor {
             page.newly_created = created;
             snapshot.schedule = Some(page);
         }
-        if let Some(doctor) = snapshot.doctor.as_mut()
-            && !self.unrecorded_evidence_failures.is_empty()
-        {
-            let failures: Vec<_> = self
-                .unrecorded_evidence_failures
-                .values()
-                .cloned()
-                .collect();
-            super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
+        if let Some(doctor) = snapshot.doctor.as_mut() {
+            if !self.unrecorded_evidence_failures.is_empty() {
+                let failures: Vec<_> = self
+                    .unrecorded_evidence_failures
+                    .values()
+                    .cloned()
+                    .collect();
+                super::doctor::note_unrecorded_evidence_failures(doctor, &failures);
+            }
+            super::doctor::note_diagnostics_runtime(
+                doctor,
+                self.library.directory(),
+                self.diagnostics.dropped_events(),
+                self.diagnostics.last_write_fault(),
+            );
         }
         self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
@@ -923,6 +1001,9 @@ impl Actor {
         if let Some(worker) = &self.validation_worker {
             worker.stop.send_replace(true);
         }
+        if let Some((_, worker)) = &self.planner_worker {
+            worker.stop.send_replace(true);
+        }
         for session in self.listen_workers.values() {
             session.worker.stop.send_replace(true);
         }
@@ -941,6 +1022,7 @@ impl Actor {
             && self.podcast_worker.is_none()
             && self.text_worker.is_none()
             && self.validation_worker.is_none()
+            && self.planner_worker.is_none()
             && self.pool.is_empty()
     }
 }
@@ -963,6 +1045,7 @@ pub(super) fn spawn(
     stopping: watch::Sender<bool>,
 ) -> Result<(mpsc::Sender<Message>, thread::JoinHandle<()>)> {
     let (sender, mut receiver) = mpsc::channel::<Message>(super::MAX_CLIENTS);
+    let diagnostics_dir = library.directory().to_path_buf();
     let mut actor = Actor {
         library,
         runtime: tokio::runtime::Handle::current(),
@@ -974,6 +1057,8 @@ pub(super) fn spawn(
         podcast_worker: None,
         text_worker: None,
         validation_worker: None,
+        planner_worker: None,
+        diagnostics: crate::diagnostics::DiagnosticSink::new(diagnostics_dir),
         pool: analysis::Pool::new(crate::storage::job_pool::lease_owner(
             crate::storage::now_ms()?,
         )),
@@ -1101,6 +1186,14 @@ fn dispatch_worker_event(actor: &mut Actor, message: Message) -> bool {
         Message::ValidationFinished { id, result } => {
             actor.finish_source_validation(&id, result).is_err()
         }
+        Message::PlannerStepFinished {
+            plan,
+            context,
+            spec_sha256,
+            result,
+        } => actor
+            .finish_planner_step(*plan, &context, &spec_sha256, result)
+            .is_err(),
         Message::PlaylistFinished { id, result } => actor.finish_playlist(&id, result).is_err(),
         Message::ClickFinished { id, result } => actor.finish_click(&id, result).is_err(),
         Message::PodcastFinished { id, result } => actor.finish_podcast(&id, result).is_err(),
@@ -1232,11 +1325,27 @@ fn answer(
     started: Instant,
 ) {
     let stop = matches!(operation, Operation::Stop {});
+    let is_diag = matches!(operation, Operation::Diagnostics { .. });
     let result = if *stopped {
         Err(Error::ServiceStopped)
     } else {
         actor.apply(operation)
     };
+    if let Err(error) = &result
+        && !is_diag
+    {
+        actor
+            .diagnostics
+            .record(crate::diagnostics::DiagnosticRecord {
+                component: crate::diagnostics::DiagnosticComponent::Control,
+                stage: "ipc_request",
+                outcome: "error",
+                error: Some(error),
+                entity_id: None,
+                duration_ms: None,
+                count: None,
+            });
+    }
     if stop && result.is_ok() {
         *stopped = true;
         actor.stop();
