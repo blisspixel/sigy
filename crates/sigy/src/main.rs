@@ -309,10 +309,13 @@ fn library_dir(cli: &Cli) -> Result<&Path, Box<dyn std::error::Error>> {
         .ok_or("--data-dir is required".into())
 }
 
-async fn execute(cli: &Cli) -> Result<Option<Snapshot>, Box<dyn std::error::Error>> {
+async fn execute(cli: &Cli) -> Result<Option<Box<Snapshot>>, Box<dyn std::error::Error>> {
     let data_dir = library_dir(cli)?;
     if let Command::Service { command } = &cli.command {
-        return service::execute(data_dir, command).await;
+        return Ok(service::execute(data_dir, command).await?.map(Box::new));
+    }
+    if let Command::Radio { command } = &cli.command {
+        return Ok(Some(Box::new(radio::execute(data_dir, command).await?)));
     }
     let create = matches!(
         cli.command,
@@ -320,59 +323,66 @@ async fn execute(cli: &Cli) -> Result<Option<Snapshot>, Box<dyn std::error::Erro
             command: LibraryCommand::Init
         }
     );
-    let operation = if let Command::Budget {
-        command: BudgetCommand::Set { scope, usd },
-    } = &cli.command
-    {
-        Operation::SetBudget {
-            scope: scope.clone(),
-            limit_usd: usd.to_string(),
-        }
-    } else if let Command::Source { command } = &cli.command {
-        command.operation()
-    } else if let Command::Podcast { command } = &cli.command {
-        command.operation()
-    } else if let Command::Radio { command } = &cli.command {
-        return Ok(Some(radio::execute(data_dir, command).await?));
-    } else if let Command::Explore { filters, favorites } = &cli.command {
-        Operation::Radio {
-            command: control::DirectoryOperation::Explore {
-                filter: filters.filter()?,
-                favorites_only: *favorites,
-            },
-        }
-    } else if let Command::Record { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Schedule { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Analysis { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Dvr { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Monitor { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Claim { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Task { command } = &cli.command {
-        command.operation()?
-    } else if let Command::Provider { command } = &cli.command {
-        command.operation()
-    } else if let Command::Diagnostics { command } = &cli.command {
-        command
-            .operation()
-            .ok_or("diagnostics export runs directly against the library")?
-    } else if matches!(cli.command, Command::Doctor { .. }) {
-        Operation::Doctor {}
-    } else {
-        Operation::Status {}
-    };
+    let operation = build_operation(cli)?;
     match Library::open(data_dir, create) {
-        Ok(mut library) => Ok(Some(control::apply_library(&mut library, operation)?)),
+        Ok(mut library) => Ok(Some(Box::new(control::apply_library(
+            &mut library,
+            operation,
+        )?))),
         Err(sigy_service::Error::LibraryBusy) if !create => {
-            Ok(Some(control::request(data_dir, operation).await?))
+            Ok(Some(Box::new(control::request(data_dir, operation).await?)))
         }
         Err(error) => Err(error.into()),
     }
+}
+
+fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
+    Ok(
+        if let Command::Budget {
+            command: BudgetCommand::Set { scope, usd },
+        } = &cli.command
+        {
+            Operation::SetBudget {
+                scope: scope.clone(),
+                limit_usd: usd.to_string(),
+            }
+        } else if let Command::Source { command } = &cli.command {
+            command.operation()
+        } else if let Command::Podcast { command } = &cli.command {
+            command.operation()
+        } else if let Command::Explore { filters, favorites } = &cli.command {
+            Operation::Radio {
+                command: control::DirectoryOperation::Explore {
+                    filter: filters.filter()?,
+                    favorites_only: *favorites,
+                },
+            }
+        } else if let Command::Record { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Schedule { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Analysis { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Dvr { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Monitor { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Claim { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Task { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Provider { command } = &cli.command {
+            command.operation()
+        } else if let Command::Diagnostics { command } = &cli.command {
+            command
+                .operation()
+                .ok_or("diagnostics export runs directly against the library")?
+        } else if matches!(cli.command, Command::Doctor { .. }) {
+            Operation::Doctor {}
+        } else {
+            Operation::Status {}
+        },
+    )
 }
 
 async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {

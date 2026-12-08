@@ -46,7 +46,7 @@ cd "ffmpeg-$version"
   --disable-x86asm --disable-network --disable-ffplay --disable-ffprobe \
   --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav \
   --enable-decoder=pcm_u8,pcm_s16le --enable-encoder=pcm_s16le \
-  --enable-muxer=null --enable-filter=anull,aresample,atrim,asetpts
+  --enable-muxer=null,s16le --enable-filter=anull,aresample,atrim,asetpts
 make -j2
 printf '%s=%s/ffmpeg\n' "$variable" "$PWD" >> "$GITHUB_ENV"
 )
