@@ -12,6 +12,7 @@ Source-only development checkpoint for delivery waves 5 through 9. Catalog schem
 - Add an offline place reference, radius search, bounded source validation with immutable endpoint repair, and a free-form retained range desk.
 - Add a private diagnostics ring, redacted support export, cue-level revision comparison, offline provenance report bundles, and a bounded local task planner that spends USD 0.
 - Enable the pinned Linux CI decoder's `pcm_s16le` muxer. The public `ffmpeg -f` name remains `s16le`. A request for the component name `s16le` left that muxer out, so recognition transcoding failed before any sample was written.
+- Move `serde`, `serde_core`, and `serde_derive` from yanked 1.0.229 to 1.0.230 in the workspace lockfile and in the standalone experiment lockfiles that resolve them.
 
 ## 0.1.0-dev.20261207 (2026-12-07)
 

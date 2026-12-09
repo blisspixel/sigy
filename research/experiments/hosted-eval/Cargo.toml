@@ -14,7 +14,7 @@ scorer-probe = { path = "../language-scorer" }
 sigy-core = { path = "../../../crates/sigy-core" }
 base64 = { version = "=0.22.1", default-features = false, features = ["std"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls"] }
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = { version = "=1.0.157", features = ["raw_value"] }
 sha2 = "=0.11.3"
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "macros", "time", "net", "io-util"] }
