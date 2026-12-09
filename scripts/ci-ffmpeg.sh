@@ -42,12 +42,16 @@ gpg --batch --homedir "$task_root/keyring" --status-fd 1 --verify "$archive.asc"
 awk '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $3 == "FCF986EA15E6E293A5644F10B4322F04D67658D8" { valid=1 } END { exit !valid }' "$archive.signature.status"
 tar -xJf "$archive"
 cd "ffmpeg-$version"
+# Configure calls this muxer pcm_s16le. The ffmpeg -f name stays s16le.
+# A request for s16le matches nothing once null matches, so the muxer stays off
+# and ASR transcoding fails before any sample is written.
 ./configure --disable-everything --disable-autodetect --disable-doc --disable-debug \
   --disable-x86asm --disable-network --disable-ffplay --disable-ffprobe \
   --enable-ffmpeg --enable-protocol=file,pipe --enable-demuxer=wav \
   --enable-decoder=pcm_u8,pcm_s16le --enable-encoder=pcm_s16le \
-  --enable-muxer=null,s16le --enable-filter=anull,aresample,atrim,asetpts
+  --enable-muxer=null,pcm_s16le --enable-filter=anull,aresample,atrim,asetpts
 make -j2
+./ffmpeg -hide_banner -muxers | grep -q s16le
 printf '%s=%s/ffmpeg\n' "$variable" "$PWD" >> "$GITHUB_ENV"
 )
 

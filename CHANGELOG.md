@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261208 (2026-12-08)
+
+Source-only development checkpoint for delivery waves 5 through 9. Catalog schema advances from v54 to v59 and local IPC advances from v59 to v62. No binaries or models are distributed. No roadmap stage has exited and there is no supported release. Language quality, acoustic output, and hardware profiles remain unqualified.
+
+- Measure explorer key-to-frame timing in the production loop, keep a durable host resource envelope with reserved capture headroom, and rehearse multi-segment capture faults through kill, restart, and clean restore.
+- Set the recognition cut edge to 750 ms from measured mid-speech cuts, move model re-hashing off the async runtime, and record the Linux CPU calibration-32 replay. Canadian French, Navajo, Klingon, broadcast speech, and holdout audio stay unqualified.
+- Store explicit translation targets beside historical English results. Undeclared and wrong targets are refused. Non-English quality stays unqualified.
+- Add an offline place reference, radius search, bounded source validation with immutable endpoint repair, and a free-form retained range desk.
+- Add a private diagnostics ring, redacted support export, cue-level revision comparison, offline provenance report bundles, and a bounded local task planner that spends USD 0.
+- Enable the pinned Linux CI decoder's `pcm_s16le` muxer. The public `ffmpeg -f` name remains `s16le`. A request for the component name `s16le` left that muxer out, so recognition transcoding failed before any sample was written.
+
 ## 0.1.0-dev.20261207 (2026-12-07)
 
 Source-only development checkpoint for truthful capture dispatch, explorer text layout, full process-restart publication recovery evidence, dependency refresh, visual identity study, repository baseline alignment, and dependency-ordered dev-flow roadmap updates. Catalog schema stays v54 and local IPC advances to v59. No binaries or models are distributed, and no roadmap stage exit or supported release is claimed.
