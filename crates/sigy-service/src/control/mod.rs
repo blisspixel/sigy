@@ -3,6 +3,7 @@
 mod actor;
 mod analysis;
 mod claim;
+mod diagnostics;
 mod discovery;
 pub(crate) mod doctor;
 mod dvr;
@@ -37,6 +38,7 @@ pub use analysis::{
     RecognitionView, TranscriptCueView, TranscriptView, TranslationProfileOperation,
 };
 pub use claim::{ClaimOperation, ClaimPage};
+pub use diagnostics::{DiagnosticsOperation, DiagnosticsPage};
 pub use discovery::{
     DirectoryCatalog, DirectoryOperation, DirectoryPolicyPage, LinkedRecording, LinkedSource,
     LinkedStationContext, OrderedStationPage, PolicyDisposition, StationPage,
@@ -64,7 +66,7 @@ pub use server::{request, run};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 61;
+pub const PROTOCOL_VERSION: u32 = 62;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -165,6 +167,10 @@ pub enum Operation {
     SourceMaintenance {
         command: SourceMaintenanceOperation,
     },
+    /// Finite private local diagnostics ring status, tail, and clear (Operation 47).
+    Diagnostics {
+        command: DiagnosticsOperation,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -192,6 +198,7 @@ impl std::fmt::Debug for Operation {
             Self::Task { .. } => "task",
             Self::Claim { .. } => "claim",
             Self::SourceMaintenance { .. } => "source_maintenance",
+            Self::Diagnostics { .. } => "diagnostics",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -293,6 +300,15 @@ pub struct Snapshot {
     /// Bounded local source validation or candidate endpoint repair receipt (EX-04).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_maintenance: Option<Box<SourceMaintenancePage>>,
+    /// Redacted local diagnostics status or bounded event tail (Operation 47).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<Box<DiagnosticsPage>>,
+    /// Read-only cue-level revision comparison (Operation 46).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_comparison: Option<Box<crate::storage::revisions::RevisionComparison>>,
+    /// Read-only dependent-artifact summary for one transcript revision (Operation 46).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_dependencies: Option<Box<crate::storage::revisions::RevisionDependencies>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -391,6 +407,10 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Claim { command } => return claim::apply(store, command),
         Operation::SourceMaintenance { command } => {
             return source_maintenance::apply(store, command);
+        }
+        Operation::Diagnostics { command } => {
+            let dir = store.library_directory();
+            return diagnostics::apply(store, dir.as_deref(), command, 0, None);
         }
         Operation::Record { command } => {
             if let RecordingOperation::Metadata { id } = &command {
@@ -559,6 +579,9 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         task: None,
         claim: None,
         source_maintenance: None,
+        diagnostics: None,
+        revision_comparison: None,
+        revision_dependencies: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

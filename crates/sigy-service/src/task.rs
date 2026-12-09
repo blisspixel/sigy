@@ -6,6 +6,7 @@ use crate::{Error, Result, monitor::MonitorCoverage};
 
 pub mod collection;
 pub mod evidence;
+pub mod planner;
 pub mod processing;
 pub mod run;
 pub mod snapshot;

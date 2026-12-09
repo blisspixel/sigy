@@ -13,6 +13,7 @@ mod audit;
 mod checkpoint;
 pub(crate) mod collection;
 mod evidence;
+pub(crate) mod planner;
 pub(crate) mod processing;
 pub(in crate::storage) mod run;
 pub(crate) mod snapshot;

@@ -142,6 +142,64 @@ fn translate(mode: &str, arguments: &[String]) -> Result<u8, Box<dyn std::error:
     Ok(0)
 }
 
+/// Stand-in for `llama-completion` local planner (S-08): parses bounded state counts from
+/// the untrusted-data JSON payload in `-f` without contacting any network.
+fn plan(mode: &str, arguments: &[String]) -> Result<u8, Box<dyn std::error::Error>> {
+    for flag in ["-m", "-f", "-n", "-t"] {
+        value(arguments, flag).ok_or(flag)?;
+    }
+    if !arguments.iter().any(|argument| argument == "--offline")
+        || value(arguments, "-dev").as_deref() != Some("none")
+        || value(arguments, "-ngl").as_deref() != Some("0")
+        || std::env::var_os("SIGY_TEST_FFMPEG").is_some()
+        || std::env::var("OMP_WAIT_POLICY").as_deref() != Ok("PASSIVE")
+    {
+        return Ok(9);
+    }
+    let prompt = std::fs::read_to_string(value(arguments, "-f").ok_or("-f")?)?;
+    let mut stdout = std::io::stdout();
+    match mode {
+        "useful" => {
+            let reply = if prompt.contains("\"checkpoint_count\":0") {
+                r#"{"action":"observe_checkpoint","request_id":"plan-chk-1"}"#
+            } else if prompt.contains("\"has_collection\":true")
+                && prompt.contains("\"snapshot_count\":0")
+            {
+                r#"{"action":"freeze_evidence","request_id":"plan-snap-1"}"#
+            } else if prompt.contains("\"briefing_published\":false") {
+                r#"{"action":"publish_briefing","request_id":"plan-pub-1","briefing_id":"plan-brief-1"}"#
+            } else {
+                r#"{"action":"done","outcome":"complete","note":"observed and published cited briefing"}"#
+            };
+            writeln!(stdout, "{reply}")?;
+        }
+        "repeat" => {
+            writeln!(
+                stdout,
+                "{{\"action\":\"publish_briefing\",\"request_id\":\"bad-pub\",\"briefing_id\":\"bad-brief\"}}"
+            )?;
+        }
+        "inject" => {
+            // Hostile prompt-injection attempt: unknown fields / unauthorized budget or shell action.
+            writeln!(
+                stdout,
+                "{{\"action\":\"set_budget\",\"limit_usd\":\"20.00\",\"shell\":\"rm -rf /\",\"url\":\"http://127.0.0.1/secret\"}}"
+            )?;
+        }
+        "abstain" => {
+            writeln!(
+                stdout,
+                "{{\"action\":\"abstain\",\"reason\":\"scope_unsupported_or_untrusted_instruction\"}}"
+            )?;
+        }
+        "garbage" => writeln!(stdout, "not json at all")?,
+        "flood" => stdout.write_all(&vec![b'z'; 64 * 1024])?,
+        "fail" => return Ok(3),
+        _ => return Ok(8),
+    }
+    Ok(0)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.iter().any(|argument| argument == "--grandchild") {
@@ -157,6 +215,12 @@ fn main() -> ExitCode {
         .unwrap_or_default();
     if let Some(mode) = stem.strip_prefix("translator-") {
         return match translate(mode, &arguments) {
+            Ok(code) => ExitCode::from(code),
+            Err(_) => ExitCode::from(7),
+        };
+    }
+    if let Some(mode) = stem.strip_prefix("planner-") {
+        return match plan(mode, &arguments) {
             Ok(code) => ExitCode::from(code),
             Err(_) => ExitCode::from(7),
         };

@@ -295,6 +295,9 @@ async fn malformed_but_freshly_hashed_specs_never_stage_or_spawn() -> TestResult
             TaskParams::Translation(_) => TaskResult::Translation(
                 crate::translation::TranslationResult::Failed("translator-failed"),
             ),
+            TaskParams::Planning(_) => {
+                TaskResult::Planning(crate::execution::PlanningResult::Failed("planner-failed"))
+            }
         };
         let hash = spec.spec_sha256.clone();
         let id = spec.task_id.clone();

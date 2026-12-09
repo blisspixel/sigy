@@ -170,3 +170,53 @@ fn translation_echo_flood_and_cpu_contract_are_predictable() -> TestResult {
     assert_eq!(launch(root.path(), "translator-echo", &arguments)?.0, 9);
     Ok(())
 }
+
+#[test]
+fn planner_useful_adversarial_and_cpu_contract_are_predictable() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let prompt = root.path().join("plan-prompt.txt");
+    fs::write(
+        &prompt,
+        "SIGY_SKILL\n{\"checkpoint_count\":0,\"briefing_published\":false}",
+    )?;
+    let mut arguments: Vec<_> = [
+        "-m",
+        "model",
+        "-f",
+        "prompt",
+        "-n",
+        "256",
+        "-t",
+        "2",
+        "--offline",
+        "-dev",
+        "none",
+        "-ngl",
+        "0",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    arguments[3] = prompt.to_string_lossy().into_owned();
+    let (code, stdout) = launch(root.path(), "planner-useful", &arguments)?;
+    assert_eq!(code, 0);
+    assert!(String::from_utf8(stdout)?.contains("observe_checkpoint"));
+    assert!(
+        String::from_utf8(launch(root.path(), "planner-inject", &arguments)?.1)?
+            .contains("set_budget")
+    );
+    assert!(
+        String::from_utf8(launch(root.path(), "planner-abstain", &arguments)?.1)?
+            .contains("abstain")
+    );
+    assert_eq!(
+        launch(root.path(), "planner-flood", &arguments)?.1.len(),
+        64 * 1024
+    );
+    assert_eq!(launch(root.path(), "planner-fail", &arguments)?.0, 3);
+    assert_eq!(launch(root.path(), "planner-unknown", &arguments)?.0, 8);
+    assert_eq!(launch(root.path(), "planner-useful", &[])?.0, 7);
+    arguments[10] = "gpu".into();
+    assert_eq!(launch(root.path(), "planner-useful", &arguments)?.0, 9);
+    Ok(())
+}

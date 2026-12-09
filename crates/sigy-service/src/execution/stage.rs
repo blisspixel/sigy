@@ -72,6 +72,7 @@ impl LocalStage {
         let name = match spec.kind {
             TaskKind::Recognition => format!("{}-g{}", spec.task_id, spec.generation),
             TaskKind::Translation => format!("translate-{}-g{}", spec.task_id, spec.generation),
+            TaskKind::Planning => format!("plan-{}-g{}", spec.task_id, spec.generation),
         };
         self.library.join(SCRATCH).join(name)
     }

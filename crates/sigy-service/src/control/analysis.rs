@@ -111,6 +111,22 @@ pub enum AnalysisOperation {
     Search {
         query: ArchiveQuery,
     },
+    /// Compare two stored transcript revisions or two translation revisions (Operation 46).
+    CompareRevisions {
+        id: String,
+        left_revision: i64,
+        right_revision: i64,
+        #[serde(default)]
+        transcript_revision: Option<i64>,
+        #[serde(default)]
+        target: Option<String>,
+    },
+    /// Inspect translations, findings, briefings, and claims citing one transcript revision (Operation 46).
+    Dependencies {
+        id: String,
+        #[serde(default)]
+        transcript_revision: Option<i64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,21 +340,27 @@ pub(super) fn apply(store: &mut Store, command: AnalysisOperation) -> Result<Sna
         }
         AnalysisOperation::Languages { command } => return languages(store, command),
         AnalysisOperation::Search { query } => return search(store, query),
-        AnalysisOperation::Job { id } => {
-            let mut snapshot = super::snapshot(store)?;
-            if store.analysis_job_kind(&id)?.is_none()
-                && let Ok(job) = store.translation_job(&id)
-            {
-                snapshot.recognition = Some(Box::new(RecognitionView::TranslationJob { job }));
-            } else if store.analysis_job_kind(&id)?.as_deref() == Some("local_asr") {
-                snapshot.recognition = Some(Box::new(RecognitionView::Job {
-                    job: store.local_asr_job(&id)?,
-                }));
-            } else {
-                snapshot.analysis_job = Some(store.analysis_job(&id)?);
-            }
-            return Ok(snapshot);
+        AnalysisOperation::CompareRevisions {
+            id,
+            left_revision,
+            right_revision,
+            transcript_revision,
+            target,
+        } => {
+            return compare_revisions(
+                store,
+                &id,
+                left_revision,
+                right_revision,
+                transcript_revision,
+                target.as_deref(),
+            );
         }
+        AnalysisOperation::Dependencies {
+            id,
+            transcript_revision,
+        } => return dependencies(store, &id, transcript_revision),
+        AnalysisOperation::Job { id } => return job(store, &id),
         AnalysisOperation::Verify { .. }
         | AnalysisOperation::Cancel { .. }
         | AnalysisOperation::Transcribe { .. }
@@ -347,6 +369,49 @@ pub(super) fn apply(store: &mut Store, command: AnalysisOperation) -> Result<Sna
         }
     };
     finish(store, record, disposition)
+}
+
+fn compare_revisions(
+    store: &Store,
+    id: &str,
+    left_revision: i64,
+    right_revision: i64,
+    transcript_revision: Option<i64>,
+    target: Option<&str>,
+) -> Result<Snapshot> {
+    let comparison = store.compare_revisions(
+        id,
+        left_revision,
+        right_revision,
+        transcript_revision,
+        target,
+    )?;
+    let mut snapshot = super::snapshot(store)?;
+    snapshot.revision_comparison = Some(Box::new(comparison));
+    Ok(snapshot)
+}
+
+fn dependencies(store: &Store, id: &str, transcript_revision: Option<i64>) -> Result<Snapshot> {
+    let deps = store.revision_dependencies(id, transcript_revision)?;
+    let mut snapshot = super::snapshot(store)?;
+    snapshot.revision_dependencies = Some(Box::new(deps));
+    Ok(snapshot)
+}
+
+fn job(store: &Store, id: &str) -> Result<Snapshot> {
+    let mut snapshot = super::snapshot(store)?;
+    if store.analysis_job_kind(id)?.is_none()
+        && let Ok(job) = store.translation_job(id)
+    {
+        snapshot.recognition = Some(Box::new(RecognitionView::TranslationJob { job }));
+    } else if store.analysis_job_kind(id)?.as_deref() == Some("local_asr") {
+        snapshot.recognition = Some(Box::new(RecognitionView::Job {
+            job: store.local_asr_job(id)?,
+        }));
+    } else {
+        snapshot.analysis_job = Some(store.analysis_job(id)?);
+    }
+    Ok(snapshot)
 }
 
 fn transcript(

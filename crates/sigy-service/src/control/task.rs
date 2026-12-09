@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{Snapshot, snapshot};
 use crate::task::collection::{TaskCollectionSpec, TaskCollectionView};
 use crate::task::evidence::TaskEvidenceView;
+use crate::task::planner::{PlanSpec, PlannerProfile, PlannerProfileView, TaskPlanView};
 use crate::task::processing::{TaskProcessingSpec, TaskProcessingView};
 use crate::task::run::{TaskEvidenceBriefing, TaskRunSpec, TaskRunView, TaskSnapshotRunSpec};
 use crate::task::snapshot::TaskEvidenceSnapshot;
@@ -116,6 +117,27 @@ pub enum TaskOperation {
     Evidence {
         id: String,
     },
+    /// Register an immutable local planner profile (S-08).
+    AddPlannerProfile {
+        profile: Box<PlannerProfile>,
+    },
+    /// List redacted planner profiles without exposing local paths (S-08).
+    ListPlannerProfiles {},
+    /// Run a finite local task plan strictly inside immutable `TaskSpec` scope (requires service).
+    Plan {
+        id: String,
+        task_id: String,
+        request_id: String,
+        spec: Box<PlanSpec>,
+    },
+    /// Inspect one local task plan and its append-only step log (S-08).
+    PlanStatus {
+        id: String,
+    },
+    /// Cancel a running local task plan cleanly (S-08).
+    CancelPlan {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +174,16 @@ pub enum TaskPage {
     },
     Withdrawal {
         withdrawal: Option<Box<TaskWithdrawalView>>,
+    },
+    PlannerProfile {
+        profile: Box<PlannerProfileView>,
+        created: bool,
+    },
+    PlannerProfiles {
+        profiles: Vec<PlannerProfileView>,
+    },
+    Plan {
+        plan: Box<TaskPlanView>,
     },
 }
 
@@ -225,6 +257,28 @@ pub(super) fn apply(store: &mut Store, command: TaskOperation) -> Result<Snapsho
                 expected_withdrawal_generation,
                 now,
             )?)),
+        },
+        TaskOperation::AddPlannerProfile { profile } => {
+            let created = store.register_planner_profile(&profile, now)?;
+            let view = store
+                .list_planner_profiles()?
+                .into_iter()
+                .find(|entry| entry.id == profile.id)
+                .ok_or(crate::Error::CatalogIntegrity)?;
+            TaskPage::PlannerProfile {
+                profile: Box::new(view),
+                created,
+            }
+        }
+        TaskOperation::ListPlannerProfiles {} => TaskPage::PlannerProfiles {
+            profiles: store.list_planner_profiles()?,
+        },
+        TaskOperation::Plan { .. } => return Err(crate::Error::ServiceRequired),
+        TaskOperation::PlanStatus { id } => TaskPage::Plan {
+            plan: Box::new(store.task_plan(&id)?),
+        },
+        TaskOperation::CancelPlan { id } => TaskPage::Plan {
+            plan: Box::new(store.cancel_task_plan(&id, now)?),
         },
         grant => grant_page(store, grant, now)?,
     };
@@ -357,7 +411,12 @@ fn grant_page(store: &mut Store, command: TaskOperation, now: i64) -> Result<Tas
         | TaskOperation::EvidenceBriefing { .. }
         | TaskOperation::Evidence { .. }
         | TaskOperation::Withdrawal { .. }
-        | TaskOperation::WithdrawProcessing { .. } => {
+        | TaskOperation::WithdrawProcessing { .. }
+        | TaskOperation::AddPlannerProfile { .. }
+        | TaskOperation::ListPlannerProfiles {}
+        | TaskOperation::Plan { .. }
+        | TaskOperation::PlanStatus { .. }
+        | TaskOperation::CancelPlan { .. } => {
             return Err(crate::Error::InvalidInput("task operation"));
         }
     })

@@ -14,6 +14,7 @@ mod briefing;
 mod collection;
 mod evidence;
 mod execution;
+mod planner;
 mod processing;
 mod snapshot;
 
@@ -188,6 +189,38 @@ pub enum TaskCommand {
     },
     /// Reconcile collected recordings through task processing to literal citations.
     Evidence { id: String },
+    /// Register or list local planner profiles pinned to the frozen reusable skill.
+    PlannerProfile {
+        #[command(subcommand)]
+        command: planner::PlannerProfileCommand,
+    },
+    /// Run one bounded, zero-spend local planning loop strictly inside an immutable task scope.
+    Plan {
+        /// Plan run identifier.
+        id: String,
+        /// Existing task identifier whose immutable scope bounds every step.
+        #[arg(long)]
+        task: String,
+        /// Idempotency request identifier.
+        #[arg(long)]
+        request_id: String,
+        /// Registered local planner profile ID.
+        #[arg(long)]
+        profile: String,
+        /// Maximum bounded planner steps (1 to 16).
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
+        max_steps: u32,
+        /// Maximum bounded planner model invocations (1 to 16).
+        #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u32).range(1..=16))]
+        max_calls: u32,
+        /// Stop after this many consecutive non-progressing steps (1 to 4).
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u32).range(1..=4))]
+        max_no_progress: u32,
+    },
+    /// Inspect durable status and every step record of a local task plan.
+    PlanStatus { id: String },
+    /// Cancel a running local task plan and release its planning resource claim.
+    CancelPlan { id: String },
 }
 
 impl TaskCommand {
@@ -279,6 +312,25 @@ impl TaskCommand {
                 request_id: request_id.clone(),
                 expected_generation: *expected_generation,
             },
+            Self::Collect { .. }
+            | Self::Collection { .. }
+            | Self::CancelCollection { .. }
+            | Self::Process { .. }
+            | Self::Processing { .. }
+            | Self::CancelProcessing { .. } => self.pipeline_operation()?,
+            Self::Withdrawal { id } => TaskOperation::Withdrawal { id: id.clone() },
+            Self::WithdrawProcessing { .. } => self.withdrawal_operation()?,
+            Self::Evidence { id } => TaskOperation::Evidence { id: id.clone() },
+            Self::PlannerProfile { .. }
+            | Self::Plan { .. }
+            | Self::PlanStatus { .. }
+            | Self::CancelPlan { .. } => self.planner_operation()?,
+        };
+        Ok(Operation::Task { command })
+    }
+
+    fn pipeline_operation(&self) -> Result<TaskOperation, Box<dyn std::error::Error>> {
+        Ok(match self {
             Self::Collect {
                 id,
                 request_id,
@@ -312,8 +364,6 @@ impl TaskCommand {
                 expected_generation: *expected_generation,
             },
             Self::Processing { id } => TaskOperation::Processing { id: id.clone() },
-            Self::Withdrawal { id } => TaskOperation::Withdrawal { id: id.clone() },
-            Self::WithdrawProcessing { .. } => self.withdrawal_operation()?,
             Self::CancelProcessing {
                 id,
                 request_id,
@@ -323,9 +373,34 @@ impl TaskCommand {
                 request_id: request_id.clone(),
                 expected_generation: *expected_generation,
             },
-            Self::Evidence { id } => TaskOperation::Evidence { id: id.clone() },
-        };
-        Ok(Operation::Task { command })
+            _ => return Err("task pipeline operation".into()),
+        })
+    }
+
+    fn planner_operation(&self) -> Result<TaskOperation, Box<dyn std::error::Error>> {
+        match self {
+            Self::PlannerProfile { command } => command.operation(),
+            Self::Plan {
+                id,
+                task,
+                request_id,
+                profile,
+                max_steps,
+                max_calls,
+                max_no_progress,
+            } => planner::plan_operation(
+                id,
+                task,
+                request_id,
+                profile,
+                *max_steps,
+                *max_calls,
+                *max_no_progress,
+            ),
+            Self::PlanStatus { id } => Ok(TaskOperation::PlanStatus { id: id.clone() }),
+            Self::CancelPlan { id } => Ok(TaskOperation::CancelPlan { id: id.clone() }),
+            _ => Err("task planner operation".into()),
+        }
     }
 
     fn withdrawal_operation(&self) -> sigy_service::Result<TaskOperation> {
@@ -376,6 +451,11 @@ pub fn render(writer: &mut impl Write, page: &TaskPage) -> io::Result<()> {
         TaskPage::Withdrawal { withdrawal } => {
             processing::render_withdrawal(writer, withdrawal.as_deref())
         }
+        TaskPage::PlannerProfile { profile, created } => {
+            planner::render_profile(writer, profile, Some(*created))
+        }
+        TaskPage::PlannerProfiles { profiles } => planner::render_profiles(writer, profiles),
+        TaskPage::Plan { plan } => planner::render_plan(writer, plan),
     }
 }
 
@@ -558,6 +638,7 @@ pub(crate) fn is_partial(page: &TaskPage) -> bool {
         TaskPage::Execution { run: Some(run) } => {
             matches!(run.state, sigy_service::task::run::TaskRunState::Partial)
         }
+        TaskPage::Plan { plan } => plan.state == "partial",
         _ => false,
     }
 }

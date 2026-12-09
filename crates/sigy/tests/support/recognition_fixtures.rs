@@ -1214,3 +1214,288 @@ fn assert_interrupted(
     assert_eq!(counts, (1, 0));
     Ok(())
 }
+
+fn stage_planner(
+    root: &Path,
+    id: &str,
+    mode: &str,
+) -> Result<(PathBuf, String), Box<dyn std::error::Error>> {
+    let runtime = root.join(format!("planner-rt-{id}"));
+    std::fs::create_dir(&runtime)?;
+    let exe = format!("planner-{mode}{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(stand_in()?, runtime.join(&exe))?;
+    Ok((runtime, exe))
+}
+
+fn wait_for_plan(
+    directory: &Path,
+    plan_id: &str,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let view = success(directory, &["task", "plan-status", plan_id])?;
+        let plan = view["task"]["plan"].clone();
+        let state = plan["state"].as_str().unwrap_or_default();
+        if state != "running" {
+            return Ok(plan);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("planner {plan_id} timed out: {plan}").into());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn setup_wave9_live_task(
+    directory: &Path,
+    files: &Path,
+) -> Result<RunningChild, Box<dyn std::error::Error>> {
+    let assets = Assets {
+        model: files.join("asr.bin"),
+        vad: files.join("vad.bin"),
+    };
+    let mt_model = files.join("mt.gguf");
+    std::fs::write(&assets.model, b"fixture model")?;
+    std::fs::write(&assets.vad, b"fixture vad")?;
+    std::fs::write(&mt_model, b"fixture mt model")?;
+    let service = record_and_pin(directory)?;
+    add_profile(
+        directory,
+        files,
+        &assets,
+        ("asr-speech", "speech"),
+        "256",
+        "30",
+    )?;
+    expect(directory, "asr-1", "asr-speech", "succeeded", None)?;
+    add_translator(directory, files, &mt_model, ("mt-echo", "echo", "fr"), "30")?;
+    let mt_job = translate(directory, "mt-1", "mt-echo")?;
+    assert_eq!(mt_job["state"], "succeeded", "{mt_job}");
+    success(
+        directory,
+        &[
+            "monitor",
+            "create",
+            "watch",
+            "--name",
+            "French Watch",
+            "--goal",
+            "Track bonjour reports",
+            "--term",
+            "fr:bonjour",
+            "--source",
+            "radio:v1",
+            "--daily-minutes",
+            "60",
+            "--total-hours",
+            "2",
+            "--translation-profile",
+            "mt-echo",
+        ],
+    )?;
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis(),
+    )?;
+    let from_arg = now_ms.saturating_sub(600_000).to_string();
+    let to_arg = now_ms.saturating_add(600_000).to_string();
+    success(
+        directory,
+        &[
+            "task",
+            "create",
+            "task-e2e",
+            "--goal",
+            "Observe and publish bonjour findings",
+            "--monitor",
+            "watch",
+            "--monitor-version",
+            "1",
+            "--monitor-actions",
+            "0",
+            "--from-ms",
+            &from_arg,
+            "--to-ms",
+            &to_arg,
+        ],
+    )?;
+    Ok(service)
+}
+
+fn verify_wave9_post_plan(directory: &Path, root: &Path) -> TestResult {
+    let _ = success(
+        directory,
+        &[
+            "analysis",
+            "correct",
+            "pin",
+            "--expect",
+            "1",
+            "--ordinal",
+            "0",
+            "--text",
+            "bonjour encore",
+        ],
+    )?;
+    let cmp = success(
+        directory,
+        &["analysis", "compare", "pin", "--left", "1", "--right", "2"],
+    )?;
+    assert_eq!(cmp["revision_comparison"]["changed_cues"], 1);
+    let deps = success(
+        directory,
+        &["analysis", "dependencies", "pin", "--revision", "1"],
+    )?;
+    assert_eq!(deps["revision_dependencies"]["stale"], true);
+    let status = success(directory, &["service", "status"])?;
+    assert_eq!(status["budgets"][0]["limit_usd"], "0.000000");
+    let diag = success(directory, &["diagnostics", "tail", "--limit", "16"])?;
+    assert!(
+        diag["diagnostics"]["status"]["events_readable"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 2
+    );
+    let exec_out = invoke(directory, &["task", "execution", "task-e2e"])?;
+    assert!(
+        matches!(exec_out.status.code(), Some(0 | 5)),
+        "unexpected task execution exit: {:?} {}",
+        exec_out.status.code(),
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+    let exec: serde_json::Value = serde_json::from_slice(&exec_out.stdout)?;
+    let briefing_id = exec["task"]["run"]["briefing_id"]
+        .as_str()
+        .ok_or("missing planner-published briefing_id")?
+        .to_owned();
+    let bundle_dir = root.join("briefing-bundle");
+    let bundle_arg = bundle_dir.to_str().ok_or("bundle path")?;
+    success(directory, &["service", "stop"])?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sigy_service::library::Library::open(directory, false).is_err() {
+        assert!(Instant::now() < deadline, "service stop lock deadline");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = success(
+        directory,
+        &[
+            "report",
+            "bundle-briefing",
+            "watch",
+            &briefing_id,
+            "--out",
+            bundle_arg,
+            "--include-audio",
+        ],
+    )?;
+    std::fs::remove_dir_all(directory)?;
+    let verified_out = crate::common::output(
+        std::process::Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .args(["--json", "report", "verify", bundle_arg]),
+    )?;
+    assert!(
+        verified_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verified_out.stderr)
+    );
+    let verified: serde_json::Value = serde_json::from_slice(&verified_out.stdout)?;
+    assert!(verified["verified_findings"].as_u64().unwrap_or(0) >= 1);
+    assert!(verified["verified_audio_files"].as_u64().unwrap_or(0) >= 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires SIGY_TEST_FFMPEG and sigy-test-recognizer; run cargo verify-media"]
+fn local_task_planner_executes_contained_steps_and_refuses_prompt_injection() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("library");
+    let files = root.path().join("files");
+    std::fs::create_dir(&files)?;
+    let model = files.join("planner.gguf");
+    std::fs::write(&model, b"synthetic-planner-model")?;
+    let model_text = model.to_str().ok_or("model path")?;
+    let mut service = setup_wave9_live_task(&directory, &files)?;
+
+    let (rt_useful, exe_useful) = stage_planner(&files, "useful", "useful")?;
+    let (rt_inject, exe_inject) = stage_planner(&files, "inject", "inject")?;
+    for (id, rt, exe) in [
+        ("prof-useful", &rt_useful, &exe_useful),
+        ("prof-inject", &rt_inject, &exe_inject),
+    ] {
+        let rt_text = rt.to_str().ok_or("rt path")?;
+        let added = success(
+            &directory,
+            &[
+                "task",
+                "planner-profile",
+                "add",
+                id,
+                "--runtime-dir",
+                rt_text,
+                "--executable",
+                exe,
+                "--model",
+                model_text,
+                "--memory-mib",
+                "256",
+            ],
+        )?;
+        assert_eq!(added["task"]["profile"]["id"], id);
+    }
+
+    let _ = success(
+        &directory,
+        &[
+            "task",
+            "plan",
+            "plan-inject",
+            "--task",
+            "task-e2e",
+            "--request-id",
+            "req-inject",
+            "--profile",
+            "prof-inject",
+            "--max-steps",
+            "4",
+            "--max-calls",
+            "4",
+            "--max-no-progress",
+            "2",
+        ],
+    )?;
+    let injected = wait_for_plan(&directory, "plan-inject")?;
+    assert_eq!(injected["state"], "no_progress", "{injected}");
+    assert_eq!(injected["paid_allowance_usd"], "0.000000");
+    assert_eq!(injected["steps"].as_array().map(Vec::len), Some(2));
+    assert_eq!(injected["steps"][0]["validation_outcome"], "malformed");
+
+    let _ = success(
+        &directory,
+        &[
+            "task",
+            "plan",
+            "plan-useful",
+            "--task",
+            "task-e2e",
+            "--request-id",
+            "req-useful",
+            "--profile",
+            "prof-useful",
+            "--max-steps",
+            "6",
+            "--max-calls",
+            "6",
+            "--max-no-progress",
+            "2",
+        ],
+    )?;
+    let completed = wait_for_plan(&directory, "plan-useful")?;
+    assert_eq!(completed["state"], "completed", "{completed}");
+    assert_eq!(completed["paid_allowance_usd"], "0.000000");
+    assert_eq!(completed["steps"].as_array().map(Vec::len), Some(3));
+
+    verify_wave9_post_plan(&directory, root.path())?;
+    service.wait()?;
+    Ok(())
+}

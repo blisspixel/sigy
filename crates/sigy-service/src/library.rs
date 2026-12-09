@@ -114,6 +114,26 @@ pub(crate) fn reject_link(path: &Path) -> Result<()> {
     }
 }
 
+pub(crate) fn reject_symlink(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err(Error::InvalidInput("library-owned symlink"));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(Error::InvalidInput("library-owned reparse point"));
+                }
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// Initialization makes the chosen directory private to this user, because the control
 /// socket and listen pipes inside it rely on mode 0700. An existing directory created with
 /// the default umask (often 0755) is tightened; one owned by another user is refused.

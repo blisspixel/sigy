@@ -135,6 +135,31 @@ pub enum AnalysisCommand {
     /// Find a literal term in stored original-script cues and English translations across
     /// the library. Reads only: no job, finding, network request or spending.
     Search(search::SearchArgs),
+    /// Compare two transcript or translation revisions cue by cue without altering history.
+    Compare {
+        /// Analysis pin identifier.
+        id: String,
+        /// Baseline revision number.
+        #[arg(long)]
+        left: i64,
+        /// Comparison revision number.
+        #[arg(long)]
+        right: i64,
+        /// When set, compare two translation revisions of this transcript revision instead of transcripts.
+        #[arg(long)]
+        transcript_revision: Option<i64>,
+        /// Target language tag when comparing translations (defaults to en).
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Inspect translations, findings, briefings, claims, and media depending on a transcript revision.
+    Dependencies {
+        /// Analysis pin identifier.
+        id: String,
+        /// Transcript revision to inspect (defaults to latest).
+        #[arg(long)]
+        revision: Option<i64>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,6 +253,9 @@ impl AnalysisCommand {
     /// # Errors
     /// Fails when a profile's local files cannot be hashed or are invalid.
     pub fn operation(&self) -> Result<Operation, Box<dyn std::error::Error>> {
+        if let Some(op) = self.revision_operation() {
+            return Ok(op.into());
+        }
         Ok(match self {
             Self::Verify {
                 id,
@@ -273,6 +301,39 @@ impl AnalysisCommand {
                 profile: profile.clone(),
                 parent_revision: *parent,
             },
+            Self::Profile { command } => AnalysisOperation::Profile {
+                command: command.operation()?,
+            },
+            Self::Translate {
+                id,
+                input,
+                transcript_revision,
+                profile,
+                target,
+            } => AnalysisOperation::Translate {
+                id: id.clone(),
+                input: input.clone(),
+                transcript_revision: *transcript_revision,
+                profile: profile.clone(),
+                target: target.clone(),
+            },
+            Self::TranslationProfile { command } => AnalysisOperation::TranslationProfile {
+                command: command.operation()?,
+            },
+            Self::Search(args) => args.operation()?,
+            Self::Transcript { .. }
+            | Self::Correct { .. }
+            | Self::Translation { .. }
+            | Self::Compare { .. }
+            | Self::Dependencies { .. } => {
+                return Err("revision analysis operation".into());
+            }
+        }
+        .into())
+    }
+
+    fn revision_operation(&self) -> Option<AnalysisOperation> {
+        Some(match self {
             Self::Transcript {
                 id,
                 revision,
@@ -293,22 +354,6 @@ impl AnalysisCommand {
                 ordinal: *ordinal,
                 text: text.clone(),
             },
-            Self::Profile { command } => AnalysisOperation::Profile {
-                command: command.operation()?,
-            },
-            Self::Translate {
-                id,
-                input,
-                transcript_revision,
-                profile,
-                target,
-            } => AnalysisOperation::Translate {
-                id: id.clone(),
-                input: input.clone(),
-                transcript_revision: *transcript_revision,
-                profile: profile.clone(),
-                target: target.clone(),
-            },
             Self::Translation {
                 id,
                 transcript_revision,
@@ -322,12 +367,25 @@ impl AnalysisCommand {
                 target: target.clone(),
                 after: *after,
             },
-            Self::TranslationProfile { command } => AnalysisOperation::TranslationProfile {
-                command: command.operation()?,
+            Self::Compare {
+                id,
+                left,
+                right,
+                transcript_revision,
+                target,
+            } => AnalysisOperation::CompareRevisions {
+                id: id.clone(),
+                left_revision: *left,
+                right_revision: *right,
+                transcript_revision: *transcript_revision,
+                target: target.clone(),
             },
-            Self::Search(args) => args.operation()?,
-        }
-        .into())
+            Self::Dependencies { id, revision } => AnalysisOperation::Dependencies {
+                id: id.clone(),
+                transcript_revision: *revision,
+            },
+            _ => return None,
+        })
     }
 }
 
@@ -776,6 +834,111 @@ pub fn render_job(
         writeln!(writer, "Reason {}.", sanitize(reason, 512))?;
     }
     writeln!(writer, "No speech recognition or translation performed.")
+}
+
+pub fn render_revision_comparison(
+    writer: &mut impl Write,
+    cmp: &sigy_service::storage::revisions::RevisionComparison,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "Comparison {} ({}) | rev {} ({}) vs rev {} ({}) | {} changed, {} unchanged.",
+        sanitize(&cmp.input_id, 64),
+        sanitize(&cmp.scope, 32),
+        cmp.left.revision,
+        sanitize(&cmp.left.profile, 64),
+        cmp.right.revision,
+        sanitize(&cmp.right.profile, 64),
+        cmp.changed_cues,
+        cmp.unchanged_cues,
+    )?;
+    if let Some(tr) = cmp.transcript_revision {
+        writeln!(
+            writer,
+            "Transcript revision {} | target {}",
+            tr,
+            sanitize(cmp.target.as_deref().unwrap_or("en"), 32),
+        )?;
+    }
+    for diff in &cmp.diffs {
+        writeln!(writer, "  cue {} [{:?}]", diff.ordinal, diff.kind)?;
+        if let Some(left) = &diff.left_text {
+            writeln!(writer, "    - {}", sanitize(left, 512))?;
+        }
+        if let Some(right) = &diff.right_text {
+            writeln!(writer, "    + {}", sanitize(right, 512))?;
+        }
+    }
+    if cmp.truncated {
+        writeln!(writer, "Diff list truncated to bounded page size.")?;
+    }
+    Ok(())
+}
+
+pub fn render_revision_dependencies(
+    writer: &mut impl Write,
+    deps: &sigy_service::storage::revisions::RevisionDependencies,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "Dependencies {} transcript rev {} (latest rev {}, stale={}) | media={:?}",
+        sanitize(&deps.input_id, 64),
+        deps.transcript_revision,
+        deps.latest_transcript_revision,
+        deps.stale,
+        deps.media,
+    )?;
+    writeln!(
+        writer,
+        "Counts: {} translation(s), {} finding(s), {} briefing(s), {} claim(s).",
+        deps.translations.len(),
+        deps.findings.len(),
+        deps.briefings.len(),
+        deps.claims.len(),
+    )?;
+    for mt in &deps.translations {
+        writeln!(
+            writer,
+            "  translation rev {} target={} profile={} stale={}",
+            mt.revision,
+            sanitize(&mt.target, 32),
+            sanitize(&mt.profile, 64),
+            mt.stale,
+        )?;
+    }
+    for finding in &deps.findings {
+        writeln!(
+            writer,
+            "  finding {}/{} cue {} tr_rev={} mt_rev={} stale={}",
+            sanitize(&finding.monitor_id, 64),
+            sanitize(&finding.finding_id, 64),
+            finding.cue_ordinal,
+            finding.transcript_revision,
+            finding.translation_revision,
+            finding.stale_transcript,
+        )?;
+    }
+    for briefing in &deps.briefings {
+        writeln!(
+            writer,
+            "  briefing {}/{} via {} stale={}",
+            sanitize(&briefing.monitor_id, 64),
+            sanitize(&briefing.briefing_id, 64),
+            sanitize(&briefing.finding_id, 64),
+            briefing.stale_transcript,
+        )?;
+    }
+    for claim in &deps.claims {
+        writeln!(
+            writer,
+            "  claim {} sighting {} tr_rev={} stale={}",
+            sanitize(&claim.claim_id, 64),
+            sanitize(&claim.sighting_id, 64),
+            claim.transcript_revision,
+            claim.stale_transcript,
+        )?;
+    }
+    Ok(())
 }
 
 pub fn render(writer: &mut impl Write, page: &AnalysisPage, ink: Ink) -> io::Result<()> {

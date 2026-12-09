@@ -43,6 +43,7 @@ pub enum WorkloadClass {
     Verification,
     Recognition,
     Translation,
+    Planning,
 }
 
 impl WorkloadClass {
@@ -55,6 +56,7 @@ impl WorkloadClass {
             Self::Verification => "verification",
             Self::Recognition => "recognition",
             Self::Translation => "translation",
+            Self::Planning => "planning",
         }
     }
 

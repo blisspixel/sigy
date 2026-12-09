@@ -38,6 +38,7 @@ pub(crate) mod monitors;
 pub(crate) mod providers;
 pub(crate) mod query_work;
 pub mod resources;
+pub mod revisions;
 pub(crate) mod schedules;
 pub mod source_maintenance;
 pub mod sources;
@@ -49,7 +50,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 58;
+pub const SCHEMA_VERSION: u32 = 59;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -146,7 +147,17 @@ impl Store {
         store.audit_host_resources()?;
         store.audit_translations()?;
         store.audit_source_maintenance()?;
+        store.audit_task_plans()?;
         Ok(store)
+    }
+
+    /// Parent directory of this catalog database, when backed by a file on disk.
+    #[must_use]
+    pub(crate) fn library_directory(&self) -> Option<std::path::PathBuf> {
+        self.connection
+            .path()
+            .filter(|path| !path.is_empty())
+            .and_then(|path| Path::new(path).parent().map(Path::to_path_buf))
     }
 
     /// # Errors
@@ -369,6 +380,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=57).contains(&version) {
         source_maintenance::migrate_058(transaction)?;
+    }
+    if (0..=58).contains(&version) {
+        tasks::planner::migrate_059(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,

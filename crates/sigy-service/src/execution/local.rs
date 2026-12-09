@@ -36,6 +36,7 @@ impl Executor for LocalProcessExecutor {
         match spec.kind {
             TaskKind::Recognition => super::asr::run(spec, stage, signal).await,
             TaskKind::Translation => super::translate::run(spec, stage, signal).await,
+            TaskKind::Planning => super::plan::run(spec, stage, signal).await,
         }
     }
 }

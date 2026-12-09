@@ -82,6 +82,7 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
     )?;
     library.store_mut().admit_analysis("pin", "one", false, 1)?;
     library.store_mut().publish_analysis("pin", 1)?;
+    let diag_dir = library.directory().to_path_buf();
     Ok(Actor {
         library,
         runtime: tokio::runtime::Handle::current(),
@@ -93,6 +94,8 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         podcast_worker: None,
         text_worker: None,
         validation_worker: None,
+        planner_worker: None,
+        diagnostics: crate::diagnostics::DiagnosticSink::new(diag_dir),
         pool: super::Pool::new("local-test".into()),
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),

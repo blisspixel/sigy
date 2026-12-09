@@ -24,6 +24,7 @@ use crate::{
 mod asr;
 mod files;
 mod local;
+mod plan;
 mod spec;
 mod stage;
 mod translate;
@@ -36,10 +37,11 @@ pub(crate) use files::{hash_file, runtime_manifest};
 pub(crate) use local::contained_cancellation_fixture;
 pub(crate) use local::{GroupAccount, GroupSnapshot, LocalProcessExecutor, clear_scratch};
 pub(crate) use local::{contained, drain};
+pub(crate) use plan::PlanningResult;
 pub(crate) use spec::{
     AssetRef, AssetRole, BlobRef, DECODER_DEADLINE_MS, DECODER_MEMORY, DECODER_TEMPLATE,
-    DecoderLimits, InlineText, RECOGNITION_OUTPUT_BYTES, RecognitionParams, SPEC_VERSION,
-    TRANSLATION_OUTPUT_BYTES, TaskInput, TaskKind, TaskLimits, TaskParams, TaskSpec,
+    DecoderLimits, InlineText, PlanningParams, RECOGNITION_OUTPUT_BYTES, RecognitionParams,
+    SPEC_VERSION, TRANSLATION_OUTPUT_BYTES, TaskInput, TaskKind, TaskLimits, TaskParams, TaskSpec,
     TranslationParams,
 };
 pub(crate) use stage::LocalStage;
@@ -102,6 +104,7 @@ pub(crate) enum RecognitionResult {
 pub(crate) enum TaskResult {
     Recognition(RecognitionResult),
     Translation(TranslationResult),
+    Planning(PlanningResult),
 }
 
 /// One executor's answer for one task generation. Fields are private so a holder can
@@ -175,6 +178,9 @@ fn output_digest(result: &TaskResult) -> Option<String> {
         }) => serde_json::to_vec(&("sigy-recognition-output-v1", coverages, cues)).ok()?,
         TaskResult::Translation(TranslationResult::Succeeded(cues)) => {
             serde_json::to_vec(&("sigy-translation-output-v1", cues)).ok()?
+        }
+        TaskResult::Planning(PlanningResult::Output(text)) => {
+            serde_json::to_vec(&("sigy-planner-output-v1", text)).ok()?
         }
         _ => return None,
     };

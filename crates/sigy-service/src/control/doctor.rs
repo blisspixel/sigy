@@ -61,10 +61,28 @@ pub(crate) fn decoder_is_file(path: &str) -> bool {
 }
 
 pub(crate) fn apply(store: &Store) -> Result<Snapshot> {
+    let library_dir = store.library_directory();
+    apply_with_runtime(store, library_dir.as_deref(), 0, None)
+}
+
+pub(crate) fn apply_with_runtime(
+    store: &Store,
+    library_dir: Option<&std::path::Path>,
+    runtime_dropped: u64,
+    runtime_fault: Option<&'static str>,
+) -> Result<Snapshot> {
     let mut view = super::snapshot(store)?;
     let directory = store.directory_status()?;
     let dvr = store.dvr_status()?;
-    view.doctor = Some(inspect(store, &view, &directory, &dvr)?);
+    view.doctor = Some(inspect(
+        store,
+        &view,
+        &directory,
+        &dvr,
+        library_dir,
+        runtime_dropped,
+        runtime_fault,
+    )?);
     view.directory = Some(directory);
     view.dvr = Some(dvr);
     Ok(view)
@@ -75,6 +93,9 @@ fn inspect(
     view: &Snapshot,
     directory: &DirectoryStatus,
     dvr: &DvrStatus,
+    library_dir: Option<&std::path::Path>,
+    runtime_dropped: u64,
+    runtime_fault: Option<&'static str>,
 ) -> Result<DoctorReport> {
     let checks = vec![
         catalog(view, store.catalog_quick_check()?),
@@ -110,8 +131,72 @@ fn inspect(
             &store.missing_recognition_evidence()?,
         ),
         host_resources(&store.host_resource_summary()?),
+        diagnostics_check(library_dir, runtime_dropped, runtime_fault),
     ];
     Ok(DoctorReport { checks })
+}
+
+fn diagnostics_check(
+    library_dir: Option<&std::path::Path>,
+    runtime_dropped: u64,
+    runtime_fault: Option<&'static str>,
+) -> DoctorCheck {
+    let Some(dir) = library_dir else {
+        return check(
+            "diagnostics",
+            DoctorState::Ok,
+            "No local diagnostics directory configured for this catalog.".into(),
+            None,
+        );
+    };
+    let status = crate::diagnostics::inspect_status(dir, runtime_dropped, runtime_fault);
+    let kib = status.bytes / 1024;
+    let cap_kib = status.max_bytes / 1024;
+    let mut detail = format!(
+        "Private local diagnostics ring: {} file(s), {kib}/{cap_kib} KiB, {} readable event(s).",
+        status.files, status.events_readable
+    );
+    let mut state = DoctorState::Ok;
+    if status.dropped_events > 0 {
+        state = DoctorState::Attention;
+        let _ = write!(
+            detail,
+            " Diagnostics dropped {} event(s) under write/disk fault (capture unaffected).",
+            status.dropped_events
+        );
+    }
+    if status.corrupt_lines > 0 {
+        state = DoctorState::Attention;
+        let _ = write!(
+            detail,
+            " Ignored {} truncated or corrupt diagnostic line(s).",
+            status.corrupt_lines
+        );
+    }
+    if let Some(fault) = &status.fault {
+        state = DoctorState::Attention;
+        let _ = write!(detail, " Diagnostic ring fault: {fault}.");
+    }
+    let command = (state == DoctorState::Attention).then(|| "sigy diagnostics status".into());
+    check("diagnostics", state, detail, command)
+}
+
+/// Update the `diagnostics` check with live actor counters when the service owns the ring.
+pub(crate) fn note_diagnostics_runtime(
+    report: &mut DoctorReport,
+    library_dir: &std::path::Path,
+    runtime_dropped: u64,
+    runtime_fault: Option<&'static str>,
+) {
+    if runtime_dropped == 0 && runtime_fault.is_none() {
+        return;
+    }
+    let updated = diagnostics_check(Some(library_dir), runtime_dropped, runtime_fault);
+    if let Some(slot) = report.checks.iter_mut().find(|c| c.name == "diagnostics") {
+        *slot = updated;
+    } else {
+        report.checks.push(updated);
+    }
 }
 
 fn host_resources(summary: &crate::storage::resources::HostResourceSummary) -> DoctorCheck {

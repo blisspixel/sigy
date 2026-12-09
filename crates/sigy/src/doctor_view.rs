@@ -179,6 +179,7 @@ fn is_idle(check: &DoctorCheck, provider_ok: bool) -> bool {
                 | "directory_refresh"
                 | "native recovery"
                 | "provider"
+                | "diagnostics"
         )
         && (check.name != "provider" || provider_ok)
 }
@@ -254,6 +255,7 @@ fn label(name: &str) -> String {
         "publisher_text" => "Publisher text",
         "captures" => "Captures",
         "recognition" => "Recognition",
+        "diagnostics" => "Diagnostics",
         "library location" => "Library",
         other => return other.replace('_', " "),
     }
