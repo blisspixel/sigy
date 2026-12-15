@@ -19,6 +19,7 @@ mod local_stream;
 pub mod monitor;
 #[cfg(target_os = "linux")]
 pub mod native;
+pub mod native_macos;
 mod podcast;
 pub(crate) mod processing;
 mod providers;
@@ -33,5 +34,4 @@ pub mod task;
 pub mod translation;
 
 pub use error::{Error, Result};
-// Unify the acquisition client's rustls features with our key exchange preference.
-use rustls as _;
+pub use execution::sandbox;

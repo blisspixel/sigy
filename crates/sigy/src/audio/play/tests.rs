@@ -40,9 +40,14 @@ fn partial_failure_preserves_fixed_cause_without_claiming_completion() -> TestRe
     failed.status = Status::Failed;
     failed.error = Some("audio-device-failed".into());
     failed.content_frames = 24_000;
+    let expected_failure = if cfg!(windows) {
+        "Windows output failed (audio-device-failed)"
+    } else {
+        "macOS CoreAudio output failed (audio-device-failed)"
+    };
     assert_eq!(
         output_failure(&failed, &ready(), 31_000_000)?,
-        "Windows output failed (audio-device-failed)"
+        expected_failure
     );
     assert!(validate_report(&failed, &ready(), 384_000, 31_000_000).is_err());
     for mutate in [
@@ -381,7 +386,12 @@ fn clipping_counts_obey_independent_sample_boundary_and_checked_overflow() -> Te
 async fn empty_native_group_closure_seals_later_spawning_without_starting_a_child() -> TestResult {
     let group = NativeAudioGroup::new()?;
     let closure = group.finish().await?;
-    assert_eq!(closure.mechanism, "job_object");
+    let expected_mechanism = if cfg!(windows) {
+        "job_object"
+    } else {
+        "process_group"
+    };
+    assert_eq!(closure.mechanism, expected_mechanism);
     let command = tokio::process::Command::new("never-started-after-audio-seal");
     assert!(matches!(
         group.spawn(command),
@@ -426,17 +436,24 @@ async fn hung_silent_child_is_killed_and_actual_empty_group_is_observed() -> Tes
     let mut stderr = child.stderr.take().ok_or("fixture stderr missing")?;
     let mut marker = [0; 11];
     let ready = tokio::time::timeout(Duration::from_secs(5), stderr.read_exact(&mut marker)).await;
-    // Always request termination and inspect the group, including failed child
-    // handshakes. A root process exit or kill request is not closure evidence.
+    // Always request termination, reap the direct child on POSIX/Darwin, and inspect
+    // the group, including failed child handshakes. A root process exit or kill request
+    // is not closure evidence; group.finish() remains the empty-group proof.
     group.kill()?;
-    let closure = tokio::time::timeout(Duration::from_secs(7), group.finish()).await??;
     let status = tokio::time::timeout(Duration::from_secs(3), child.wait()).await??;
+    let closure = tokio::time::timeout(Duration::from_secs(7), group.finish()).await??;
     ready??;
     assert_eq!(&marker, b"audio-hang\n");
     assert!(!status.success());
-    assert_eq!(closure.mechanism, "job_object");
-    assert!(closure.peak_memory_bytes.is_some());
-    assert!(closure.cpu_time_us.is_some());
+    if cfg!(windows) {
+        assert_eq!(closure.mechanism, "job_object");
+        assert!(closure.peak_memory_bytes.is_some());
+        assert!(closure.cpu_time_us.is_some());
+    } else {
+        assert_eq!(closure.mechanism, "process_group");
+        assert!(closure.peak_memory_bytes.is_none());
+        assert!(closure.cpu_time_us.is_none());
+    }
     assert!(matches!(
         group.spawn(tokio::process::Command::new("sealed-hang-fixture")),
         Err(sigy_service::Error::Acquisition("audio group is sealed"))

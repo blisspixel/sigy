@@ -25,6 +25,7 @@ const FAILURE_CODES: &[&str] = &[
     "audio-deadline-overflow",
     "audio-frame-overflow",
     "audio-windows-only",
+    "audio-platform-unsupported",
 ];
 
 pub(super) fn is_failure_code(code: &str) -> bool {
@@ -35,7 +36,7 @@ pub(super) fn is_failure_code(code: &str) -> bool {
         )
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(super) fn check_work(
     failed: bool,
     deadline: std::time::Instant,
@@ -100,14 +101,14 @@ pub(crate) fn run_helper() -> Result<(), super::Failure> {
             return Err(error);
         }
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         super::backend::run(&mut input, &mut std::io::stdout().lock(), limits)
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = limits;
-        let error: super::Failure = "audio-windows-only".into();
+        let error: super::Failure = "audio-platform-unsupported".into();
         protocol::write_event(
             &mut std::io::stdout().lock(),
             &startup_failure(error.as_ref()),

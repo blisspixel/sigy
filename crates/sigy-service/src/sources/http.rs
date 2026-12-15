@@ -2,6 +2,7 @@
 
 mod documents;
 mod resolver;
+pub mod tls;
 
 pub(crate) use documents::PlaylistKind;
 
@@ -394,14 +395,11 @@ impl HttpAcquirer {
         metadata: MetadataPolicy,
     ) -> Result<reqwest::Response> {
         // Platform verification can retrieve certificate-supplied AIA/OCSP URLs
-        // outside the source policy. Use offline WebPKI with explicit roots.
-        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
-            .iter()
-            .map(|root| reqwest::Certificate::from_der(root.as_ref()))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|_| Error::Acquisition("TLS trust store initialization"))?;
+        // outside the source policy. Use our explicit rustls configuration with
+        // offline WebPKI roots and RFC 10024 X25519MLKEM768 hybrid preference.
+        let tls = tls::client_config()?;
         let client = Client::builder()
-            .tls_certs_only(roots)
+            .tls_backend_preconfigured(tls)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())

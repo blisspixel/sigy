@@ -32,11 +32,13 @@ widestring = "1.2.1"
 winsafe = { version = "0.0.29", default-features = false, features = ["kernel"] }
 rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
-rustls = { version = "0.23.49", default-features = false, features = ["prefer-post-quantum"] }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "prefer-post-quantum"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 webpki-root-certs = "1.0.12"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config", "tokio"] }
 sha2 = "0.11.3"
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys"] }
+slh-dsa = { version = "0.2.0", default-features = false }
 fs4 = { version = "1.1.1", default-features = false }
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }

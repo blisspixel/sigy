@@ -461,7 +461,7 @@ async fn decode(
     expected_samples: u64,
     signal: &mut watch::Receiver<bool>,
 ) -> Result<Stage<Vec<u8>>> {
-    let Ok(group) = contained(decoder_options(plan.decoder_limits)) else {
+    let Ok(group) = contained(&decoder_options(plan.decoder_limits)) else {
         return Ok(stop_with(LimitsUnavailable));
     };
     let Ok(file) = File::open(input) else {
@@ -472,7 +472,11 @@ async fn decode(
     };
     let sample_rate = plan.params.sample_rate.to_string();
     let arguments = decoder_arguments(plan.format, &sample_rate, &trim);
-    let mut command = tokio::process::Command::new(plan.decoder);
+    let Ok(mut command) =
+        super::sandbox::command(plan.decoder, &super::sandbox::SandboxRole::Decoder)
+    else {
+        return Ok(stop_with(LimitsUnavailable));
+    };
     command
         .args(&arguments)
         .stdin(Stdio::from(file))
@@ -518,6 +522,7 @@ async fn decode(
         Some(Ok(_)) => ProcessEnd::Stopped(RecognitionResult::Failed(DecoderFailed)),
     };
     let _ = group.kill_all();
+    let _ = child.wait().await;
     let snapshot = drain(&group).await?;
     Ok(ended.with_snapshot(snapshot))
 }
@@ -559,7 +564,7 @@ async fn recognize(
     }
     let limits = plan.spec.limits;
     let Ok(group) = contained(
-        ProcessGroupOptions::default()
+        &ProcessGroupOptions::default()
             .max_processes(limits.processes)
             .max_memory(limits.memory_bytes)
             .cpu_quota(f64::from(limits.cpu_rate)),
@@ -567,7 +572,15 @@ async fn recognize(
         return Ok(stop_with(LimitsUnavailable));
     };
     let output = scratch.join("out");
-    let mut command = tokio::process::Command::new(plan.runtime.join(plan.executable));
+    let Ok(mut command) = super::sandbox::command(
+        plan.runtime.join(plan.executable),
+        &super::sandbox::SandboxRole::Worker {
+            scratch: scratch.to_path_buf(),
+            single_process: limits.processes <= 1,
+        },
+    ) else {
+        return Ok(stop_with(LimitsUnavailable));
+    };
     command
         .env_clear()
         .current_dir(scratch)

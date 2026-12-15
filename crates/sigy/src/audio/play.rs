@@ -290,43 +290,58 @@ struct Sink {
 
 async fn start_output(group: &NativeAudioGroup, limits: HelperLimits) -> Result<Sink, Failure> {
     let limits = limits.validate()?;
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    let mut command = sigy_service::sandbox::command(
+        std::env::current_exe()?,
+        &sigy_service::sandbox::SandboxRole::AudioOutput,
+    )?;
     command
         .arg("--internal-audio-output-v1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut helper = group.spawn(command)?;
-    let mut stdin = helper.stdin.take().ok_or("audio helper input missing")?;
-    let stdout = helper.stdout.take().ok_or("audio helper output missing")?;
-    let mut stdout = BufReader::with_capacity(protocol::MESSAGE_BYTES, stdout);
-    let config = serde_json::to_vec(&limits)?;
-    if config.len() > protocol::CONFIG_BYTES {
-        return Err("audio config bound".into());
-    }
-    stdin
-        .write_all(&u32::try_from(config.len())?.to_le_bytes())
-        .await?;
-    stdin.write_all(&config).await?;
-    let ready = match tokio::time::timeout(
-        Duration::from_millis(protocol::STARTUP_MS),
-        message(&mut stdout),
-    )
-    .await??
-    {
-        Event::Ready(ready) => {
-            ready.validate(limits)?;
-            ready
+    let handshake = async {
+        let mut stdin = helper.stdin.take().ok_or("audio helper input missing")?;
+        let stdout = helper.stdout.take().ok_or("audio helper output missing")?;
+        let mut stdout = BufReader::with_capacity(protocol::MESSAGE_BYTES, stdout);
+        let config = serde_json::to_vec(&limits)?;
+        if config.len() > protocol::CONFIG_BYTES {
+            return Err("audio config bound".into());
         }
-        Event::Report(report) => return Err(startup_failure(&report)?.into()),
-    };
-    let format = PcmFormat {
-        rate_hz: ready.rate_hz,
-        channels: ready.channels,
-    };
-    if format.maximum_bytes(limits.duration_us)? != ready.maximum_pcm_bytes {
-        return Err("audio helper PCM bound mismatch".into());
+        stdin
+            .write_all(&u32::try_from(config.len())?.to_le_bytes())
+            .await?;
+        stdin.write_all(&config).await?;
+        let ready = match tokio::time::timeout(
+            Duration::from_millis(protocol::STARTUP_MS),
+            message(&mut stdout),
+        )
+        .await??
+        {
+            Event::Ready(ready) => {
+                ready.validate(limits)?;
+                ready
+            }
+            Event::Report(report) => return Err(startup_failure(&report)?.into()),
+        };
+        let format = PcmFormat {
+            rate_hz: ready.rate_hz,
+            channels: ready.channels,
+        };
+        if format.maximum_bytes(limits.duration_us)? != ready.maximum_pcm_bytes {
+            return Err("audio helper PCM bound mismatch".into());
+        }
+        Ok::<_, Failure>((stdin, stdout, ready))
     }
+    .await;
+    let (stdin, stdout, ready) = match handshake {
+        Ok(values) => values,
+        Err(error) => {
+            let _ = helper.start_kill();
+            let _ = helper.wait().await;
+            return Err(error);
+        }
+    };
     Ok(Sink {
         helper,
         stdin,
@@ -344,7 +359,14 @@ async fn deliver<D>(
     let ready = sink.ready;
     let feed = forward(receive, sink.stdin, &ready);
     let ((decoder, pcm_bytes), bytes, report) =
-        tokio::try_join!(decode, feed, final_report(&mut sink.stdout),)?;
+        match tokio::try_join!(decode, feed, final_report(&mut sink.stdout)) {
+            Ok(values) => values,
+            Err(error) => {
+                let _ = sink.helper.start_kill();
+                let _ = sink.helper.wait().await;
+                return Err(error);
+            }
+        };
     let status = sink.helper.wait().await?;
     if report.status == Status::Failed {
         return Err(output_failure(&report, &ready, work_us)?.into());
@@ -380,8 +402,13 @@ fn startup_failure(report: &Report) -> Result<String, Failure> {
     {
         return Err("audio helper startup report invalid".into());
     }
+    let platform_label = if cfg!(windows) {
+        "Windows output"
+    } else {
+        "macOS CoreAudio output"
+    };
     Ok(format!(
-        "Windows output refused ({code}). Check the system's default output; this profile requires floating-point mono or stereo at 8 to 192 kHz"
+        "{platform_label} refused ({code}). Check the system's default output; this profile requires floating-point mono or stereo at 8 to 192 kHz"
     ))
 }
 
@@ -428,7 +455,12 @@ fn output_failure(report: &Report, ready: &Ready, work_us: u64) -> Result<String
     {
         return Err("audio helper failure report invalid".into());
     }
-    Ok(format!("Windows output failed ({code})"))
+    let platform_label = if cfg!(windows) {
+        "Windows output"
+    } else {
+        "macOS CoreAudio output"
+    };
+    Ok(format!("{platform_label} failed ({code})"))
 }
 
 async fn final_report(input: &mut (impl AsyncRead + Unpin)) -> Result<Report, Failure> {

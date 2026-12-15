@@ -103,11 +103,11 @@ fn offline_mistakes_explain_what_happened_and_what_to_run() -> TestResult {
         );
     }
     let (healthy, doctor, error) = run(&library, &["doctor"])?;
-    if cfg!(target_os = "windows") {
+    if cfg!(any(target_os = "windows", target_os = "macos")) {
         assert!(healthy, "{doctor}\n{error}");
     } else {
         // This ordinary offline CLI child is not a delegated service owner.
-        // Linux and macOS must report the unavailable native boundary.
+        // Non-delegated Linux must report the unavailable native boundary.
         assert!(!healthy, "{doctor}");
         assert!(doctor.contains("Native containment"), "{doctor}");
         assert!(doctor.contains("blocked"), "{doctor}");

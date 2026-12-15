@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Wave 11 ([Decision 0137](docs/decisions/0137-cross-platform-containment-sandboxing-and-pq-releases.md), Issue #61): explicitly configure and test RFC 10024 `X25519MLKEM768` hybrid post-quantum TLS 1.3 key exchange plus classical `X25519` fallback on `HttpAcquirer`; add PQ-agile `sigy-release-sig-v1` manifest signature verification (`Ed25519` + FIPS 204 `ML-DSA-65`/`ML-DSA-87` + FIPS 205 `SLH-DSA-SHA2-128s`), hardened zero-`unsafe` `.zip`/`.tar.gz` binary extraction, and `.github/workflows/release.yml` staging packaging (failing closed on pre-release builds until Stage 7 exit enrolls signing keys); add macOS Seatbelt (`/usr/bin/sandbox-exec`) + `process_group` containment and `cpal` CoreAudio bounded output helper parity; and add a unified OS worker network sandboxing seam (`macos_seatbelt`, runtime-probed `linux_user_netns`, honest `worker_network_sandbox` doctor reporting, and `SIGY_REQUIRE_NETWORK_SANDBOX=1` fail-closed mode).
+
 ## 0.1.0-dev.20261215 (2026-12-15)
 
 Source-only development checkpoint for Wave 10 Stage 7 release foundation (Operations 38 through 41 and issue #61 foundation) plus dependency and documentation hygiene. Catalog schema stays v59 and local IPC stays v62. No binaries or models are distributed. No roadmap stage has exited and there is no supported release. Language quality (`fr-CA`, `nv`, `tlh`, and holdout), OS-level network sandboxing for native inference workers, macOS native containment, and physical power-loss hardware verification remain open Stage 7 blockers.

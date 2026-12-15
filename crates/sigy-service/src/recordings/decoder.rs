@@ -31,7 +31,10 @@ pub(super) async fn verify(executable: &str, path: &Path, format: &str) -> Resul
     let group = NativeAudioGroup::for_decoder()?;
     #[cfg(target_os = "linux")]
     compatibility::check(executable, &group).await?;
-    let mut command = tokio::process::Command::new(executable);
+    let mut command = crate::execution::sandbox::command(
+        executable,
+        &crate::execution::sandbox::SandboxRole::Decoder,
+    )?;
     command
         .args([
             "-nostdin",
@@ -99,6 +102,7 @@ pub(super) async fn verify(executable: &str, path: &Path, format: &str) -> Resul
         }
         failure => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             failure.unwrap_or(Err(Error::Acquisition("decoder exceeded 30 seconds")))
         }
@@ -181,7 +185,7 @@ pub(super) async fn play_file(
             format,
             seek_us,
             system_muxer,
-        ))
+        )?)
         .map_err(|_| Error::Acquisition("cannot start configured FFmpeg decoder"))?;
     let stdout = child
         .stdout
@@ -288,7 +292,7 @@ where
             format,
             system_muxer,
             bounds,
-        ))
+        )?)
         .map_err(|_| Error::Acquisition("cannot start configured FFmpeg decoder"))?;
     let mut stdin = child
         .stdin
@@ -437,8 +441,11 @@ fn pipe_playback_command(
     format: &str,
     system_muxer: Option<&str>,
     range: Option<(u64, u64)>,
-) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(executable);
+) -> Result<tokio::process::Command> {
+    let mut command = crate::execution::sandbox::command(
+        executable,
+        &crate::execution::sandbox::SandboxRole::Decoder,
+    )?;
     command.args([
         "-nostdin",
         "-hide_banner",
@@ -489,7 +496,7 @@ fn pipe_playback_command(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    command
+    Ok(command)
 }
 
 fn timestamp(microseconds: u64) -> String {
@@ -506,9 +513,12 @@ fn playback_command(
     format: &str,
     seek_us: u64,
     system_muxer: Option<&str>,
-) -> tokio::process::Command {
+) -> Result<tokio::process::Command> {
     let timestamp = format!("{}.{:06}", seek_us / 1_000_000, seek_us % 1_000_000);
-    let mut command = tokio::process::Command::new(executable);
+    let mut command = crate::execution::sandbox::command(
+        executable,
+        &crate::execution::sandbox::SandboxRole::Decoder,
+    )?;
     command
         .args([
             "-nostdin",
@@ -557,12 +567,15 @@ fn playback_command(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    command
+    Ok(command)
 }
 
 async fn system_output_muxer(executable: &str) -> Result<&'static str> {
     let group = NativeAudioGroup::for_decoder()?;
-    let mut cmd = tokio::process::Command::new(executable);
+    let mut cmd = crate::execution::sandbox::command(
+        executable,
+        &crate::execution::sandbox::SandboxRole::Decoder,
+    )?;
     cmd.args(["-hide_banner", "-devices"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -591,11 +604,13 @@ async fn system_output_muxer(executable: &str) -> Result<&'static str> {
         }
         Ok(Err(error)) => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             return Err(error);
         }
         Err(_) => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             return Err(Error::Acquisition("playback exceeded its deadline"));
         }

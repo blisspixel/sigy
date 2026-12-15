@@ -3,11 +3,11 @@ use std::io::{Read, Write};
 
 pub(crate) const CONFIG_BYTES: usize = 4096;
 pub(crate) const MESSAGE_BYTES: usize = 8192;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) const PCM_BYTES: usize = 32_768;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) const STARTUP_MS: u64 = 5000;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) const DRAIN_MS: u64 = 3000;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -38,7 +38,7 @@ pub(crate) struct Ready {
 }
 
 impl Ready {
-    #[cfg(any(windows, test))]
+    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn validate(&self, limits: HelperLimits) -> Result<(), super::Failure> {
         let maximum = super::pcm::maximum_bytes(limits.duration_us, self.rate_hz, self.channels)?;
         if self.protocol != 1

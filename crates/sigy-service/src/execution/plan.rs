@@ -156,7 +156,13 @@ async fn invoke_worker(
 ) -> Result<PlanningResult> {
     let prompt_file = scratch.join("plan-prompt.txt");
     std::fs::write(&prompt_file, plan.prompt)?;
-    let mut command = tokio::process::Command::new(plan.runtime.join(plan.executable));
+    let mut command = super::sandbox::command(
+        plan.runtime.join(plan.executable),
+        &super::sandbox::SandboxRole::Worker {
+            scratch: scratch.to_path_buf(),
+            single_process: plan.spec.limits.processes <= 1,
+        },
+    )?;
     command
         .env_clear()
         .current_dir(scratch)
@@ -182,7 +188,7 @@ async fn invoke_worker(
         .max_processes(plan.spec.limits.processes)
         .max_memory(plan.spec.limits.memory_bytes)
         .cpu_quota(f64::from(plan.spec.limits.cpu_rate));
-    let group = contained(options)?;
+    let group = contained(&options)?;
     let Ok(mut child) = group.spawn(command) else {
         let _ = drain(&group).await?;
         return Ok(PlanningResult::Failed("planner-spawn-failed"));
@@ -204,6 +210,8 @@ async fn invoke_worker(
         () = &mut deadline => PlanRunOutcome::TimedOut,
         _ = signal.changed() => PlanRunOutcome::Cancelled,
     };
+    let _ = group.kill_all();
+    let _ = child.wait().await;
     let _ = drain(&group).await?;
     let output = reader.await.unwrap_or_default();
     let _ = std::fs::remove_file(&prompt_file);

@@ -87,7 +87,7 @@ pub(super) async fn blocking<T: Send + 'static>(
     joined.map_err(|_| Error::Analysis("worker-panicked"))
 }
 
-pub(crate) fn contained(options: ProcessGroupOptions) -> Result<ProcessGroup> {
+pub(crate) fn contained(options: &ProcessGroupOptions) -> Result<ProcessGroup> {
     #[cfg(target_os = "linux")]
     {
         let parent = crate::native::delegated_parent().map_err(|error| {
@@ -98,11 +98,21 @@ pub(crate) fn contained(options: ProcessGroupOptions) -> Result<ProcessGroup> {
                 .into(),
             )
         })?;
-        ProcessGroup::with_delegated_options(options, &parent, 256)
+        ProcessGroup::with_delegated_options(options.clone(), &parent, 256)
             .map_err(Error::NativeContainment)
     }
-    #[cfg(not(target_os = "linux"))]
-    ProcessGroup::with_options(options).map_err(Error::NativeContainment)
+    #[cfg(target_os = "macos")]
+    {
+        let _ = options;
+        crate::native_macos::preflight()
+            .map_err(|error| Error::NativeContainment(processkit::ErrorReason::Io(error).into()))?;
+        // macOS process groups provide `killpg` teardown and Darwin `proc_pidinfo`
+        // start-time identity verification; network and write isolation are enforced
+        // by `/usr/bin/sandbox-exec` (Seatbelt). Whole-tree RSS accounting stays unset.
+        ProcessGroup::with_options(ProcessGroupOptions::default()).map_err(Error::NativeContainment)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    ProcessGroup::with_options(options.clone()).map_err(Error::NativeContainment)
 }
 
 /// The empty-group snapshot. `None` means that mechanism does not account for the field.
@@ -188,7 +198,7 @@ pub(crate) async fn contained_cancellation_fixture(
     started: tokio::sync::oneshot::Sender<()>,
 ) -> Result<ResultEnvelope> {
     let group = contained(
-        ProcessGroupOptions::default()
+        &ProcessGroupOptions::default()
             .max_processes(1)
             .max_memory(256 * 1024 * 1024)
             .cpu_quota(0.25),
@@ -255,12 +265,15 @@ mod tests {
     #[tokio::test]
     async fn an_empty_group_keeps_the_snapshot_that_proved_it_empty() -> TestResult {
         let Ok(group) = contained(
-            ProcessGroupOptions::default()
+            &ProcessGroupOptions::default()
                 .max_processes(1)
                 .max_memory(64 * 1024 * 1024),
         ) else {
             if cfg!(windows) {
                 return Err("windows job object was unavailable".into());
+            }
+            if cfg!(target_os = "macos") {
+                return Err("macos seatbelt process group was unavailable".into());
             }
             return Ok(());
         };

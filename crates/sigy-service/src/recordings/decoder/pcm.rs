@@ -38,7 +38,7 @@ pub(in crate::recordings) async fn decode_pcm(
     let limits = ProgressLimits::playback(duration_us, work_seconds * 1_000_000)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(work_seconds);
     let work = PcmWork {
-        command: command(request, frames),
+        command: command(request, frames)?,
         group: request.group,
         input_bytes: spec.bytes,
         output_bytes: maximum_pcm,
@@ -63,7 +63,7 @@ pub(in crate::recordings) async fn decode_direct_pcm(
     input: impl AsyncRead + Unpin,
     output: mpsc::Sender<Vec<u8>>,
 ) -> Result<DirectPcmDecoded> {
-    let mut command = base_command(request.executable, request.input_format);
+    let mut command = base_command(request.executable, request.input_format)?;
     command.args(["-t", &timestamp(DIRECT_DURATION_US)]);
     output_command(&mut command, request.format);
     let work_us = DIRECT_DURATION_US + 30_000_000;
@@ -137,8 +137,9 @@ async fn decode_stream(
         .await
         .unwrap_or(Err(Error::Acquisition("PCM decoder deadline exceeded")));
     if result.is_err() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
         let _ = plan.group.kill();
-        plan.group.finish().await?;
     }
     result
 }
@@ -262,9 +263,12 @@ fn frame_bytes(request: PcmReaderRequest<'_>, frames: u64) -> Result<u64> {
         .ok_or(Error::Acquisition("PCM excerpt byte overflow"))
 }
 
-fn command(request: PcmReaderRequest<'_>, frames: Option<(u64, u64)>) -> tokio::process::Command {
+fn command(
+    request: PcmReaderRequest<'_>,
+    frames: Option<(u64, u64)>,
+) -> Result<tokio::process::Command> {
     let spec = request.spec;
-    let mut command = base_command(request.executable, &spec.format);
+    let mut command = base_command(request.executable, &spec.format)?;
     if let Some((first, after)) = frames {
         command.args(["-af", &format!(
             "aresample={}:async=0,atrim=start_sample={first}:end_sample={after},asetpts=PTS-STARTPTS",
@@ -279,11 +283,14 @@ fn command(request: PcmReaderRequest<'_>, frames: Option<(u64, u64)>) -> tokio::
         ]);
     }
     output_command(&mut command, request.format);
-    command
+    Ok(command)
 }
 
-fn base_command(executable: &str, format: &str) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(executable);
+fn base_command(executable: &str, format: &str) -> Result<tokio::process::Command> {
+    let mut command = crate::execution::sandbox::command(
+        executable,
+        &crate::execution::sandbox::SandboxRole::Decoder,
+    )?;
     command.args([
         "-nostdin",
         "-hide_banner",
@@ -315,7 +322,7 @@ fn base_command(executable: &str, format: &str) -> tokio::process::Command {
         "-progress",
         "pipe:2",
     ]);
-    command
+    Ok(command)
 }
 
 fn output_command(

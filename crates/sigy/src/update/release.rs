@@ -22,6 +22,13 @@ use sigy_service::sources::{
     http::{AcquisitionLimits, HttpAcquirer},
 };
 
+pub(crate) mod archive;
+pub(crate) mod signature;
+
+use signature::{
+    MAX_SIGNATURE_BYTES, ReleaseTrustPolicy, SIGNATURE_ASSET_NAME, verify_manifest_signatures,
+};
+
 pub(crate) const RELEASES_LATEST_URL: &str =
     "https://api.github.com/repos/blisspixel/sigy/releases/latest";
 pub(crate) const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -34,6 +41,7 @@ const METADATA_DEADLINE: Duration = Duration::from_secs(15);
 const ASSET_DEADLINE: Duration = Duration::from_secs(60);
 
 const JSON_TYPES: &[&str] = &["application/json", "application/vnd.github+json"];
+const SIGNATURE_TYPES: &[&str] = &["application/json", "text/plain", "application/octet-stream"];
 const CHECKSUM_TYPES: &[&str] = &["text/plain", "application/octet-stream"];
 const ASSET_TYPES: &[&str] = &[
     "application/octet-stream",
@@ -304,6 +312,7 @@ pub(crate) enum ReleaseClassification {
     QualifiedBinary {
         asset: GithubAsset,
         checksums: GithubAsset,
+        signature: GithubAsset,
     },
     SourceOnlyCheckpoint,
 }
@@ -370,11 +379,16 @@ pub(crate) fn classify_release(
         .assets
         .iter()
         .find(|asset| asset.name == "SHA256SUMS");
+    let signature = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == SIGNATURE_ASSET_NAME);
     let asset = release.assets.iter().find(|asset| asset.name == expected);
-    match (asset, checksums) {
-        (Some(asset), Some(checksums)) => ReleaseClassification::QualifiedBinary {
+    match (asset, checksums, signature) {
+        (Some(asset), Some(checksums), Some(signature)) => ReleaseClassification::QualifiedBinary {
             asset: asset.clone(),
             checksums: checksums.clone(),
+            signature: signature.clone(),
         },
         _ => ReleaseClassification::SourceOnlyCheckpoint,
     }
@@ -472,6 +486,8 @@ pub(crate) struct ReleaseReport {
     pub(crate) asset_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) verified_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) verified_signatures: Vec<String>,
     pub(crate) changed: bool,
     pub(crate) guidance: String,
 }
@@ -479,6 +495,7 @@ pub(crate) struct ReleaseReport {
 #[derive(Debug)]
 pub(crate) struct ReleaseRunOptions<'a> {
     pub(crate) endpoint: &'a ReleaseEndpoint,
+    pub(crate) trust_policy: &'a ReleaseTrustPolicy,
     pub(crate) installed_version: &'a str,
     pub(crate) install_mode: InstallMode,
     pub(crate) target_triple: &'a str,
@@ -503,8 +520,10 @@ pub(crate) fn run_cli(
         recorded_exists,
     );
     let endpoint = ReleaseEndpoint::production();
+    let trust_policy = ReleaseTrustPolicy::production();
     let options = ReleaseRunOptions {
         endpoint: &endpoint,
+        trust_policy: &trust_policy,
         installed_version: INSTALLED_VERSION,
         install_mode,
         target_triple: current_target_triple(),
@@ -562,7 +581,11 @@ pub(crate) async fn execute<R: BufRead, W: Write>(
         ReleaseClassification::SourceOnlyCheckpoint => {
             handle_source_only(options, &installed, &release, &latest, output)
         }
-        ReleaseClassification::QualifiedBinary { asset, checksums } => {
+        ReleaseClassification::QualifiedBinary {
+            asset,
+            checksums,
+            signature,
+        } => {
             if latest <= installed {
                 let report = ReleaseReport {
                     channel: "release",
@@ -575,6 +598,7 @@ pub(crate) async fn execute<R: BufRead, W: Write>(
                     release_notes_url: release.html_url,
                     asset_name: Some(asset.name),
                     verified_sha256: None,
+                    verified_signatures: Vec::new(),
                     changed: false,
                     guidance: "Installed version is already current.".into(),
                 };
@@ -593,6 +617,7 @@ pub(crate) async fn execute<R: BufRead, W: Write>(
                     release_notes_url: release.html_url,
                     asset_name: Some(asset.name),
                     verified_sha256: None,
+                    verified_signatures: Vec::new(),
                     changed: false,
                     guidance: "Run `sigy update --release` to verify and install this release."
                         .into(),
@@ -608,6 +633,7 @@ pub(crate) async fn execute<R: BufRead, W: Write>(
                 latest: &latest,
                 asset: &asset,
                 checksums: &checksums,
+                signature: &signature,
             };
             install_qualified_release(&ctx, input, output).await
         }
@@ -640,6 +666,7 @@ fn handle_package_manager<W: Write>(
             ReleaseClassification::SourceOnlyCheckpoint => None,
         },
         verified_sha256: None,
+        verified_signatures: Vec::new(),
         changed: false,
         guidance:
             "This binary is managed by a package manager; upgrade through your package manager instead of replacing it in place."
@@ -671,6 +698,7 @@ fn handle_source_only<W: Write>(
         release_notes_url: release.html_url.clone(),
         asset_name: None,
         verified_sha256: None,
+        verified_signatures: Vec::new(),
         changed: false,
         guidance:
             "Latest tag is a source-only development checkpoint with no qualified binary assets. Use `sigy update` for source builds."
@@ -692,13 +720,12 @@ struct InstallContext<'a> {
     latest: &'a ReleaseVersion,
     asset: &'a GithubAsset,
     checksums: &'a GithubAsset,
+    signature: &'a GithubAsset,
 }
 
-async fn install_qualified_release<R: BufRead, W: Write>(
+async fn fetch_and_verify_manifest(
     ctx: &InstallContext<'_>,
-    input: &mut R,
-    output: &mut W,
-) -> Result<ReleaseReport, Box<dyn std::error::Error>> {
+) -> Result<(String, Vec<String>), Box<dyn std::error::Error>> {
     let checksums_source = HttpSource::new(
         "Sigy Release SHA256SUMS",
         &ctx.checksums.browser_download_url,
@@ -714,15 +741,46 @@ async fn install_qualified_release<R: BufRead, W: Write>(
             AcquisitionLimits::new(MAX_CHECKSUMS_BYTES, METADATA_DEADLINE)?,
         )
         .await?;
+    let signature_source = HttpSource::new(
+        "Sigy Release Signature",
+        &ctx.signature.browser_download_url,
+        ctx.options.endpoint.network,
+    )?
+    .with_redirects(ctx.options.endpoint.redirects)?;
+    let signature_bytes = ctx
+        .acquirer
+        .fetch_bounded(
+            &signature_source,
+            "application/json, text/plain, application/octet-stream",
+            SIGNATURE_TYPES,
+            AcquisitionLimits::new(MAX_SIGNATURE_BYTES, METADATA_DEADLINE)?,
+        )
+        .await?;
+    let verified_sigs = verify_manifest_signatures(
+        ctx.options.trust_policy,
+        &ctx.release.tag_name,
+        &checksums_bytes,
+        &signature_bytes,
+    )?;
     let checksums_text =
         std::str::from_utf8(&checksums_bytes).map_err(|_| "SHA256SUMS is not valid UTF-8")?;
     let manifest = parse_sha256sums(checksums_text)?;
     let expected_sha = manifest
         .get(&ctx.asset.name)
-        .ok_or("SHA256SUMS does not list the target release asset")?;
+        .ok_or("SHA256SUMS does not list the target release asset")?
+        .clone();
+    Ok((expected_sha, verified_sigs.verified_algorithms))
+}
+
+async fn install_qualified_release<R: BufRead, W: Write>(
+    ctx: &InstallContext<'_>,
+    input: &mut R,
+    output: &mut W,
+) -> Result<ReleaseReport, Box<dyn std::error::Error>> {
+    let (expected_sha, verified_algorithms) = fetch_and_verify_manifest(ctx).await?;
 
     if !ctx.options.assume_yes {
-        let confirmed = prompt_confirm(input, output, ctx, expected_sha)?;
+        let confirmed = prompt_confirm(input, output, ctx, &expected_sha, &verified_algorithms)?;
         if !confirmed {
             let report = ReleaseReport {
                 channel: "release",
@@ -735,6 +793,7 @@ async fn install_qualified_release<R: BufRead, W: Write>(
                 release_notes_url: ctx.release.html_url.clone(),
                 asset_name: Some(ctx.asset.name.clone()),
                 verified_sha256: None,
+                verified_signatures: verified_algorithms,
                 changed: false,
                 guidance: "Update cancelled by user; existing installation was left untouched."
                     .into(),
@@ -759,12 +818,15 @@ async fn install_qualified_release<R: BufRead, W: Write>(
             AcquisitionLimits::new(MAX_ASSET_BYTES, ASSET_DEADLINE)?,
         )
         .await?;
-    let verified = verify_asset_sha256(&asset_bytes, expected_sha)?;
+    let verified = verify_asset_sha256(&asset_bytes, &expected_sha)?;
+    let binary_bytes =
+        archive::extract_release_binary(&ctx.asset.name, &asset_bytes, ctx.options.target_triple)?;
+    let binary_sha = sha256_hex(&binary_bytes);
     let target = ctx
         .options
         .install_target
         .ok_or("release install target path is unavailable")?;
-    publish_verified_artifact(target, &asset_bytes, &verified)?;
+    publish_verified_artifact(target, &binary_bytes, &binary_sha)?;
 
     let report = ReleaseReport {
         channel: "release",
@@ -777,8 +839,9 @@ async fn install_qualified_release<R: BufRead, W: Write>(
         release_notes_url: ctx.release.html_url.clone(),
         asset_name: Some(ctx.asset.name.clone()),
         verified_sha256: Some(verified),
+        verified_signatures: verified_algorithms,
         changed: true,
-        guidance: "Verified release artifact published.".into(),
+        guidance: "Verified release binary extracted and published.".into(),
     };
     write_report(output, ctx.options.json, &report)?;
     Ok(report)
@@ -789,6 +852,7 @@ fn prompt_confirm<R: BufRead, W: Write>(
     output: &mut W,
     ctx: &InstallContext<'_>,
     expected_sha: &str,
+    verified_algorithms: &[String],
 ) -> io::Result<bool> {
     if !ctx.options.json {
         writeln!(
@@ -800,6 +864,11 @@ fn prompt_confirm<R: BufRead, W: Write>(
             output,
             "Release notes: {}",
             crate::explorer::text::sanitize(&ctx.release.html_url, 2048)
+        )?;
+        writeln!(
+            output,
+            "Verified signatures: {}",
+            verified_algorithms.join(", ")
         )?;
         writeln!(output, "Expected SHA-256: {expected_sha}")?;
         write!(output, "Install this verified release? [y/N]: ")?;
@@ -933,6 +1002,13 @@ fn write_report<W: Write>(output: &mut W, json: bool, report: &ReleaseReport) ->
     }
     if let Some(sha) = &report.verified_sha256 {
         writeln!(output, "Verified SHA-256: {sha}")?;
+    }
+    if !report.verified_signatures.is_empty() {
+        writeln!(
+            output,
+            "Verified signatures: {}",
+            report.verified_signatures.join(", ")
+        )?;
     }
     writeln!(output, "{}", report.guidance)?;
     Ok(())
