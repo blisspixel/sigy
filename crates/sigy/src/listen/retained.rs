@@ -531,11 +531,11 @@ where
         .map_err(|error| -> Failure { error })?;
         return Ok((decoder, Some(serde_json::to_value(report)?)));
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     if destination == PlaybackDestination::System && receipt.spec.excerpt.is_some() {
         return Err("bounded excerpt system-output adapter is unavailable on this platform; use --destination null where native containment is available".into());
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if destination == PlaybackDestination::System {
         let playback =
             crate::audio::play::retained(executable, directory, &nonce, &receipt.spec, cancel)
@@ -589,7 +589,7 @@ fn failed_decode(error: &(dyn std::error::Error + 'static)) -> DecodeObservation
             audio_output: serde_json::to_value(null).ok(),
         };
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let Some(output) = error.downcast_ref::<crate::audio::play::OutputError>() {
         return DecodeObservation {
             decoder: output.decoder,

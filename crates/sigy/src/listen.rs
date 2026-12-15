@@ -324,13 +324,13 @@ pub(crate) struct ListenPlayback {
     pub format: String,
     pub report: recordings::PlaybackReport,
     pub finished: ListenView,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub output: Option<crate::audio::play::OutputReport>,
 }
 
 struct DirectPlayback {
     report: recordings::PlaybackReport,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     output: Option<crate::audio::play::OutputReport>,
 }
 
@@ -341,7 +341,7 @@ async fn direct_output(
     format: &str,
     destination: PlaybackDestination,
 ) -> Result<DirectPlayback, Box<dyn std::error::Error>> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if destination == PlaybackDestination::System {
         let playback = Box::pin(crate::audio::play::direct(
             executable, directory, nonce, format,
@@ -356,7 +356,7 @@ async fn direct_output(
         recordings::play_direct_listen(executable, directory, nonce, format, destination).await?;
     Ok(DirectPlayback {
         report,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         output: None,
     })
 }
@@ -456,7 +456,7 @@ pub(crate) async fn finish_new_listen(
         format: format.clone(),
         report: report.report,
         finished,
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         output: report.output,
     })
 }
@@ -486,7 +486,7 @@ pub(crate) fn write_new_listen(
             "progress_advanced": played.report.progress_advanced,
             "replayed": false,
         });
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let document = {
             let mut document = document;
             if let Some(output) = &played.output {

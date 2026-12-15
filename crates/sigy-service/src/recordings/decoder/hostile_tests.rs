@@ -44,7 +44,7 @@ async fn unknown_initial_timestamps_never_invent_progress_or_replace_measured_fi
 fn retained_pipe_seek_is_unthrottled_and_output_bounded_without_changing_live_pacing() -> TestResult
 {
     let retained =
-        super::pipe_playback_command("fixture", "wav", None, Some((59_250_000, 60_000_000)));
+        super::pipe_playback_command("fixture", "wav", None, Some((59_250_000, 60_000_000)))?;
     let args: Vec<_> = retained
         .as_std()
         .get_args()
@@ -67,7 +67,7 @@ fn retained_pipe_seek_is_unthrottled_and_output_bounded_without_changing_live_pa
     assert_eq!(args[input + 1], "pipe:0");
     assert_eq!(args[seek + 1], "59.250000");
     assert_eq!(args[duration + 1], "0.750000");
-    let live = super::pipe_playback_command("fixture", "wav", None, None);
+    let live = super::pipe_playback_command("fixture", "wav", None, None)?;
     let args: Vec<_> = live
         .as_std()
         .get_args()

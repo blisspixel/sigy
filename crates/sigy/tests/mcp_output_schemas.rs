@@ -166,8 +166,8 @@ fn populated_responses_validate_and_equal_cli_json() -> TestResult {
 }
 
 fn assert_doctor(value: &Value, success: bool) -> TestResult {
-    if cfg!(windows) {
-        assert!(success, "Windows containment supports doctor: {value}");
+    if cfg!(any(windows, target_os = "macos")) {
+        assert!(success, "native containment supports doctor: {value}");
     }
     if !success {
         let checks = value["doctor"]["checks"]

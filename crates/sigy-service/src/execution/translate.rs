@@ -224,31 +224,9 @@ async fn translate_cue(
     ) else {
         return Ok(Some(untranslated(cue.ordinal, "limits-unavailable")));
     };
-    let mut command = tokio::process::Command::new(plan.runtime.join(plan.executable));
-    command
-        .env_clear()
-        .current_dir(scratch)
-        .arg("-m")
-        .arg(&plan.model)
-        .args([
-            "--offline",
-            "--jinja",
-            "-st",
-            "--no-display-prompt",
-            "--no-warmup",
-        ])
-        .arg("-f")
-        .arg(&prompt)
-        .args(["-n", "512", "-c", "4096", "--temp", "0", "-s", "0"])
-        .args(["-t", &plan.params.threads.to_string()])
-        // A CPU profile stays on the CPU even when its runtime folder carries a GPU backend,
-        // which llama.cpp would otherwise use without saying so.
-        .args(["-dev", "none", "-ngl", "0"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    runtime_environment(&mut command, &plan.runtime);
+    let Ok(command) = translation_command(plan, scratch, &prompt) else {
+        return Ok(Some(untranslated(cue.ordinal, "limits-unavailable")));
+    };
     let Ok(mut child) = group.spawn(command) else {
         return Ok(Some(untranslated(cue.ordinal, "translator-failed")));
     };
@@ -298,6 +276,45 @@ async fn translate_cue(
             }
         }),
     })
+}
+
+fn translation_command(
+    plan: &Plan<'_>,
+    scratch: &Path,
+    prompt: &Path,
+) -> Result<tokio::process::Command> {
+    let mut command = super::sandbox::command(
+        plan.runtime.join(plan.executable),
+        &super::sandbox::SandboxRole::Worker {
+            scratch: scratch.to_path_buf(),
+            single_process: plan.spec.limits.processes <= 1,
+        },
+    )?;
+    command
+        .env_clear()
+        .current_dir(scratch)
+        .arg("-m")
+        .arg(&plan.model)
+        .args([
+            "--offline",
+            "--jinja",
+            "-st",
+            "--no-display-prompt",
+            "--no-warmup",
+        ])
+        .arg("-f")
+        .arg(prompt)
+        .args(["-n", "512", "-c", "4096", "--temp", "0", "-s", "0"])
+        .args(["-t", &plan.params.threads.to_string()])
+        // A CPU profile stays on the CPU even when its runtime folder carries a GPU backend,
+        // which llama.cpp would otherwise use without saying so.
+        .args(["-dev", "none", "-ngl", "0"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    runtime_environment(&mut command, &plan.runtime);
+    Ok(command)
 }
 
 /// Extract the completion from llama.cpp standard output: terminal escape sequences and the

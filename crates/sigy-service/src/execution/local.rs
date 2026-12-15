@@ -101,7 +101,17 @@ pub(crate) fn contained(options: ProcessGroupOptions) -> Result<ProcessGroup> {
         ProcessGroup::with_delegated_options(options, &parent, 256)
             .map_err(Error::NativeContainment)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = options;
+        crate::native_macos::preflight()
+            .map_err(|error| Error::NativeContainment(processkit::ErrorReason::Io(error).into()))?;
+        // macOS process groups provide `killpg` teardown and Darwin `proc_pidinfo`
+        // start-time identity verification; network and write isolation are enforced
+        // by `/usr/bin/sandbox-exec` (Seatbelt). Whole-tree RSS accounting stays unset.
+        ProcessGroup::with_options(ProcessGroupOptions::default()).map_err(Error::NativeContainment)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     ProcessGroup::with_options(options).map_err(Error::NativeContainment)
 }
 
@@ -261,6 +271,9 @@ mod tests {
         ) else {
             if cfg!(windows) {
                 return Err("windows job object was unavailable".into());
+            }
+            if cfg!(target_os = "macos") {
+                return Err("macos seatbelt process group was unavailable".into());
             }
             return Ok(());
         };

@@ -156,7 +156,13 @@ async fn invoke_worker(
 ) -> Result<PlanningResult> {
     let prompt_file = scratch.join("plan-prompt.txt");
     std::fs::write(&prompt_file, plan.prompt)?;
-    let mut command = tokio::process::Command::new(plan.runtime.join(plan.executable));
+    let mut command = super::sandbox::command(
+        plan.runtime.join(plan.executable),
+        &super::sandbox::SandboxRole::Worker {
+            scratch: scratch.to_path_buf(),
+            single_process: plan.spec.limits.processes <= 1,
+        },
+    )?;
     command
         .env_clear()
         .current_dir(scratch)

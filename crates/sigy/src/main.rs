@@ -1089,7 +1089,7 @@ mod future_frame_tests {
             assert!(std::mem::size_of_val(&route) <= 16 * 1024);
             assert!(std::mem::size_of_val(&library) <= 16 * 1024);
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let live = super::audio::play::direct(
                 "not-started",

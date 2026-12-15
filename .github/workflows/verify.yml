@@ -80,9 +80,18 @@ jobs:
       - name: Test platform contracts
         run: |
           cargo test --locked -p sigy-service --lib control::doctor -- --test-threads=2
+          cargo test --locked -p sigy-service --lib native_macos -- --test-threads=1
+          cargo test --locked -p sigy-service --lib execution::sandbox -- --test-threads=1
+          cargo test --locked -p sigy-service --lib execution::local -- --test-threads=1
           cargo test --locked -p sigy-service --lib recordings::pipe::tests -- --test-threads=2
           cargo test --locked -p sigy --bin sigy lifecycle_tests -- --test-threads=2
           cargo test --locked -p sigy --test service native_containment_preflight -- --test-threads=2
+      - name: Exercise macOS CoreAudio helper contract and guidance
+        if: runner.os == 'macOS'
+        run: |
+          cargo test --locked -p sigy --bin sigy audio::play::tests -- --test-threads=1
+          cargo test --locked -p sigy --test guidance -- --test-threads=1
+          cargo test --locked -p sigy --test mcp_output_schemas -- --test-threads=1
       - name: Exercise Linux default library locations
         if: runner.os == 'Linux'
         run: cargo test --locked -p sigy --test init -- --test-threads=2
@@ -115,7 +124,8 @@ jobs:
           cargo test --locked -p sigy-service --lib backup::tests::release_schema_v59 -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::durability_tests -- --test-threads=2
           cargo test --locked -p sigy-service --test http_acquisition environment_proxies_cannot_redirect_an_attempt -- --test-threads=1
-          cargo test --locked -p sigy --bin sigy update::release::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --test http_acquisition tls_hybrid_x25519_mlkem768_and_classical_fallback_negotiate_over_loopback -- --test-threads=1
+          cargo test --locked -p sigy --bin sigy update::release -- --test-threads=2
           cargo test --package sigy --test journey --locked -- --test-threads=2
           cargo clippy --manifest-path research/experiments/language-scorer/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path research/experiments/language-scorer/Cargo.toml --locked -- --test-threads=2

@@ -117,6 +117,7 @@ fn inspect(
         budgets(&view.budgets),
         decoder(dvr.decoder.as_ref()),
         decoder_containment(),
+        worker_network_sandbox(),
         quota(dvr),
         directory_cache(directory),
         directory_refresh(directory),
@@ -325,13 +326,36 @@ fn decoder_containment() -> DoctorCheck {
         Ok(_group) => check(
             "decoder_containment",
             DoctorState::Ok,
-            "An empty native group accepted the decoder memory, process and CPU limits. No child was started; this is not decoder or platform qualification.".into(),
+            if cfg!(target_os = "macos") {
+                "macOS Seatbelt (/usr/bin/sandbox-exec) and process-group teardown accepted decoder containment without network or filesystem-write access. Whole-tree kernel RSS and CPU accounting remain Windows Job Object and delegated Linux cgroup v2 capabilities; no child was started."
+                    .into()
+            } else {
+                "An empty native group accepted the decoder memory, process and CPU limits. No child was started; this is not decoder or platform qualification."
+                    .into()
+            },
             None,
         ),
         Err(error) => check(
             "decoder_containment",
             DoctorState::Blocked,
             blocked_containment_detail(&error),
+            None,
+        ),
+    }
+}
+
+fn worker_network_sandbox() -> DoctorCheck {
+    match crate::execution::sandbox::probe_network_isolation() {
+        crate::execution::sandbox::NetworkIsolation::KernelDenied { mechanism, detail } => check(
+            "worker_network_sandbox",
+            DoctorState::Ok,
+            format!("{mechanism}: {detail}"),
+            None,
+        ),
+        crate::execution::sandbox::NetworkIsolation::Unavailable { reason } => check(
+            "worker_network_sandbox",
+            DoctorState::Attention,
+            reason.into(),
             None,
         ),
     }
@@ -600,7 +624,7 @@ fn containment_platform() -> &'static str {
     if cfg!(target_os = "linux") {
         "Linux needs a managed user unit with cpu, memory and pids delegation. These limits are unsupported without that unit."
     } else if cfg!(target_os = "macos") {
-        "macOS whole-tree limits remain unsupported."
+        "macOS native containment needs /usr/bin/sandbox-exec (Seatbelt) and process-group support; whole-tree RSS limits remain unsupported on macOS."
     } else {
         "These memory, process and CPU limits are unsupported on this host."
     }
@@ -696,6 +720,20 @@ mod tests {
             || recognition.command.is_some()
         {
             return Err(format!("fresh pace was not unmeasured: {recognition:?}").into());
+        }
+        let sandbox = report
+            .checks
+            .iter()
+            .find(|check| check.name == "worker_network_sandbox")
+            .ok_or("worker_network_sandbox")?;
+        if cfg!(target_os = "macos") {
+            if sandbox.state != DoctorState::Ok || !sandbox.detail.contains("macos_seatbelt") {
+                return Err(format!("macOS network sandbox was not ok: {sandbox:?}").into());
+            }
+        } else if cfg!(windows) && sandbox.state != DoctorState::Attention {
+            return Err(
+                format!("Windows network sandbox must report attention: {sandbox:?}").into(),
+            );
         }
         Ok(())
     }

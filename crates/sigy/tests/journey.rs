@@ -543,7 +543,7 @@ fn verify_diagnostics_and_doctor(library: &Path) -> TestResult {
     assert_eq!(diag["diagnostics"]["status"]["max_bytes"], 1_048_576);
     assert!(diag["diagnostics"]["status"]["fault"].is_null());
 
-    // On macOS and non-delegated Linux, `decoder_containment` is honestly `blocked`,
+    // On non-delegated Linux, `decoder_containment` is honestly `blocked`,
     // which causes `sigy doctor` to exit 1 after emitting the complete JSON report.
     let doctor_out = invoke(library, true, &["doctor"])?;
     assert!(

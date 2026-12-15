@@ -1,11 +1,11 @@
 //! Child-local audio output. It carries no library or network authority.
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod backend;
 mod helper;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "macos", test))]
 pub(crate) mod pcm;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod play;
 pub(crate) mod protocol;
 

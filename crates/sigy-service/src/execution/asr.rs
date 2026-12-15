@@ -472,7 +472,11 @@ async fn decode(
     };
     let sample_rate = plan.params.sample_rate.to_string();
     let arguments = decoder_arguments(plan.format, &sample_rate, &trim);
-    let mut command = tokio::process::Command::new(plan.decoder);
+    let Ok(mut command) =
+        super::sandbox::command(plan.decoder, &super::sandbox::SandboxRole::Decoder)
+    else {
+        return Ok(stop_with(LimitsUnavailable));
+    };
     command
         .args(&arguments)
         .stdin(Stdio::from(file))
@@ -567,7 +571,15 @@ async fn recognize(
         return Ok(stop_with(LimitsUnavailable));
     };
     let output = scratch.join("out");
-    let mut command = tokio::process::Command::new(plan.runtime.join(plan.executable));
+    let Ok(mut command) = super::sandbox::command(
+        plan.runtime.join(plan.executable),
+        &super::sandbox::SandboxRole::Worker {
+            scratch: scratch.to_path_buf(),
+            single_process: limits.processes <= 1,
+        },
+    ) else {
+        return Ok(stop_with(LimitsUnavailable));
+    };
     command
         .env_clear()
         .current_dir(scratch)

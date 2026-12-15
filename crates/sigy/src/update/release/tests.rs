@@ -19,7 +19,11 @@ use tokio::{
     net::TcpListener,
 };
 
-use super::*;
+use super::{
+    archive::test_helpers::build_tar_gz,
+    signature::{ReleaseTrustPolicy, SIGNATURE_ASSET_NAME, test_helpers::TestSignerSet},
+    *,
+};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -165,9 +169,19 @@ async fn loopback_release_flows_cover_current_available_check_only_source_only_a
 -> TestResult {
     let triple = "x86_64-unknown-linux-gnu";
     let asset_name = "sigy-1.2.0-x86_64-unknown-linux-gnu.tar.gz";
-    let asset_bytes = b"qualified-release-archive-bytes".to_vec();
+    let binary_payload = b"\x7fELF-qualified-release-binary-v1.2.0";
+    let asset_bytes = build_tar_gz(&[(
+        "sigy-1.2.0-x86_64-unknown-linux-gnu/sigy",
+        b'0',
+        binary_payload,
+    )])?;
     let digest = sha256_hex(&asset_bytes);
-    let server = start_release_fixture(asset_name, &asset_bytes, &digest).await?;
+    let signers = TestSignerSet::generate()?;
+    let policy = signers.trust_policy();
+    let checksums_bytes = format!("{digest}  {asset_name}\n").into_bytes();
+    let sig_bytes = signers.sign_hybrid_ed25519_mldsa65("v1.2.0", &checksums_bytes)?;
+    let server =
+        start_release_fixture(asset_name, &asset_bytes, &checksums_bytes, &sig_bytes).await?;
 
     let temp = tempfile::tempdir()?;
     let sentinel = temp.path().join("sigy-bin");
@@ -179,6 +193,7 @@ async fn loopback_release_flows_cover_current_available_check_only_source_only_a
     let current = execute(
         &ReleaseRunOptions {
             endpoint: &server.endpoint("/releases/latest"),
+            trust_policy: &policy,
             installed_version: "1.2.0",
             install_mode: InstallMode::PackagedBinary,
             target_triple: triple,
@@ -200,6 +215,7 @@ async fn loopback_release_flows_cover_current_available_check_only_source_only_a
     let err = execute(
         &ReleaseRunOptions {
             endpoint: &server.endpoint("/releases/latest"),
+            trust_policy: &policy,
             installed_version: "1.0.0",
             install_mode: InstallMode::PackagedBinary,
             target_triple: triple,
@@ -226,11 +242,12 @@ async fn loopback_release_flows_cover_current_available_check_only_source_only_a
     assert_eq!(server.asset_hits.load(Ordering::SeqCst), 0);
 
     // 3. Source-only dev checkpoint reports honest status under --check and refuses install.
-    assert_source_only_and_package_manager(&server, triple, &sentinel).await
+    assert_source_only_and_package_manager(&server, &policy, triple, &sentinel).await
 }
 
 async fn assert_source_only_and_package_manager(
     server: &StubServer,
+    policy: &ReleaseTrustPolicy,
     triple: &str,
     sentinel: &Path,
 ) -> TestResult {
@@ -239,6 +256,7 @@ async fn assert_source_only_and_package_manager(
     let dev_check = execute(
         &ReleaseRunOptions {
             endpoint: &server.endpoint("/releases/dev"),
+            trust_policy: policy,
             installed_version: "0.1.0-dev.20261208",
             install_mode: InstallMode::SourceCheckout,
             target_triple: triple,
@@ -259,6 +277,7 @@ async fn assert_source_only_and_package_manager(
         execute(
             &ReleaseRunOptions {
                 endpoint: &server.endpoint("/releases/dev"),
+                trust_policy: policy,
                 installed_version: "0.1.0-dev.20261208",
                 install_mode: InstallMode::SourceCheckout,
                 target_triple: triple,
@@ -281,6 +300,7 @@ async fn assert_source_only_and_package_manager(
         execute(
             &ReleaseRunOptions {
                 endpoint: &server.endpoint("/releases/latest"),
+                trust_policy: policy,
                 installed_version: "1.0.0",
                 install_mode: InstallMode::PackageManager,
                 target_triple: triple,
@@ -302,24 +322,36 @@ async fn assert_source_only_and_package_manager(
 }
 
 #[tokio::test]
-async fn checksum_mismatch_and_user_cancel_leave_sentinel_install_untouched() -> TestResult {
+async fn checksum_mismatch_signature_failure_and_user_cancel_leave_sentinel_install_untouched()
+-> TestResult {
     let triple = "x86_64-unknown-linux-gnu";
     let asset_name = "sigy-1.2.0-x86_64-unknown-linux-gnu.tar.gz";
-    let verified_bytes = b"verified-release-v1.2.0-payload".to_vec();
-    let expected_sha = sha256_hex(&verified_bytes);
+    let extracted_binary = b"\x7fELF-verified-release-v1.2.0-binary";
+    let archive_bytes = build_tar_gz(&[(
+        "sigy-1.2.0-x86_64-unknown-linux-gnu/sigy",
+        b'0',
+        extracted_binary,
+    )])?;
+    let expected_sha = sha256_hex(&archive_bytes);
+    let signers = TestSignerSet::generate()?;
+    let policy = signers.trust_policy();
+    let checksums_bytes = format!("{expected_sha}  {asset_name}\n").into_bytes();
+    let sig_bytes = signers.sign_hybrid_ed25519_mldsa65("v1.2.0", &checksums_bytes)?;
 
     let temp = tempfile::tempdir()?;
     let sentinel = temp.path().join("sigy-sentinel");
     let original = b"original-sentinel-binary-v1.0.0";
     fs::write(&sentinel, original)?;
 
-    // Case A: User declines confirmation -> cancelled, zero asset fetch, sentinel untouched.
-    let server = start_release_fixture(asset_name, &verified_bytes, &expected_sha).await?;
+    // Case A: User declines confirmation after signature verification -> cancelled, 0 asset hits.
+    let server =
+        start_release_fixture(asset_name, &archive_bytes, &checksums_bytes, &sig_bytes).await?;
     let mut decline = Cursor::new(b"n\n".to_vec());
     let mut out = Vec::new();
     let cancelled = execute(
         &ReleaseRunOptions {
             endpoint: &server.endpoint("/releases/latest"),
+            trust_policy: &policy,
             installed_version: "1.0.0",
             install_mode: InstallMode::PackagedBinary,
             target_triple: triple,
@@ -338,18 +370,19 @@ async fn checksum_mismatch_and_user_cancel_leave_sentinel_install_untouched() ->
         prompt_text.contains("/releases/tag/v1.2.0"),
         "{prompt_text}"
     );
+    assert!(prompt_text.contains("ed25519, ml-dsa-65"), "{prompt_text}");
     assert!(prompt_text.contains(&expected_sha), "{prompt_text}");
     assert_eq!(fs::read(&sentinel)?, original);
     assert_eq!(server.asset_hits.load(Ordering::SeqCst), 0);
 
-    // Case B: Checksum mismatch -> refused before staging, sentinel untouched.
-    let wrong_sha = "f".repeat(64);
-    let bad_server = start_release_fixture(asset_name, &verified_bytes, &wrong_sha).await?;
+    // Case A2: Production empty trust policy fails closed before fetching asset.
     let mut empty = Cursor::new(Vec::<u8>::new());
     let mut out = Vec::new();
-    let mismatch = execute(
+    let empty_policy = ReleaseTrustPolicy::production();
+    let untrusted = execute(
         &ReleaseRunOptions {
-            endpoint: &bad_server.endpoint("/releases/latest"),
+            endpoint: &server.endpoint("/releases/latest"),
+            trust_policy: &empty_policy,
             installed_version: "1.0.0",
             install_mode: InstallMode::PackagedBinary,
             target_triple: triple,
@@ -362,26 +395,91 @@ async fn checksum_mismatch_and_user_cancel_leave_sentinel_install_untouched() ->
         &mut out,
     )
     .await;
+    assert!(untrusted.is_err());
+    assert_eq!(server.asset_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&sentinel)?, original);
+
+    let fixture = ReleaseFixture {
+        server: &server,
+        signers: &signers,
+        policy: &policy,
+        triple,
+        asset_name,
+        archive_bytes: &archive_bytes,
+        extracted_binary,
+        expected_sha: &expected_sha,
+        sentinel: &sentinel,
+        original,
+    };
+    assert_mismatch_and_install(&fixture).await
+}
+
+struct ReleaseFixture<'a> {
+    server: &'a StubServer,
+    signers: &'a TestSignerSet,
+    policy: &'a ReleaseTrustPolicy,
+    triple: &'a str,
+    asset_name: &'a str,
+    archive_bytes: &'a [u8],
+    extracted_binary: &'a [u8],
+    expected_sha: &'a str,
+    sentinel: &'a Path,
+    original: &'a [u8],
+}
+
+async fn assert_mismatch_and_install(fixture: &ReleaseFixture<'_>) -> TestResult {
+    // Case B: Signed manifest with mismatched asset digest -> refused before extraction/staging.
+    let wrong_sha = "f".repeat(64);
+    let wrong_checksums = format!("{wrong_sha}  {}\n", fixture.asset_name).into_bytes();
+    let wrong_sig = fixture
+        .signers
+        .sign_hybrid_ed25519_mldsa65("v1.2.0", &wrong_checksums)?;
+    let bad_server = start_release_fixture(
+        fixture.asset_name,
+        fixture.archive_bytes,
+        &wrong_checksums,
+        &wrong_sig,
+    )
+    .await?;
+    let mut empty = Cursor::new(Vec::<u8>::new());
+    let mut out = Vec::new();
+    let mismatch = execute(
+        &ReleaseRunOptions {
+            endpoint: &bad_server.endpoint("/releases/latest"),
+            trust_policy: fixture.policy,
+            installed_version: "1.0.0",
+            install_mode: InstallMode::PackagedBinary,
+            target_triple: fixture.triple,
+            check_only: false,
+            assume_yes: true,
+            json: true,
+            install_target: Some(fixture.sentinel),
+        },
+        &mut empty,
+        &mut out,
+    )
+    .await;
     let err_msg = mismatch
         .err()
         .ok_or("expected checksum mismatch")?
         .to_string();
     assert!(err_msg.contains("SHA-256 mismatch"), "{err_msg}");
-    assert_eq!(fs::read(&sentinel)?, original);
+    assert_eq!(fs::read(fixture.sentinel)?, fixture.original);
 
-    // Case C: Interactive "yes" with matching SHA-256 -> publishes verified payload cleanly.
+    // Case C: Interactive "yes" with valid hybrid PQ signatures & archive -> extracts & publishes binary.
     let mut accept = Cursor::new(b"yes\n".to_vec());
     let mut out = Vec::new();
     let installed = execute(
         &ReleaseRunOptions {
-            endpoint: &server.endpoint("/releases/latest"),
+            endpoint: &fixture.server.endpoint("/releases/latest"),
+            trust_policy: fixture.policy,
             installed_version: "1.0.0",
             install_mode: InstallMode::PackagedBinary,
-            target_triple: triple,
+            target_triple: fixture.triple,
             check_only: false,
             assume_yes: false,
             json: false,
-            install_target: Some(&sentinel),
+            install_target: Some(fixture.sentinel),
         },
         &mut accept,
         &mut out,
@@ -391,9 +489,10 @@ async fn checksum_mismatch_and_user_cancel_leave_sentinel_install_untouched() ->
     assert!(installed.changed);
     assert_eq!(
         installed.verified_sha256.as_deref(),
-        Some(expected_sha.as_str())
+        Some(fixture.expected_sha)
     );
-    assert_eq!(fs::read(&sentinel)?, verified_bytes);
+    assert_eq!(installed.verified_signatures, vec!["ed25519", "ml-dsa-65"]);
+    assert_eq!(fs::read(fixture.sentinel)?, fixture.extracted_binary);
     Ok(())
 }
 
@@ -454,7 +553,8 @@ fn build_fixture_routes(
     base: &str,
     asset_name: &str,
     asset_bytes: &[u8],
-    manifest_sha: &str,
+    checksums_bytes: &[u8],
+    signature_bytes: &[u8],
 ) -> HashMap<String, StubResponse> {
     let release_json = serde_json::json!({
         "tag_name": "v1.2.0",
@@ -470,7 +570,12 @@ fn build_fixture_routes(
             {
                 "name": "SHA256SUMS",
                 "browser_download_url": format!("{base}/SHA256SUMS"),
-                "size": 128
+                "size": checksums_bytes.len()
+            },
+            {
+                "name": SIGNATURE_ASSET_NAME,
+                "browser_download_url": format!("{base}/{SIGNATURE_ASSET_NAME}"),
+                "size": signature_bytes.len()
             }
         ]
     });
@@ -500,7 +605,14 @@ fn build_fixture_routes(
         "/SHA256SUMS".to_owned(),
         StubResponse {
             content_type: "text/plain; charset=utf-8",
-            body: format!("{manifest_sha}  {asset_name}\n").into_bytes(),
+            body: checksums_bytes.to_vec(),
+        },
+    );
+    routes.insert(
+        format!("/{SIGNATURE_ASSET_NAME}"),
+        StubResponse {
+            content_type: "application/json; charset=utf-8",
+            body: signature_bytes.to_vec(),
         },
     );
     routes.insert(
@@ -516,7 +628,8 @@ fn build_fixture_routes(
 async fn start_release_fixture(
     asset_name: &str,
     asset_bytes: &[u8],
-    manifest_sha: &str,
+    checksums_bytes: &[u8],
+    signature_bytes: &[u8],
 ) -> io::Result<StubServer> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
@@ -525,7 +638,8 @@ async fn start_release_fixture(
         &base,
         asset_name,
         asset_bytes,
-        manifest_sha,
+        checksums_bytes,
+        signature_bytes,
     ));
     let asset_hits = Arc::new(AtomicUsize::new(0));
     let hits = Arc::clone(&asset_hits);

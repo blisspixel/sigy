@@ -248,6 +248,7 @@ fn label(name: &str) -> String {
         "budget" => "Spending",
         "decoder" => "Decoder",
         "decoder_containment" => "Native containment",
+        "worker_network_sandbox" => "Network sandbox",
         "quota" => "Storage",
         "directory" => "Directory",
         "directory_refresh" => "Directory fetch",

@@ -290,7 +290,10 @@ struct Sink {
 
 async fn start_output(group: &NativeAudioGroup, limits: HelperLimits) -> Result<Sink, Failure> {
     let limits = limits.validate()?;
-    let mut command = tokio::process::Command::new(std::env::current_exe()?);
+    let mut command = sigy_service::sandbox::command(
+        std::env::current_exe()?,
+        &sigy_service::sandbox::SandboxRole::AudioOutput,
+    )?;
     command
         .arg("--internal-audio-output-v1")
         .stdin(Stdio::piped())
@@ -380,8 +383,13 @@ fn startup_failure(report: &Report) -> Result<String, Failure> {
     {
         return Err("audio helper startup report invalid".into());
     }
+    let platform_label = if cfg!(windows) {
+        "Windows output"
+    } else {
+        "macOS CoreAudio output"
+    };
     Ok(format!(
-        "Windows output refused ({code}). Check the system's default output; this profile requires floating-point mono or stereo at 8 to 192 kHz"
+        "{platform_label} refused ({code}). Check the system's default output; this profile requires floating-point mono or stereo at 8 to 192 kHz"
     ))
 }
 
@@ -428,7 +436,12 @@ fn output_failure(report: &Report, ready: &Ready, work_us: u64) -> Result<String
     {
         return Err("audio helper failure report invalid".into());
     }
-    Ok(format!("Windows output failed ({code})"))
+    let platform_label = if cfg!(windows) {
+        "Windows output"
+    } else {
+        "macOS CoreAudio output"
+    };
+    Ok(format!("{platform_label} failed ({code})"))
 }
 
 async fn final_report(input: &mut (impl AsyncRead + Unpin)) -> Result<Report, Failure> {

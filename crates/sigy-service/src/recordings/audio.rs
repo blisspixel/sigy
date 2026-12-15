@@ -81,10 +81,12 @@ pub struct AudioClosure {
 
 impl NativeAudioGroup {
     /// # Errors
-    /// Fails closed if the selected Windows limits cannot be enforced.
+    /// Fails closed if native audio group limits cannot be enforced on this platform.
     pub fn new() -> Result<Self> {
-        if !cfg!(windows) {
-            return Err(Error::Acquisition("Windows audio group is unavailable"));
+        if !cfg!(any(windows, target_os = "macos")) {
+            return Err(Error::Acquisition(
+                "native bounded audio output group is unavailable on this platform",
+            ));
         }
         Self::for_decoder()
     }

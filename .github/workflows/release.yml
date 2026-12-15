@@ -1,0 +1,161 @@
+name: release-package
+
+# Reproducible release archive builder and SHA256SUMS generator (Issue #61, Decision 0137).
+# Strictly refuses binary distribution on source-only development checkpoints (`v*-dev*`).
+# Published GitHub Releases require offline hybrid signing (`SHA256SUMS.sig.json` carrying
+# Ed25519 + NIST FIPS 204 ML-DSA-65/87 or FIPS 205 SLH-DSA-SHA2-128s) after Stage 7 exit.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Dry-run version tag to package (e.g. v0.1.0-rc.1)"
+        required: true
+        default: "v0.1.0-rc.1"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Check release tag policy
+    runs-on: ubuntu-26.04
+    outputs:
+      tag: ${{ steps.classify.outputs.tag }}
+      version: ${{ steps.classify.outputs.version }}
+      source_only: ${{ steps.classify.outputs.source_only }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Classify tag and require changelog heading
+        id: classify
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            tag="${{ inputs.tag }}"
+          else
+            tag="${GITHUB_REF_NAME}"
+          fi
+          version="${tag#v}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [[ "${version}" == *"-dev" || "${version}" == *"-dev."* ]]; then
+            echo "source_only=true" >> "$GITHUB_OUTPUT"
+            echo "Source-only development checkpoint ${tag}: refusing binary packaging."
+          else
+            echo "source_only=false" >> "$GITHUB_OUTPUT"
+            grep -F "## ${version} " CHANGELOG.md \
+              || grep -F "## ${version} (" CHANGELOG.md \
+              || grep -Fx "## ${version}" CHANGELOG.md
+          fi
+
+  package:
+    name: Package (${{ matrix.target }})
+    needs: gate
+    if: needs.gate.outputs.source_only == 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            binary: sigy.exe
+          - os: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            binary: sigy
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            binary: sigy
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.100.1
+      - name: Cache Cargo output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build release binary
+        run: cargo build --release --locked --package sigy --bin sigy
+      - name: Stage archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ needs.gate.outputs.version }}"
+          stem="sigy-${version}-${{ matrix.target }}"
+          mkdir -p "dist/${stem}"
+          cp "target/release/${{ matrix.binary }}" "dist/${stem}/${{ matrix.binary }}"
+          cp LICENSE NOTICE "dist/${stem}/"
+          chmod 0755 "dist/${stem}/${{ matrix.binary }}"
+          tar -czf "dist/${stem}.tar.gz" -C dist "${stem}"
+          rm -rf "dist/${stem}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "${stem}.tar.gz" > "${stem}.sha256")
+          else
+            (cd dist && shasum -a 256 "${stem}.tar.gz" > "${stem}.sha256")
+          fi
+      - name: Stage archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ needs.gate.outputs.version }}"
+          $stem = "sigy-$version-${{ matrix.target }}"
+          $stage = Join-Path dist $stem
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/${{ matrix.binary }}" (Join-Path $stage "${{ matrix.binary }}")
+          Copy-Item LICENSE (Join-Path $stage LICENSE)
+          Copy-Item NOTICE (Join-Path $stage NOTICE)
+          $zipPath = Join-Path dist "$stem.zip"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          Remove-Item -Recurse -Force $stage
+          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+          "$hash  $stem.zip" | Set-Content -NoNewline -Path (Join-Path dist "$stem.sha256")
+          Add-Content -NoNewline -Path (Join-Path dist "$stem.sha256") -Value "`n"
+      - name: Upload staged package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sigy-pkg-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  manifest:
+    name: Assemble and verify SHA256SUMS
+    needs: [gate, package]
+    if: needs.gate.outputs.source_only == 'false'
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Download staged packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Combine and self-check SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          LC_ALL=C cat *.sha256 | sort -k2 > SHA256SUMS
+          rm -f *.sha256
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+      - name: Upload unsigned staging bundle for offline hybrid signing
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sigy-release-staging-${{ needs.gate.outputs.tag }}
+          path: dist/*
+          if-no-files-found: error

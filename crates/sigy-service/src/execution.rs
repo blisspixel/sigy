@@ -25,6 +25,7 @@ mod asr;
 mod files;
 mod local;
 mod plan;
+pub mod sandbox;
 mod spec;
 mod stage;
 mod translate;
