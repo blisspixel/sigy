@@ -193,7 +193,7 @@ pub async fn execute(
         ListenCommand::Play {
             session,
             destination,
-        } => play_session(directory, session, destination, json).await,
+        } => Box::pin(play_session(directory, session, destination, json)).await,
         ListenCommand::Attach { .. }
         | ListenCommand::Pause { .. }
         | ListenCommand::Live { .. }
@@ -233,19 +233,24 @@ async fn playback_control(
         ListenCommand::Attach { session, recording } => control::PlaybackOperation::Attach {
             id: session.clone(),
             recording_id: recording.clone(),
+            client_id: None,
         },
         ListenCommand::Pause { session } => control::PlaybackOperation::Pause {
             id: session.clone(),
+            client_id: None,
         },
         ListenCommand::Live { session } => control::PlaybackOperation::Live {
             id: session.clone(),
+            client_id: None,
         },
         ListenCommand::Seek { session, seek_us } => control::PlaybackOperation::Seek {
             id: session.clone(),
             seek_us: *seek_us,
+            client_id: None,
         },
         ListenCommand::Detach { session } => control::PlaybackOperation::Detach {
             id: session.clone(),
+            client_id: None,
         },
         ListenCommand::Session { session } => control::PlaybackOperation::Show {
             id: session.clone(),
@@ -691,6 +696,7 @@ async fn play_session(
         Operation::Playback {
             command: control::PlaybackOperation::Detach {
                 id: session_id.to_owned(),
+                client_id: None,
             },
         },
     )
@@ -844,6 +850,7 @@ mod tests {
         let mut session = control::PlaybackView {
             id: "session\u{1b}[2J".into(),
             recording_id: "أخبار\u{7}".into(),
+            client_id: None,
             state: "expired".into(),
             playhead_us: 9_007_199_254_740_993,
             live_us: None,

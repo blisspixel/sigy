@@ -14,36 +14,73 @@ pub enum PlaybackOperation {
     Attach {
         id: String,
         recording_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     Pause {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     /// Move this playhead. This does not signal the capture worker.
     Seek {
         id: String,
         seek_us: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     Live {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
     },
     Show {
         id: String,
     },
     Detach {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+    /// List active playback sessions, optionally filtered to one owning client.
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_id: Option<String>,
+    },
+    /// Detach every playback session owned by one disconnecting client without affecting others.
+    DetachClient {
+        client_id: String,
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PlaybackView {
     pub id: String,
     pub recording_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     pub state: String,
     pub playhead_us: u64,
     pub live_us: Option<u64>,
     pub earliest_us: Option<u64>,
     pub open_tail: bool,
+}
+
+/// Validate a bounded multi-client ownership identifier (`1..=64` safe ASCII chars).
+///
+/// # Errors
+/// Rejects empty, oversized, or non-token identifiers.
+pub fn validate_client_id(client_id: &str) -> Result<()> {
+    if client_id.is_empty()
+        || client_id.len() > 64
+        || !client_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(Error::InvalidInput("invalid client identifier"));
+    }
+    Ok(())
 }
 
 pub(crate) fn describe(session: &PlaySession, recording: &Recording) -> PlaybackView {
@@ -61,6 +98,7 @@ pub(crate) fn describe(session: &PlaySession, recording: &Recording) -> Playback
     PlaybackView {
         id: session.id.clone(),
         recording_id: session.recording.clone(),
+        client_id: session.client_id.clone(),
         state: state.into(),
         playhead_us: session.playhead_us,
         live_us,
@@ -77,6 +115,7 @@ pub(crate) const MAX_PLAYBACK_SESSIONS: usize = 32;
 pub(crate) struct PlaySession {
     pub id: String,
     pub recording: String,
+    pub client_id: Option<String>,
     pub paused: bool,
     pub parked: bool,
     pub expired: bool,
@@ -89,7 +128,16 @@ pub(crate) struct PlaySessions {
 }
 
 impl PlaySessions {
-    pub(crate) fn open(&mut self, id: &str, recording: &str, playhead_us: u64) -> Result<()> {
+    pub(crate) fn open(
+        &mut self,
+        id: &str,
+        recording: &str,
+        playhead_us: u64,
+        client_id: Option<&str>,
+    ) -> Result<()> {
+        if let Some(owner) = client_id {
+            validate_client_id(owner)?;
+        }
         if self.sessions.iter().any(|session| session.id == id) {
             return Err(Error::IdempotencyConflict);
         }
@@ -99,6 +147,7 @@ impl PlaySessions {
         self.sessions.push(PlaySession {
             id: id.to_owned(),
             recording: recording.to_owned(),
+            client_id: client_id.map(str::to_owned),
             paused: false,
             parked: false,
             expired: false,
@@ -107,25 +156,31 @@ impl PlaySessions {
         Ok(())
     }
 
-    pub(crate) fn pause(&mut self, id: &str) -> Result<()> {
-        let session = self.session_mut(id)?;
+    pub(crate) fn pause(&mut self, id: &str, client_id: Option<&str>) -> Result<()> {
+        let session = self.owned_session_mut(id, client_id)?;
         session.paused = true;
         session.parked = false;
         Ok(())
     }
 
-    pub(crate) fn seek(&mut self, id: &str, recording: &Recording, seek_us: u64) -> Result<()> {
+    pub(crate) fn seek(
+        &mut self,
+        id: &str,
+        recording: &Recording,
+        seek_us: u64,
+        client_id: Option<&str>,
+    ) -> Result<()> {
         match self.sessions.iter().find(|session| session.id == id) {
             None => return Err(Error::NotFound),
             Some(session) if session.recording != recording.id => return Err(Error::RequestState),
-            Some(_) => {}
+            Some(session) => check_owner(session, client_id)?,
         }
         let tail_open = recording.state == "running"
             && recording.open_ceiling > 0
             && recording.open_object_key.is_some();
         let located =
             crate::recordings::locate(&recording.intervals, &recording.gaps, tail_open, seek_us);
-        let session = self.session_mut(id)?;
+        let session = self.owned_session_mut(id, client_id)?;
         match located {
             crate::recordings::Located::Segment {
                 file_seek_us,
@@ -157,8 +212,8 @@ impl PlaySessions {
         }
     }
 
-    pub(crate) fn park(&mut self, id: &str, live_us: u64) -> Result<()> {
-        let session = self.session_mut(id)?;
+    pub(crate) fn park(&mut self, id: &str, live_us: u64, client_id: Option<&str>) -> Result<()> {
+        let session = self.owned_session_mut(id, client_id)?;
         session.playhead_us = live_us;
         session.parked = true;
         session.paused = false;
@@ -173,13 +228,42 @@ impl PlaySessions {
             .map(|session| session.recording.as_str())
     }
 
-    pub(crate) fn close(&mut self, id: &str) -> Result<PlaySession> {
+    pub(crate) fn close(&mut self, id: &str, client_id: Option<&str>) -> Result<PlaySession> {
         let index = self
             .sessions
             .iter()
             .position(|session| session.id == id)
             .ok_or(Error::NotFound)?;
+        check_owner(&self.sessions[index], client_id)?;
         Ok(self.sessions.remove(index))
+    }
+
+    pub(crate) fn close_client(&mut self, client_id: &str) -> Result<Vec<PlaySession>> {
+        validate_client_id(client_id)?;
+        let mut removed = Vec::new();
+        let mut idx = 0;
+        while idx < self.sessions.len() {
+            if self.sessions[idx].client_id.as_deref() == Some(client_id) {
+                removed.push(self.sessions.remove(idx));
+            } else {
+                idx += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn list(&self, client_id: Option<&str>) -> Result<Vec<PlaySession>> {
+        if let Some(owner) = client_id {
+            validate_client_id(owner)?;
+        }
+        Ok(self
+            .sessions
+            .iter()
+            .filter(|session| {
+                client_id.is_none_or(|owner| session.client_id.as_deref() == Some(owner))
+            })
+            .cloned()
+            .collect())
     }
 
     pub(crate) fn refresh(&mut self, id: &str, recording: &Recording) -> Result<PlaySession> {
@@ -192,12 +276,33 @@ impl PlaySessions {
         Ok(session.clone())
     }
 
+    fn owned_session_mut(&mut self, id: &str, client_id: Option<&str>) -> Result<&mut PlaySession> {
+        if let Some(caller) = client_id {
+            validate_client_id(caller)?;
+        }
+        let session = self.session_mut(id)?;
+        check_owner(session, client_id)?;
+        Ok(session)
+    }
+
     fn session_mut(&mut self, id: &str) -> Result<&mut PlaySession> {
         self.sessions
             .iter_mut()
             .find(|session| session.id == id)
             .ok_or(Error::NotFound)
     }
+}
+
+fn check_owner(session: &PlaySession, caller: Option<&str>) -> Result<()> {
+    if let Some(caller) = caller {
+        validate_client_id(caller)?;
+        if let Some(owner) = session.client_id.as_deref()
+            && owner != caller
+        {
+            return Err(Error::RequestState);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -249,12 +354,14 @@ mod tests {
     fn two_sessions_pause_and_detach_without_changing_the_capture() -> Result<(), String> {
         let mut sessions = PlaySessions::default();
         sessions
-            .open("one", "job", 200_000)
+            .open("one", "job", 200_000, None)
             .map_err(|error| error.to_string())?;
         sessions
-            .open("two", "job", 800_000)
+            .open("two", "job", 800_000, None)
             .map_err(|error| error.to_string())?;
-        sessions.pause("one").map_err(|error| error.to_string())?;
+        sessions
+            .pause("one", None)
+            .map_err(|error| error.to_string())?;
         let capture = recording(0);
         let paused = sessions
             .refresh("one", &capture)
@@ -266,7 +373,9 @@ mod tests {
         {
             return Err("pause changed the capture".into());
         }
-        sessions.close("one").map_err(|error| error.to_string())?;
+        sessions
+            .close("one", None)
+            .map_err(|error| error.to_string())?;
         let remaining = sessions
             .refresh("two", &capture)
             .map_err(|error| error.to_string())?;
@@ -274,7 +383,7 @@ mod tests {
             return Err("detach changed the capture".into());
         }
         sessions
-            .park("two", 1_000_000)
+            .park("two", 1_000_000, None)
             .map_err(|error| error.to_string())?;
         let parked = sessions
             .refresh("two", &capture)
@@ -283,9 +392,11 @@ mod tests {
             return Err("live park moved into the tail".into());
         }
         sessions
-            .open("old", "job", 200_000)
+            .open("old", "job", 200_000, None)
             .map_err(|error| error.to_string())?;
-        sessions.pause("old").map_err(|error| error.to_string())?;
+        sessions
+            .pause("old", None)
+            .map_err(|error| error.to_string())?;
         let later = recording(1_000_000);
         let expired = sessions
             .refresh("old", &later)
@@ -301,7 +412,7 @@ mod tests {
         use crate::storage::dvr::{GapCause, RecordingGap};
         let mut sessions = PlaySessions::default();
         sessions
-            .open("ear", "job", 200_000)
+            .open("ear", "job", 200_000, None)
             .map_err(|error| error.to_string())?;
         let mut capture = recording(0);
         capture.gaps.push(RecordingGap {
@@ -311,7 +422,7 @@ mod tests {
             end_us: 3_000_000,
         });
         if !matches!(
-            sessions.seek("ear", &capture, 2_000_000),
+            sessions.seek("ear", &capture, 2_000_000, None),
             Err(crate::Error::InvalidInput(message)) if message.contains("gap")
         ) {
             return Err("gap seek was accepted".into());
@@ -323,15 +434,17 @@ mod tests {
             return Err("gap seek changed the playhead or the capture".into());
         }
         if !matches!(
-            sessions.seek("ear", &capture, 1_000_000),
+            sessions.seek("ear", &capture, 1_000_000, None),
             Err(crate::Error::InvalidInput("open tail is not readable"))
         ) {
             return Err("open tail was readable".into());
         }
         sessions
-            .seek("ear", &capture, 100_000)
+            .seek("ear", &capture, 100_000, None)
             .map_err(|error| error.to_string())?;
-        sessions.pause("ear").map_err(|error| error.to_string())?;
+        sessions
+            .pause("ear", None)
+            .map_err(|error| error.to_string())?;
         let later = recording(1_000_000);
         let expired = sessions
             .refresh("ear", &later)
@@ -340,7 +453,7 @@ mod tests {
             return Err("paused position did not expire".into());
         }
         sessions
-            .seek("ear", &later, 1_100_000)
+            .seek("ear", &later, 1_100_000, None)
             .map_err(|error| error.to_string())?;
         let recovered = sessions
             .refresh("ear", &later)
@@ -348,6 +461,60 @@ mod tests {
         if recovered.expired || recovered.paused || recovered.playhead_us != 1_100_000 {
             return Err("seek did not recover inside retained audio".into());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_clients_have_isolated_playback_sessions_and_clean_disconnect()
+    -> Result<(), String> {
+        let mut sessions = PlaySessions::default();
+        let capture = recording(0);
+        sessions
+            .open("tui-s1", "job", 200_000, Some("tui-1"))
+            .map_err(|error| error.to_string())?;
+        sessions
+            .open("desk-s1", "job", 400_000, Some("desktop-1"))
+            .map_err(|error| error.to_string())?;
+
+        // Cross-client pause, seek, park, and close are refused.
+        assert!(matches!(
+            sessions.pause("tui-s1", Some("desktop-1")),
+            Err(crate::Error::RequestState)
+        ));
+        assert!(matches!(
+            sessions.seek("tui-s1", &capture, 100_000, Some("desktop-1")),
+            Err(crate::Error::RequestState)
+        ));
+        assert!(matches!(
+            sessions.park("tui-s1", 900_000, Some("desktop-1")),
+            Err(crate::Error::RequestState)
+        ));
+        assert!(matches!(
+            sessions.close("tui-s1", Some("desktop-1")),
+            Err(crate::Error::RequestState)
+        ));
+        // Invalid client identifiers are refused.
+        assert!(matches!(
+            sessions.open("bad", "job", 0, Some("bad client\n")),
+            Err(crate::Error::InvalidInput(_))
+        ));
+
+        // Listing filters cleanly by client.
+        let tui_only = sessions
+            .list(Some("tui-1"))
+            .map_err(|error| error.to_string())?;
+        assert_eq!(tui_only.len(), 1);
+        assert_eq!(tui_only[0].id, "tui-s1");
+
+        // Detaching tui-1 closes only tui-1's sessions; desktop-1 stays intact.
+        let detached = sessions
+            .close_client("tui-1")
+            .map_err(|error| error.to_string())?;
+        assert_eq!(detached.len(), 1);
+        assert_eq!(detached[0].id, "tui-s1");
+        let remaining = sessions.list(None).map_err(|error| error.to_string())?;
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, "desk-s1");
         Ok(())
     }
 }

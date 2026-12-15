@@ -2,7 +2,7 @@ use std::{future::Future, path::Path, time::Duration};
 
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -57,7 +57,7 @@ async fn serve(
     let listener = endpoint.listen(&directory)?;
     let publication = endpoint.publish(&directory)?;
     let (stopping, mut stopped) = watch::channel(false);
-    let (catalog, worker) = actor::spawn(library, stopping)?;
+    let (catalog, event_notify, worker) = actor::spawn(library, stopping)?;
     let mut clients = JoinSet::new();
     let mut retention_tick = tokio::time::interval(std::time::Duration::from_secs(60));
     retention_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -82,11 +82,17 @@ async fn serve(
                     Ok(stream) => {
                         let stream = LocalStream::new(stream);
                         let catalog = catalog.clone();
+                        let event_notify = event_notify.clone();
+                        let stop_rx = stopped.clone();
                         clients.spawn(async move {
                             // Per-client faults are isolated. An accepted operation
                             // remains owned by the catalog even after this deadline.
                             // Expiry drops the stream here, with no detached owner.
-                            let _ = timeout(deadline, handle(stream, catalog)).await;
+                            let _ = timeout(
+                                deadline,
+                                handle(stream, catalog, event_notify, stop_rx),
+                            )
+                            .await;
                         });
                     },
                     Err(error) => break Err(error.into()),
@@ -107,19 +113,33 @@ async fn serve(
     result
 }
 
-async fn handle(mut stream: LocalStream, catalog: mpsc::Sender<Message>) -> Result<()> {
+async fn handle(
+    mut stream: LocalStream,
+    catalog: mpsc::Sender<Message>,
+    event_notify: broadcast::Sender<u64>,
+    mut stopping: watch::Receiver<bool>,
+) -> Result<()> {
     endpoint::verify_peer(stream.get())?;
     let request: Request = frame::read(&mut stream, MAX_REQUEST_BYTES).await?;
     let response = if request.version == PROTOCOL_VERSION {
-        let (reply, response) = oneshot::channel();
-        catalog
-            .send(Message::Request {
-                operation: request.operation,
-                reply,
-            })
-            .await
-            .map_err(|_| Error::ServiceStopped)?;
-        response.await.map_err(|_| Error::ServiceStopped)?
+        match request.operation {
+            Operation::Events {
+                since_cursor,
+                max_events,
+                wait_ms,
+            } => {
+                handle_events(
+                    &catalog,
+                    &event_notify,
+                    &mut stopping,
+                    since_cursor,
+                    max_events,
+                    wait_ms,
+                )
+                .await?
+            }
+            operation => send_actor(&catalog, operation).await?,
+        }
     } else {
         Response {
             version: PROTOCOL_VERSION,
@@ -133,6 +153,64 @@ async fn handle(mut stream: LocalStream, catalog: mpsc::Sender<Message>) -> Resu
     // Close after the client has read the response and closed its end, within
     // the caller's deadline. Older clients also close after their response.
     stream.peer_closed().await
+}
+
+async fn send_actor(catalog: &mpsc::Sender<Message>, operation: Operation) -> Result<Response> {
+    let (reply, response) = oneshot::channel();
+    catalog
+        .send(Message::Request { operation, reply })
+        .await
+        .map_err(|_| Error::ServiceStopped)?;
+    response.await.map_err(|_| Error::ServiceStopped)
+}
+
+async fn handle_events(
+    catalog: &mpsc::Sender<Message>,
+    event_notify: &broadcast::Sender<u64>,
+    stopping: &mut watch::Receiver<bool>,
+    since_cursor: u64,
+    max_events: Option<u16>,
+    wait_ms: Option<u16>,
+) -> Result<Response> {
+    // Subscribe BEFORE reading the ring so no wakeup between read and sleep can be lost.
+    let mut notify_rx = event_notify.subscribe();
+    let initial = send_actor(
+        catalog,
+        Operation::Events {
+            since_cursor,
+            max_events,
+            wait_ms: Some(0),
+        },
+    )
+    .await?;
+    let wait = wait_ms.unwrap_or(0).min(super::MAX_EVENT_WAIT_MS);
+    let ready_now = wait == 0
+        || match &initial.result {
+            Ok(snapshot) => snapshot
+                .events
+                .as_ref()
+                .is_none_or(|batch| !batch.events.is_empty() || batch.gap),
+            Err(_) => true,
+        };
+    if ready_now || *stopping.borrow() {
+        return Ok(initial);
+    }
+    let sleep = tokio::time::sleep(Duration::from_millis(u64::from(wait)));
+    tokio::pin!(sleep);
+    tokio::select! {
+        _ = notify_rx.recv() => {}
+        _ = stopping.changed() => {}
+        () = &mut sleep => {}
+    }
+    send_actor(
+        catalog,
+        Operation::Events {
+            since_cursor,
+            max_events,
+            wait_ms: Some(0),
+        },
+    )
+    .await
 }
 
 /// Sends one bounded local request. No mutation is retried automatically.

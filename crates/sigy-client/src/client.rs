@@ -1,0 +1,547 @@
+//! Typed async IPC client with generation-fenced bounded lanes and per-client playback isolation.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+use sigy_service::{
+    Error, Result,
+    control::{
+        self, ClaimOperation, ClaimPage, DiagnosticsOperation, DiagnosticsPage, DirectoryOperation,
+        DoctorReport, DvrOperation, EventBatch, MonitorOperation, MonitorPage, Operation,
+        OrderedStationPage, PlaybackOperation, PlaybackView, RecordingOperation, RecordingPage,
+        ScheduleOperation, SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage,
+    },
+    discovery::StationFilter,
+    sources::{NetworkScope, RedirectPolicy},
+    storage::dvr::DvrStatus,
+};
+use tokio::sync::Semaphore;
+
+use crate::{ClientId, ClientRole, EventStream, WorkspaceSummary};
+
+const CONTROL_LANE_PERMITS: usize = 4;
+const METADATA_LANE_PERMITS: usize = 4;
+
+/// Bounded multi-client IPC handle targeting one `sigy-service` data directory.
+///
+/// Separate semaphores fence control/playback mutations from metadata queries so a
+/// slow read cannot starve playback stop or client disconnect. Every connection loads
+/// the current local endpoint descriptor freshly, allowing transparent reconnect across
+/// service restarts.
+#[derive(Debug, Clone)]
+pub struct SigyClient {
+    data_dir: PathBuf,
+    client_id: ClientId,
+    control_lane: Arc<Semaphore>,
+    metadata_lane: Arc<Semaphore>,
+    generation: Arc<AtomicU64>,
+}
+
+impl SigyClient {
+    /// Construct a client targeting `data_dir` with an explicit validated [`ClientId`].
+    #[must_use]
+    pub fn new(data_dir: impl Into<PathBuf>, client_id: ClientId) -> Self {
+        Self {
+            data_dir: data_dir.into(),
+            client_id,
+            control_lane: Arc::new(Semaphore::new(CONTROL_LANE_PERMITS)),
+            metadata_lane: Arc::new(Semaphore::new(METADATA_LANE_PERMITS)),
+            generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// Construct a client with a freshly generated role-tagged [`ClientId`].
+    ///
+    /// # Errors
+    /// Fails closed if OS randomness is unavailable.
+    pub fn for_role(data_dir: impl Into<PathBuf>, role: ClientRole) -> Result<Self> {
+        Ok(Self::new(data_dir, ClientId::generated(role)?))
+    }
+
+    /// Data directory hosting the target `sigy-service` local IPC endpoint.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    /// Stable ownership token sent on playback and disconnect operations.
+    #[must_use]
+    pub const fn client_id(&self) -> &ClientId {
+        &self.client_id
+    }
+
+    /// Current UI generation fence counter for discarding stale async responses.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Advance the UI generation fence and return the new generation number.
+    #[must_use]
+    pub fn bump_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1)
+    }
+
+    /// Execute one operation on the control/mutation lane.
+    ///
+    /// # Errors
+    /// Returns IPC, protocol, timeout, or application errors from `sigy-service`.
+    pub async fn control_request(&self, operation: Operation) -> Result<Snapshot> {
+        let _permit = self
+            .control_lane
+            .acquire()
+            .await
+            .map_err(|_| Error::ServiceStopped)?;
+        control::request(&self.data_dir, operation).await
+    }
+
+    /// Execute one read-only operation on the bounded metadata lane.
+    ///
+    /// # Errors
+    /// Returns IPC, protocol, timeout, or application errors from `sigy-service`.
+    pub async fn metadata_request(&self, operation: Operation) -> Result<Snapshot> {
+        let _permit = self
+            .metadata_lane
+            .acquire()
+            .await
+            .map_err(|_| Error::ServiceStopped)?;
+        control::request(&self.data_dir, operation).await
+    }
+
+    /// Fetch the current live service status snapshot.
+    ///
+    /// # Errors
+    /// Returns IPC or service errors.
+    pub async fn status(&self) -> Result<Snapshot> {
+        self.metadata_request(Operation::Status {}).await
+    }
+
+    /// Run read-only preflight doctor checks against the running service.
+    ///
+    /// # Errors
+    /// Returns IPC errors or protocol errors if `doctor` is missing.
+    pub async fn doctor(&self) -> Result<DoctorReport> {
+        let snapshot = self.metadata_request(Operation::Doctor {}).await?;
+        snapshot
+            .doctor
+            .ok_or(Error::Protocol("doctor report missing from response"))
+    }
+
+    /// Fetch current DVR quota, retention, and decoder status.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn dvr_status(&self) -> Result<DvrStatus> {
+        let snapshot = self
+            .metadata_request(Operation::Dvr {
+                command: DvrOperation::Status {},
+            })
+            .await?;
+        snapshot
+            .dvr
+            .ok_or(Error::Protocol("dvr status missing from response"))
+    }
+
+    /// Register one immutable HTTP source revision.
+    ///
+    /// # Errors
+    /// Returns validation, conflict, capacity, or IPC errors.
+    pub async fn register_source(
+        &self,
+        revision_id: impl Into<String>,
+        name: impl Into<String>,
+        url: impl Into<String>,
+        network: NetworkScope,
+        redirects: RedirectPolicy,
+    ) -> Result<SourcePage> {
+        let snapshot = self
+            .control_request(Operation::RegisterSource {
+                revision_id: revision_id.into(),
+                name: name.into(),
+                url: url.into(),
+                network,
+                redirects,
+            })
+            .await?;
+        snapshot
+            .source_page
+            .ok_or(Error::Protocol("source page missing from response"))
+    }
+
+    /// List registered sources with cursor pagination.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_sources(&self, after: Option<String>, limit: u32) -> Result<SourcePage> {
+        let snapshot = self
+            .metadata_request(Operation::ListSources { after, limit })
+            .await?;
+        snapshot
+            .source_page
+            .ok_or(Error::Protocol("source page missing from response"))
+    }
+
+    /// Search cached directory stations ordered by station name.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn search_stations(
+        &self,
+        filter: StationFilter,
+        favorites_only: bool,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<OrderedStationPage> {
+        let snapshot = self
+            .metadata_request(Operation::Radio {
+                command: DirectoryOperation::SearchOrdered {
+                    filter,
+                    favorites_only,
+                    after,
+                    limit,
+                },
+            })
+            .await?;
+        snapshot.ordered_station_page.ok_or(Error::Protocol(
+            "ordered station page missing from response",
+        ))
+    }
+
+    /// List recordings with cursor pagination.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_recordings(
+        &self,
+        after: Option<String>,
+        limit: u32,
+    ) -> Result<RecordingPage> {
+        let snapshot = self
+            .metadata_request(Operation::Record {
+                command: RecordingOperation::List { after, limit },
+            })
+            .await?;
+        snapshot
+            .recording_page
+            .ok_or(Error::Protocol("recording page missing from response"))
+    }
+
+    /// Inspect one recording by identifier.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_recording(&self, id: impl Into<String>) -> Result<RecordingPage> {
+        let snapshot = self
+            .metadata_request(Operation::Record {
+                command: RecordingOperation::Show { id: id.into() },
+            })
+            .await?;
+        snapshot
+            .recording_page
+            .ok_or(Error::Protocol("recording page missing from response"))
+    }
+
+    /// List configured watch monitors.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_monitors(&self) -> Result<MonitorPage> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::List {},
+            })
+            .await?;
+        snapshot
+            .monitor
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("monitor page missing from response"))
+    }
+
+    /// List stored manual claims.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_claims(&self) -> Result<ClaimPage> {
+        let snapshot = self
+            .metadata_request(Operation::Claim {
+                command: ClaimOperation::List {},
+            })
+            .await?;
+        snapshot
+            .claim
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("claim page missing from response"))
+    }
+
+    /// List tasks with cursor pagination.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_tasks(&self, after: Option<String>, limit: u32) -> Result<TaskPage> {
+        let snapshot = self
+            .metadata_request(Operation::Task {
+                command: TaskOperation::List { after, limit },
+            })
+            .await?;
+        snapshot
+            .task
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("task page missing from response"))
+    }
+
+    /// List recording schedules with cursor pagination.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_schedules(&self, after: Option<String>, limit: u32) -> Result<SchedulePage> {
+        let snapshot = self
+            .metadata_request(Operation::Schedule {
+                command: ScheduleOperation::List { after, limit },
+            })
+            .await?;
+        snapshot
+            .schedule
+            .ok_or(Error::Protocol("schedule page missing from response"))
+    }
+
+    /// Read local diagnostics ring status.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn diagnostics_status(&self) -> Result<DiagnosticsPage> {
+        let snapshot = self
+            .metadata_request(Operation::Diagnostics {
+                command: DiagnosticsOperation::Status {},
+            })
+            .await?;
+        snapshot
+            .diagnostics
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("diagnostics page missing from response"))
+    }
+
+    /// Update an explicit budget scope limit.
+    ///
+    /// # Errors
+    /// Returns money-validation or IPC errors.
+    pub async fn set_budget(
+        &self,
+        scope: impl Into<String>,
+        limit_usd: impl Into<String>,
+    ) -> Result<Snapshot> {
+        self.control_request(Operation::SetBudget {
+            scope: scope.into(),
+            limit_usd: limit_usd.into(),
+        })
+        .await
+    }
+
+    /// Request graceful service stop.
+    ///
+    /// # Errors
+    /// Returns IPC or service errors.
+    pub async fn stop_service(&self) -> Result<Snapshot> {
+        self.control_request(Operation::Stop {}).await
+    }
+
+    /// Attach an isolated playback session owned by this client to a recording.
+    ///
+    /// # Errors
+    /// Returns validation, capacity, conflict, or IPC errors.
+    pub async fn playback_attach(
+        &self,
+        session_id: impl Into<String>,
+        recording_id: impl Into<String>,
+    ) -> Result<PlaybackView> {
+        self.playback_single(PlaybackOperation::Attach {
+            id: session_id.into(),
+            recording_id: recording_id.into(),
+            client_id: Some(self.client_id.as_str().to_owned()),
+        })
+        .await
+    }
+
+    /// Pause a playback session owned by this client without signalling capture.
+    ///
+    /// # Errors
+    /// Returns ownership-refusal (`RequestState`), not-found, or IPC errors.
+    pub async fn playback_pause(&self, session_id: impl Into<String>) -> Result<PlaybackView> {
+        self.playback_single(PlaybackOperation::Pause {
+            id: session_id.into(),
+            client_id: Some(self.client_id.as_str().to_owned()),
+        })
+        .await
+    }
+
+    /// Seek a playback session owned by this client inside sealed retained intervals.
+    ///
+    /// # Errors
+    /// Returns ownership-refusal, gap/open-tail refusal, or IPC errors.
+    pub async fn playback_seek(
+        &self,
+        session_id: impl Into<String>,
+        seek_us: u64,
+    ) -> Result<PlaybackView> {
+        self.playback_single(PlaybackOperation::Seek {
+            id: session_id.into(),
+            seek_us,
+            client_id: Some(self.client_id.as_str().to_owned()),
+        })
+        .await
+    }
+
+    /// Park a playback session owned by this client on the live sealed edge.
+    ///
+    /// # Errors
+    /// Returns ownership-refusal, state, or IPC errors.
+    pub async fn playback_live(&self, session_id: impl Into<String>) -> Result<PlaybackView> {
+        self.playback_single(PlaybackOperation::Live {
+            id: session_id.into(),
+            client_id: Some(self.client_id.as_str().to_owned()),
+        })
+        .await
+    }
+
+    /// Inspect any active playback session by identifier.
+    ///
+    /// # Errors
+    /// Returns not-found or IPC errors.
+    pub async fn playback_show(&self, session_id: impl Into<String>) -> Result<PlaybackView> {
+        let snapshot = self
+            .metadata_request(Operation::Playback {
+                command: PlaybackOperation::Show {
+                    id: session_id.into(),
+                },
+            })
+            .await?;
+        snapshot
+            .playback
+            .ok_or(Error::Protocol("playback view missing from response"))
+    }
+
+    /// Detach one playback session owned by this client.
+    ///
+    /// # Errors
+    /// Returns ownership-refusal, not-found, or IPC errors.
+    pub async fn playback_detach(&self, session_id: impl Into<String>) -> Result<PlaybackView> {
+        self.playback_single(PlaybackOperation::Detach {
+            id: session_id.into(),
+            client_id: Some(self.client_id.as_str().to_owned()),
+        })
+        .await
+    }
+
+    /// List active playback sessions owned by this client.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn playback_list_mine(&self) -> Result<Vec<PlaybackView>> {
+        let snapshot = self
+            .metadata_request(Operation::Playback {
+                command: PlaybackOperation::List {
+                    client_id: Some(self.client_id.as_str().to_owned()),
+                },
+            })
+            .await?;
+        snapshot.playback_sessions.ok_or(Error::Protocol(
+            "playback session list missing from response",
+        ))
+    }
+
+    /// List all active playback sessions across all connected clients.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn playback_list_all(&self) -> Result<Vec<PlaybackView>> {
+        let snapshot = self
+            .metadata_request(Operation::Playback {
+                command: PlaybackOperation::List { client_id: None },
+            })
+            .await?;
+        snapshot.playback_sessions.ok_or(Error::Protocol(
+            "playback session list missing from response",
+        ))
+    }
+
+    /// Cleanly detach every playback session owned by this client without affecting
+    /// other connected clients or running service captures.
+    ///
+    /// # Errors
+    /// Returns IPC or service errors.
+    pub async fn disconnect(&self) -> Result<()> {
+        let _ = self
+            .control_request(Operation::Playback {
+                command: PlaybackOperation::DetachClient {
+                    client_id: self.client_id.as_str().to_owned(),
+                },
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Poll bounded live service change events since `since_cursor`.
+    ///
+    /// # Errors
+    /// Returns IPC, protocol, or service errors.
+    pub async fn poll_events(
+        &self,
+        since_cursor: u64,
+        max_events: u16,
+        wait_ms: u16,
+    ) -> Result<EventBatch> {
+        let snapshot = control::request(
+            &self.data_dir,
+            Operation::Events {
+                since_cursor,
+                max_events: Some(max_events),
+                wait_ms: Some(wait_ms),
+            },
+        )
+        .await?;
+        snapshot
+            .events
+            .ok_or(Error::Protocol("event batch missing from response"))
+    }
+
+    /// Create a stateful bounded event stream starting after `initial_cursor`.
+    #[must_use]
+    pub fn event_stream(&self, initial_cursor: u64) -> EventStream {
+        EventStream::new(self.clone(), initial_cursor)
+    }
+
+    /// Load a unified UI-independent workspace summary over the bounded metadata lane.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors if the service is unreachable.
+    pub async fn load_workspace_summary(&self) -> Result<WorkspaceSummary> {
+        let (status, dvr, sessions, doctor) = tokio::try_join!(
+            self.status(),
+            self.dvr_status(),
+            self.playback_list_mine(),
+            self.doctor(),
+        )?;
+        Ok(WorkspaceSummary::from_parts(
+            self.client_id.as_str().to_owned(),
+            status,
+            dvr,
+            sessions,
+            doctor,
+        ))
+    }
+
+    async fn playback_single(&self, command: PlaybackOperation) -> Result<PlaybackView> {
+        let snapshot = self
+            .control_request(Operation::Playback { command })
+            .await?;
+        snapshot
+            .playback
+            .ok_or(Error::Protocol("playback view missing from response"))
+    }
+}

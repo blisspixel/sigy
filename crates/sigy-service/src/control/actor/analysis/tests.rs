@@ -100,6 +100,7 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),
         playback: PlaySessions::default(),
+        events: crate::control::events::EventHub::new().0,
         acquirer: HttpAcquirer::default(),
         next_monitor_pass_ms: 0,
         task_cursor: None,

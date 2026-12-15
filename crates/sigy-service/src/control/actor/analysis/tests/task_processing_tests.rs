@@ -462,6 +462,7 @@ async fn a_receipt_fault_rolls_back_its_job_and_a_restart_admits_the_rest_once()
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),
         playback: PlaySessions::default(),
+        events: crate::control::events::EventHub::new().0,
         acquirer: HttpAcquirer::default(),
         next_monitor_pass_ms: 0,
         task_cursor: None,

@@ -10,7 +10,12 @@ use crate::{
     Error, Result, control::RetainedReadSpec, execution, recordings::RetainedPlaybackReport,
 };
 
+pub mod meter;
 mod null;
+pub use meter::{
+    DEFAULT_WINDOW_MS, FULL_SCALE_MILLI, MeterChannel, MeterFrame, MeterPublisher, MeterSubscriber,
+    PcmMeter,
+};
 pub use null::{ExcerptNullError, ExcerptNullReport, decode_retained_excerpt_null};
 
 /// One explicitly negotiated interleaved little-endian floating-point profile.

@@ -6,8 +6,8 @@ use sigy_service::{
     recordings::{
         self, PlaybackReport, RetainedPlaybackReport,
         audio::{
-            AudioClosure, DIRECT_DURATION_US, DirectPcmRequest, NativeAudioGroup, PcmFormat,
-            PcmReaderRequest,
+            AudioClosure, DEFAULT_WINDOW_MS, DIRECT_DURATION_US, DirectPcmRequest, MeterPublisher,
+            NativeAudioGroup, PcmFormat, PcmMeter, PcmReaderRequest,
         },
     },
 };
@@ -493,11 +493,29 @@ async fn message(input: &mut (impl AsyncRead + Unpin)) -> Result<Event, Failure>
 }
 
 async fn forward(
+    input: mpsc::Receiver<Vec<u8>>,
+    output: impl AsyncWrite + Unpin,
+    ready: &Ready,
+) -> Result<u64, Failure> {
+    forward_with_meter(input, output, ready, None).await
+}
+
+pub(super) async fn forward_with_meter(
     mut input: mpsc::Receiver<Vec<u8>>,
     mut output: impl AsyncWrite + Unpin,
     ready: &Ready,
+    mut meter_tx: Option<&mut MeterPublisher>,
 ) -> Result<u64, Failure> {
     let frame_bytes = usize::from(ready.channels) * 4;
+    let mut meter = if meter_tx.is_some() {
+        Some(PcmMeter::new(
+            ready.rate_hz,
+            ready.channels,
+            DEFAULT_WINDOW_MS,
+        )?)
+    } else {
+        None
+    };
     let mut buffer = [0_u8; 8200];
     let mut carry = 0;
     let mut total = 0_u64;
@@ -513,6 +531,9 @@ async fn forward(
         buffer[carry..used].copy_from_slice(&chunk);
         let aligned = used - used % frame_bytes;
         if aligned > 0 {
+            if let (Some(active_meter), Some(tx)) = (meter.as_mut(), meter_tx.as_mut()) {
+                active_meter.ingest(&buffer[..aligned], |frame| tx.publish(frame))?;
+            }
             output
                 .write_all(&u32::try_from(aligned)?.to_le_bytes())
                 .await?;
@@ -520,6 +541,12 @@ async fn forward(
         }
         carry = used - aligned;
         buffer.copy_within(aligned..used, 0);
+    }
+    if let (Some(active_meter), Some(tx)) = (meter.as_mut(), meter_tx) {
+        if let Some(last) = active_meter.flush() {
+            tx.publish(last);
+        }
+        tx.mark_inactive();
     }
     if carry != 0 || total == 0 {
         return Err("audio PCM input incomplete".into());

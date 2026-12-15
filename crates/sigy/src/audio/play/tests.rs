@@ -481,6 +481,54 @@ async fn partial_write_or_failed_shutdown_cannot_become_successful_delivery() ->
     Ok(())
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn forward_with_meter_publishes_measured_levels_and_zeros_on_end() -> TestResult {
+    use sigy_service::recordings::audio::MeterChannel;
+
+    let (mut publisher, mut subscriber) = MeterChannel::pair();
+    let (sender, receiver) = mpsc::channel(2);
+    // 50 ms at 48 kHz stereo = 2400 frames = 19,200 bytes; split into 4096-byte chunks.
+    let mut pcm = Vec::with_capacity(2400 * 8);
+    for _ in 0..2400 {
+        pcm.extend_from_slice(&0.5_f32.to_le_bytes());
+        pcm.extend_from_slice(&(-0.25_f32).to_le_bytes());
+    }
+    let forward_task = tokio::spawn(async move {
+        let mut output = Vec::new();
+        let bytes =
+            super::forward_with_meter(receiver, &mut output, &ready(), Some(&mut publisher))
+                .await
+                .map_err(|error| error.to_string())?;
+        publisher.finish();
+        Ok::<_, String>(bytes)
+    });
+    for chunk in pcm.chunks(4096) {
+        sender.send(chunk.to_vec()).await?;
+    }
+    // Observe the active measured frame while the PCM stream is still open.
+    let measured = subscriber
+        .next_frame()
+        .await
+        .ok_or("expected measured active meter frame")?;
+    assert!(measured.active);
+    assert_eq!(measured.left_rms_milli, 500);
+    assert_eq!(measured.right_rms_milli, 250);
+    assert_eq!(measured.peak_milli, 500);
+
+    // Closing input finishes forwarding and transitions the meter back to inactive silence.
+    drop(sender);
+    let bytes = forward_task.await??;
+    assert_eq!(bytes, 2400 * 8);
+    let final_frame = subscriber
+        .next_frame()
+        .await
+        .ok_or("expected inactive meter frame on stream end")?;
+    assert!(!final_frame.active);
+    assert_eq!(final_frame.rms_milli, 0);
+    assert_eq!(final_frame.peak_milli, 0);
+    Ok(())
+}
+
 struct WriteFault {
     bytes: Vec<u8>,
     limit: usize,
