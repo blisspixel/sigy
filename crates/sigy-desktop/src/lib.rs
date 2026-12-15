@@ -1,0 +1,109 @@
+//! True native macOS, Linux, and Windows desktop workstation for Sigy.
+//!
+//! Built directly on pure-Rust `eframe` / `egui` (`wgpu` + `glow`, `harfrust` + `skrifa` +
+//! `egui_system_font_provider` multilingual shaping, native OS Light/Dark/System/High-Contrast
+//! themes) over the shared toolkit-agnostic `sigy-client` IPC v63 SDK. Zero Electron, Tauri,
+//! `WebView`, or embedded browser wrappers; zero direct SQLite or `Library` handles.
+
+pub mod bridge;
+pub mod globe;
+pub mod state;
+pub mod theme;
+pub mod timeline;
+pub mod ui;
+
+use std::path::PathBuf;
+
+use eframe::egui;
+
+use crate::{bridge::DesktopBridge, state::DesktopModel, theme::ThemeMode};
+
+/// Native `eframe::App` shell wiring [`DesktopModel`] to [`DesktopBridge`].
+#[derive(Debug)]
+pub struct DesktopApp {
+    model: DesktopModel,
+    bridge: DesktopBridge,
+}
+
+impl DesktopApp {
+    /// Create the native desktop application bound to `data_dir` via `sigy-client` IPC v63.
+    ///
+    /// # Errors
+    /// Fails if the background Tokio bridge or OS client-ID randomness cannot initialize.
+    pub fn new(
+        data_dir: PathBuf,
+        theme_mode: ThemeMode,
+        repaint_ctx: Option<egui::Context>,
+    ) -> sigy_client::Result<Self> {
+        let display = data_dir.display().to_string();
+        let bridge = DesktopBridge::start(data_dir, repaint_ctx)?;
+        let mut model = DesktopModel::new(bridge.client_id().to_owned(), display, theme_mode);
+        model.queue_refresh_all();
+        for cmd in model.take_commands() {
+            bridge.send(cmd);
+        }
+        Ok(Self { model, bridge })
+    }
+
+    /// Read-only access to the sans-IO model (used by headless tests).
+    #[must_use]
+    pub const fn model(&self) -> &DesktopModel {
+        &self.model
+    }
+
+    /// Mutable access to the sans-IO model (used by headless tests).
+    #[must_use]
+    pub const fn model_mut(&mut self) -> &mut DesktopModel {
+        &mut self.model
+    }
+
+    /// Pump all ready backend events into the model and flush newly queued commands.
+    pub fn pump(&mut self) {
+        for event in self.bridge.drain_events() {
+            self.model.apply_event(event);
+        }
+        for cmd in self.model.take_commands() {
+            self.bridge.send(cmd);
+        }
+    }
+
+    /// Cleanly detach only this desktop window's playback sessions on exit.
+    pub fn shutdown(&self) {
+        self.bridge.shutdown();
+    }
+}
+
+impl eframe::App for DesktopApp {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.pump();
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.pump();
+        ui::render_ui(&mut self.model, ui);
+        for cmd in self.model.take_commands() {
+            self.bridge.send(cmd);
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.shutdown();
+    }
+}
+
+/// Resolve the default Sigy library directory identically to `sigy` CLI/TUI.
+///
+/// # Errors
+/// Fails if neither `--data-dir`, `SIGY_DATA_DIR`, nor a valid home directory is available.
+pub fn resolve_data_dir(explicit: Option<PathBuf>) -> std::result::Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        return Ok(path);
+    }
+    if let Some(env_dir) = std::env::var_os("SIGY_DATA_DIR")
+        && !env_dir.is_empty()
+    {
+        return Ok(PathBuf::from(env_dir));
+    }
+    let home = sigy_service::layout::home_dir().map_err(str::to_owned)?;
+    Ok(sigy_service::layout::process_places(&home).library)
+}

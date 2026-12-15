@@ -130,6 +130,7 @@ jobs:
           cargo test --locked -p sigy-service --lib control::playback -- --test-threads=2
           cargo test --locked -p sigy-service --lib recordings::audio::meter -- --test-threads=2
           cargo test --locked -p sigy-client -- --test-threads=2
+          cargo test --locked -p sigy-desktop -- --test-threads=2
           cargo test --package sigy --test journey --locked -- --test-threads=2
           cargo clippy --manifest-path research/experiments/language-scorer/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path research/experiments/language-scorer/Cargo.toml --locked -- --test-threads=2

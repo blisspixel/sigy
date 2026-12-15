@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/sigy-core", "crates/sigy-service", "crates/sigy-client", "crates/sigy", "crates/sigy-xtask", "crates/sigy-test-recognizer"]
+members = ["crates/sigy-core", "crates/sigy-service", "crates/sigy-client", "crates/sigy-desktop", "crates/sigy", "crates/sigy-xtask", "crates/sigy-test-recognizer"]
 resolver = "3"
 exclude = ["vendor/libsqlite3-sys", "vendor/processkit", "research/experiments/terminal", "research/experiments/native-boundary"]
 
@@ -50,6 +50,7 @@ ratatui = { version = "=0.30.2", default-features = false, features = ["std", "t
 termina = "=0.3.3"
 processkit = { version = "=3.3.4", default-features = false, features = ["limits"] }
 cpal = { version = "=0.18.2", default-features = false }
+eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow", "system_fonts", "wayland", "wgpu", "x11"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
