@@ -210,6 +210,8 @@ async fn invoke_worker(
         () = &mut deadline => PlanRunOutcome::TimedOut,
         _ = signal.changed() => PlanRunOutcome::Cancelled,
     };
+    let _ = group.kill_all();
+    let _ = child.wait().await;
     let _ = drain(&group).await?;
     let output = reader.await.unwrap_or_default();
     let _ = std::fs::remove_file(&prompt_file);

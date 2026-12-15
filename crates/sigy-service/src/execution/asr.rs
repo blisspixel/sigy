@@ -522,6 +522,7 @@ async fn decode(
         Some(Ok(_)) => ProcessEnd::Stopped(RecognitionResult::Failed(DecoderFailed)),
     };
     let _ = group.kill_all();
+    let _ = child.wait().await;
     let snapshot = drain(&group).await?;
     Ok(ended.with_snapshot(snapshot))
 }

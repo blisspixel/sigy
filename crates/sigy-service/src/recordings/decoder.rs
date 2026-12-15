@@ -102,6 +102,7 @@ pub(super) async fn verify(executable: &str, path: &Path, format: &str) -> Resul
         }
         failure => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             failure.unwrap_or(Err(Error::Acquisition("decoder exceeded 30 seconds")))
         }
@@ -603,11 +604,13 @@ async fn system_output_muxer(executable: &str) -> Result<&'static str> {
         }
         Ok(Err(error)) => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             return Err(error);
         }
         Err(_) => {
             let _ = group.kill();
+            let _ = child.wait().await;
             let _ = group.finish().await;
             return Err(Error::Acquisition("playback exceeded its deadline"));
         }

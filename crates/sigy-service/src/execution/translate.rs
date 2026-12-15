@@ -252,6 +252,7 @@ async fn translate_cue(
         _ = signal.changed() => None,
     };
     let _ = group.kill_all();
+    let _ = child.wait().await;
     // Translation jobs are not analysis jobs, so this snapshot is not stored.
     let _snapshot = drain(&group).await?;
     let _ = std::fs::remove_file(&prompt);

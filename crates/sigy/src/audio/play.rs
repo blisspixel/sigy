@@ -300,36 +300,48 @@ async fn start_output(group: &NativeAudioGroup, limits: HelperLimits) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut helper = group.spawn(command)?;
-    let mut stdin = helper.stdin.take().ok_or("audio helper input missing")?;
-    let stdout = helper.stdout.take().ok_or("audio helper output missing")?;
-    let mut stdout = BufReader::with_capacity(protocol::MESSAGE_BYTES, stdout);
-    let config = serde_json::to_vec(&limits)?;
-    if config.len() > protocol::CONFIG_BYTES {
-        return Err("audio config bound".into());
-    }
-    stdin
-        .write_all(&u32::try_from(config.len())?.to_le_bytes())
-        .await?;
-    stdin.write_all(&config).await?;
-    let ready = match tokio::time::timeout(
-        Duration::from_millis(protocol::STARTUP_MS),
-        message(&mut stdout),
-    )
-    .await??
-    {
-        Event::Ready(ready) => {
-            ready.validate(limits)?;
-            ready
+    let handshake = async {
+        let mut stdin = helper.stdin.take().ok_or("audio helper input missing")?;
+        let stdout = helper.stdout.take().ok_or("audio helper output missing")?;
+        let mut stdout = BufReader::with_capacity(protocol::MESSAGE_BYTES, stdout);
+        let config = serde_json::to_vec(&limits)?;
+        if config.len() > protocol::CONFIG_BYTES {
+            return Err("audio config bound".into());
         }
-        Event::Report(report) => return Err(startup_failure(&report)?.into()),
-    };
-    let format = PcmFormat {
-        rate_hz: ready.rate_hz,
-        channels: ready.channels,
-    };
-    if format.maximum_bytes(limits.duration_us)? != ready.maximum_pcm_bytes {
-        return Err("audio helper PCM bound mismatch".into());
+        stdin
+            .write_all(&u32::try_from(config.len())?.to_le_bytes())
+            .await?;
+        stdin.write_all(&config).await?;
+        let ready = match tokio::time::timeout(
+            Duration::from_millis(protocol::STARTUP_MS),
+            message(&mut stdout),
+        )
+        .await??
+        {
+            Event::Ready(ready) => {
+                ready.validate(limits)?;
+                ready
+            }
+            Event::Report(report) => return Err(startup_failure(&report)?.into()),
+        };
+        let format = PcmFormat {
+            rate_hz: ready.rate_hz,
+            channels: ready.channels,
+        };
+        if format.maximum_bytes(limits.duration_us)? != ready.maximum_pcm_bytes {
+            return Err("audio helper PCM bound mismatch".into());
+        }
+        Ok::<_, Failure>((stdin, stdout, ready))
     }
+    .await;
+    let (stdin, stdout, ready) = match handshake {
+        Ok(values) => values,
+        Err(error) => {
+            let _ = helper.start_kill();
+            let _ = helper.wait().await;
+            return Err(error);
+        }
+    };
     Ok(Sink {
         helper,
         stdin,
@@ -347,7 +359,14 @@ async fn deliver<D>(
     let ready = sink.ready;
     let feed = forward(receive, sink.stdin, &ready);
     let ((decoder, pcm_bytes), bytes, report) =
-        tokio::try_join!(decode, feed, final_report(&mut sink.stdout),)?;
+        match tokio::try_join!(decode, feed, final_report(&mut sink.stdout)) {
+            Ok(values) => values,
+            Err(error) => {
+                let _ = sink.helper.start_kill();
+                let _ = sink.helper.wait().await;
+                return Err(error);
+            }
+        };
     let status = sink.helper.wait().await?;
     if report.status == Status::Failed {
         return Err(output_failure(&report, &ready, work_us)?.into());

@@ -436,11 +436,12 @@ async fn hung_silent_child_is_killed_and_actual_empty_group_is_observed() -> Tes
     let mut stderr = child.stderr.take().ok_or("fixture stderr missing")?;
     let mut marker = [0; 11];
     let ready = tokio::time::timeout(Duration::from_secs(5), stderr.read_exact(&mut marker)).await;
-    // Always request termination and inspect the group, including failed child
-    // handshakes. A root process exit or kill request is not closure evidence.
+    // Always request termination, reap the direct child on POSIX/Darwin, and inspect
+    // the group, including failed child handshakes. A root process exit or kill request
+    // is not closure evidence; group.finish() remains the empty-group proof.
     group.kill()?;
-    let closure = tokio::time::timeout(Duration::from_secs(7), group.finish()).await??;
     let status = tokio::time::timeout(Duration::from_secs(3), child.wait()).await??;
+    let closure = tokio::time::timeout(Duration::from_secs(7), group.finish()).await??;
     ready??;
     assert_eq!(&marker, b"audio-hang\n");
     assert!(!status.success());

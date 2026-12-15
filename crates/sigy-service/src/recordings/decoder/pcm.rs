@@ -137,8 +137,9 @@ async fn decode_stream(
         .await
         .unwrap_or(Err(Error::Acquisition("PCM decoder deadline exceeded")));
     if result.is_err() {
+        let _ = child.start_kill();
+        let _ = child.wait().await;
         let _ = plan.group.kill();
-        plan.group.finish().await?;
     }
     result
 }
