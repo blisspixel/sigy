@@ -8,6 +8,7 @@ mod discovery;
 pub(crate) mod doctor;
 mod dvr;
 mod endpoint;
+mod events;
 mod frame;
 mod listen;
 mod monitor;
@@ -45,9 +46,13 @@ pub use discovery::{
 };
 pub use doctor::{DoctorCheck, DoctorReport, DoctorState};
 pub use dvr::{DvrOperation, RecordingOperation, RecordingPage, apply_library};
+pub use events::{
+    EVENT_RING_CAPACITY, EventBatch, MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, ServiceEvent,
+    ServiceEventKind,
+};
 pub use listen::{ListenOperation, ListenView};
 pub use monitor::{MonitorOperation, MonitorPage};
-pub use playback::{PlaybackOperation, PlaybackView};
+pub use playback::{PlaybackOperation, PlaybackView, validate_client_id};
 pub use playlist::{PlaylistOperation, PlaylistView};
 pub use podcast::{
     PodcastEpisodeView, PodcastFeedView, PodcastIdentityKind, PodcastOperation, PodcastPage,
@@ -66,7 +71,7 @@ pub use server::{request, run};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 62;
+pub const PROTOCOL_VERSION: u32 = 63;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -171,6 +176,14 @@ pub enum Operation {
     Diagnostics {
         command: DiagnosticsOperation,
     },
+    /// Read bounded live service change events since a monotonic cursor (IPC v63).
+    Events {
+        since_cursor: u64,
+        #[serde(default)]
+        max_events: Option<u16>,
+        #[serde(default)]
+        wait_ms: Option<u16>,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -199,6 +212,7 @@ impl std::fmt::Debug for Operation {
             Self::Claim { .. } => "claim",
             Self::SourceMaintenance { .. } => "source_maintenance",
             Self::Diagnostics { .. } => "diagnostics",
+            Self::Events { .. } => "events",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -269,6 +283,12 @@ pub struct Snapshot {
     pub retained: Option<Box<RetainedPage>>,
     #[serde(default)]
     pub playback: Option<PlaybackView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playback_sessions: Option<Vec<PlaybackView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_cursor: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub events: Option<EventBatch>,
     pub podcast_page: Option<PodcastPage>,
     pub podcast_feed: Option<PodcastFeedView>,
     #[serde(default)]
@@ -397,7 +417,9 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Playlist { command } => return playlist::apply(store, command),
         Operation::Listen { command } => return listen::apply(store, command),
         Operation::Retained { command } => return retained::apply(store, command),
-        Operation::Playback { .. } => return Err(Error::ServiceRequired),
+        Operation::Playback { .. } | Operation::Events { .. } => {
+            return Err(Error::ServiceRequired);
+        }
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -564,6 +586,9 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         listen: None,
         retained: None,
         playback: None,
+        playback_sessions: None,
+        event_cursor: None,
+        events: None,
         podcast_page: None,
         podcast_feed: None,
         publisher_text: None,

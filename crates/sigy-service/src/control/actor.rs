@@ -160,6 +160,7 @@ struct Actor {
     listen_workers: HashMap<String, LiveListen>,
     retained_workers: HashMap<String, retained::LiveRetained>,
     playback: super::playback::PlaySessions,
+    events: super::events::EventHub,
     acquirer: HttpAcquirer,
     /// Earliest time of the next monitor pass.
     next_monitor_pass_ms: i64,
@@ -252,6 +253,11 @@ impl Actor {
                 self.stage_planner(command)?
             }
             Operation::Diagnostics { command } => return self.apply_diagnostics(command),
+            Operation::Events {
+                since_cursor,
+                max_events,
+                ..
+            } => return self.apply_events(since_cursor, max_events),
             Operation::Playback { command } => return self.playback(command),
             Operation::Schedule { command }
                 if matches!(
@@ -394,29 +400,85 @@ impl Actor {
         Ok(())
     }
 
+    fn apply_events(&mut self, since_cursor: u64, max_events: Option<u16>) -> Result<Snapshot> {
+        let batch = self
+            .events
+            .read_since(since_cursor, max_events.unwrap_or(super::MAX_EVENT_BATCH));
+        let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
+        snapshot.event_cursor = Some(batch.latest_cursor);
+        snapshot.events = Some(batch);
+        self.apply_capture_dispatch(&mut snapshot)?;
+        Ok(snapshot)
+    }
+
     fn playback(&mut self, command: super::PlaybackOperation) -> Result<Snapshot> {
-        use super::playback::PlaybackOperation;
-        let id = match command {
-            PlaybackOperation::Attach { id, recording_id } => {
+        use super::{events::ServiceEventKind, playback::PlaybackOperation};
+        match command {
+            PlaybackOperation::List { client_id } => {
+                let sessions = self.playback.list(client_id.as_deref())?;
+                let mut views = Vec::with_capacity(sessions.len());
+                for session in sessions {
+                    if let Ok(record) = self.library.store().recording(&session.recording) {
+                        let refreshed = self.playback.refresh(&session.id, &record)?;
+                        views.push(super::playback::describe(&refreshed, &record));
+                    }
+                }
+                let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
+                snapshot.playback_sessions = Some(views);
+                self.apply_capture_dispatch(&mut snapshot)?;
+                Ok(snapshot)
+            }
+            PlaybackOperation::DetachClient { client_id } => {
+                let detached = self.playback.close_client(&client_id)?;
+                if !detached.is_empty() {
+                    self.events.emit(
+                        ServiceEventKind::PlaybackChanged,
+                        Some(&client_id),
+                        Some("detach_client"),
+                    );
+                }
+                let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
+                snapshot.playback_sessions = Some(Vec::new());
+                self.apply_capture_dispatch(&mut snapshot)?;
+                Ok(snapshot)
+            }
+            other => self.playback_single(other),
+        }
+    }
+
+    fn playback_single(&mut self, command: super::PlaybackOperation) -> Result<Snapshot> {
+        use super::{events::ServiceEventKind, playback::PlaybackOperation};
+        let (id, changed) = match command {
+            PlaybackOperation::Attach {
+                id,
+                recording_id,
+                client_id,
+            } => {
                 let record = self.library.store().recording(&recording_id)?;
                 let playhead = crate::recordings::live_edge(&record.intervals)
                     .ok_or(Error::InvalidInput("no published segment"))?;
-                self.playback.open(&id, &recording_id, playhead)?;
-                self.playback.park(&id, playhead)?;
-                id
+                self.playback
+                    .open(&id, &recording_id, playhead, client_id.as_deref())?;
+                self.playback.park(&id, playhead, client_id.as_deref())?;
+                (id, Some("attach"))
             }
-            PlaybackOperation::Pause { id } => {
+            PlaybackOperation::Pause { id, client_id } => {
                 // Playback pause does not signal the capture worker.
-                self.playback.pause(&id)?;
-                id
+                self.playback.pause(&id, client_id.as_deref())?;
+                (id, Some("pause"))
             }
-            PlaybackOperation::Seek { id, seek_us } => {
+            PlaybackOperation::Seek {
+                id,
+                seek_us,
+                client_id,
+            } => {
                 let recording_id = self.playback_recording(&id)?;
                 let record = self.library.store().recording(&recording_id)?;
-                self.playback.seek(&id, &record, seek_us)?;
-                id
+                self.playback
+                    .seek(&id, &record, seek_us, client_id.as_deref())?;
+                (id, Some("seek"))
             }
-            PlaybackOperation::Live { id } => {
+            PlaybackOperation::Live { id, client_id } => {
                 let recording_id = self.playback_recording(&id)?;
                 let record = self.library.store().recording(&recording_id)?;
                 let live = crate::recordings::live_edge(&record.intervals)
@@ -424,31 +486,45 @@ impl Actor {
                 if record.state != "running" {
                     return Err(Error::InvalidInput("capture is not running"));
                 }
-                self.playback.park(&id, live)?;
-                id
+                self.playback.park(&id, live, client_id.as_deref())?;
+                (id, Some("live"))
             }
-            PlaybackOperation::Show { id } => id,
-            PlaybackOperation::Detach { id } => {
-                self.playback.close(&id)?;
+            PlaybackOperation::Show { id } => (id, None),
+            PlaybackOperation::Detach { id, client_id } => {
+                let removed = self.playback.close(&id, client_id.as_deref())?;
+                self.events
+                    .emit(ServiceEventKind::PlaybackChanged, Some(&id), Some("detach"));
                 let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
                 snapshot.playback = Some(super::PlaybackView {
                     id,
                     recording_id: String::new(),
+                    client_id: removed.client_id,
                     state: "closed".into(),
                     playhead_us: 0,
                     live_us: None,
                     earliest_us: None,
                     open_tail: false,
                 });
+                self.apply_capture_dispatch(&mut snapshot)?;
                 return Ok(snapshot);
             }
+            PlaybackOperation::List { .. } | PlaybackOperation::DetachClient { .. } => {
+                return Err(Error::InvalidInput(
+                    "unexpected playback collection command",
+                ));
+            }
         };
+        if let Some(action) = changed {
+            self.events
+                .emit(ServiceEventKind::PlaybackChanged, Some(&id), Some(action));
+        }
         let recording_id = self.playback_recording(&id)?;
         let record = self.library.store().recording(&recording_id)?;
         let session = self.playback.refresh(&id, &record)?;
         let view = super::playback::describe(&session, &record);
         let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
         snapshot.playback = Some(view);
+        self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
     }
 
@@ -1043,8 +1119,13 @@ fn mark_failed(
 pub(super) fn spawn(
     library: Library,
     stopping: watch::Sender<bool>,
-) -> Result<(mpsc::Sender<Message>, thread::JoinHandle<()>)> {
+) -> Result<(
+    mpsc::Sender<Message>,
+    tokio::sync::broadcast::Sender<u64>,
+    thread::JoinHandle<()>,
+)> {
     let (sender, mut receiver) = mpsc::channel::<Message>(super::MAX_CLIENTS);
+    let (events, event_notify) = super::events::EventHub::new();
     let diagnostics_dir = library.directory().to_path_buf();
     let mut actor = Actor {
         library,
@@ -1065,6 +1146,7 @@ pub(super) fn spawn(
         listen_workers: HashMap::new(),
         retained_workers: HashMap::new(),
         playback: super::playback::PlaySessions::default(),
+        events,
         acquirer: HttpAcquirer::default(),
         next_monitor_pass_ms: 0,
         task_cursor: None,
@@ -1109,7 +1191,7 @@ pub(super) fn spawn(
                 started,
             ) {}
         })?;
-    Ok((sender, thread))
+    Ok((sender, event_notify, thread))
 }
 
 fn dispatch(
@@ -1139,7 +1221,15 @@ fn dispatch(
             action,
             reply,
         } => {
-            let _ = reply.send(actor.apply_segment(&token, action));
+            let outcome = actor.apply_segment(&token, action);
+            if outcome.is_ok() {
+                actor.events.emit(
+                    super::events::ServiceEventKind::SegmentSealed,
+                    Some(token.id()),
+                    None,
+                );
+            }
+            let _ = reply.send(outcome);
         }
         Message::Request { operation, reply } => {
             answer(actor, operation, reply, stopping, stopped, started);
@@ -1151,49 +1241,76 @@ fn dispatch(
     }
 }
 
+fn emit_if_ok(
+    events: &mut super::events::EventHub,
+    ok: bool,
+    kind: super::events::ServiceEventKind,
+    entity_id: &str,
+    detail: &str,
+) -> bool {
+    if ok {
+        events.emit(kind, Some(entity_id), Some(detail));
+        false
+    } else {
+        true
+    }
+}
+
 fn dispatch_worker_event(actor: &mut Actor, message: Message) -> bool {
+    use super::events::ServiceEventKind;
     match message {
         Message::RetainedReady {
             id,
             generation,
             nonce,
-        } => actor.ready_retained(&id, generation, nonce).is_err(),
+        } => {
+            let ok = actor.ready_retained(&id, generation, nonce).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::RetainedChanged,
+                &id,
+                "ready",
+            )
+        }
         Message::RetainedFinished {
             id,
             generation,
             result,
-        } => actor.finish_retained(&id, generation, result).is_err(),
-        Message::AnalysisFinished {
-            id,
-            generation,
-            result,
-        } => actor.finish_verification(&id, generation, result).is_err(),
-        Message::RecognitionFinished {
-            id,
-            generation,
-            result,
-        } => actor.finish_recognition(&id, generation, result).is_err(),
-        Message::TranslationFinished {
-            id,
-            generation,
-            result,
-        } => actor.finish_translation(&id, generation, result).is_err(),
+        } => {
+            let ok = actor.finish_retained(&id, generation, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::RetainedChanged,
+                &id,
+                "finished",
+            )
+        }
         Message::DirectoryFinished {
             id,
             max_pages,
             result,
-        } => actor.finish_directory(&id, max_pages, result).is_err(),
-        Message::ValidationFinished { id, result } => {
-            actor.finish_source_validation(&id, result).is_err()
+        } => {
+            let ok = actor.finish_directory(&id, max_pages, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::DirectoryChanged,
+                &id,
+                "refresh",
+            )
         }
-        Message::PlannerStepFinished {
-            plan,
-            context,
-            spec_sha256,
-            result,
-        } => actor
-            .finish_planner_step(*plan, &context, &spec_sha256, result)
-            .is_err(),
+        Message::ValidationFinished { id, result } => {
+            let ok = actor.finish_source_validation(&id, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::SourceChanged,
+                &id,
+                "validated",
+            )
+        }
         Message::PlaylistFinished { id, result } => actor.finish_playlist(&id, result).is_err(),
         Message::ClickFinished { id, result } => actor.finish_click(&id, result).is_err(),
         Message::PodcastFinished { id, result } => actor.finish_podcast(&id, result).is_err(),
@@ -1202,19 +1319,103 @@ fn dispatch_worker_event(actor: &mut Actor, message: Message) -> bool {
         }
         Message::ListenReady { id, nonce, format } => {
             actor.ready_listen(&id, nonce, format);
+            actor
+                .events
+                .emit(ServiceEventKind::ListenChanged, Some(&id), Some("ready"));
             false
         }
-        Message::ListenFinished { id, result } => actor.finish_listen(&id, result).is_err(),
+        Message::ListenFinished { id, result } => {
+            let ok = actor.finish_listen(&id, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::ListenChanged,
+                &id,
+                "finished",
+            )
+        }
         Message::Finished {
             id,
             generation,
             result,
-        } => actor.finish(&id, generation, result).is_err(),
-        Message::Sweep
-        | Message::Schedules
-        | Message::Shutdown
-        | Message::Segment { .. }
-        | Message::Request { .. } => false,
+        } => {
+            let ok = actor.finish(&id, generation, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::CaptureChanged,
+                &id,
+                "finished",
+            )
+        }
+        other => dispatch_analysis_worker_event(actor, other),
+    }
+}
+
+fn dispatch_analysis_worker_event(actor: &mut Actor, message: Message) -> bool {
+    use super::events::ServiceEventKind;
+    match message {
+        Message::AnalysisFinished {
+            id,
+            generation,
+            result,
+        } => {
+            let ok = actor.finish_verification(&id, generation, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::AnalysisChanged,
+                &id,
+                "verification",
+            )
+        }
+        Message::RecognitionFinished {
+            id,
+            generation,
+            result,
+        } => {
+            let ok = actor.finish_recognition(&id, generation, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::AnalysisChanged,
+                &id,
+                "recognition",
+            )
+        }
+        Message::TranslationFinished {
+            id,
+            generation,
+            result,
+        } => {
+            let ok = actor.finish_translation(&id, generation, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::AnalysisChanged,
+                &id,
+                "translation",
+            )
+        }
+        Message::PlannerStepFinished {
+            plan,
+            context,
+            spec_sha256,
+            result,
+        } => {
+            let plan_id = plan.id.clone();
+            let ok = actor
+                .finish_planner_step(*plan, &context, &spec_sha256, result)
+                .is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::TaskChanged,
+                &plan_id,
+                "plan",
+            )
+        }
+        _ => false,
     }
 }
 
@@ -1316,6 +1517,60 @@ fn reconcile_scheduled_work(actor: &mut Actor, stopped: bool) -> Result<()> {
     Ok(())
 }
 
+fn mutation_event(
+    operation: &Operation,
+) -> Option<(super::events::ServiceEventKind, Option<String>)> {
+    use super::events::ServiceEventKind;
+    match operation {
+        Operation::SetBudget { scope, .. } => {
+            Some((ServiceEventKind::BudgetChanged, Some(scope.clone())))
+        }
+        Operation::RegisterSource { revision_id, .. } => {
+            Some((ServiceEventKind::SourceChanged, Some(revision_id.clone())))
+        }
+        Operation::Record {
+            command:
+                RecordingOperation::Start { id, .. }
+                | RecordingOperation::Hls { id, .. }
+                | RecordingOperation::Stop { id }
+                | RecordingOperation::Pause { id }
+                | RecordingOperation::Retain { id, .. }
+                | RecordingOperation::Delete { id }
+                | RecordingOperation::Hold { id, .. },
+        } => Some((ServiceEventKind::CaptureChanged, Some(id.clone()))),
+        Operation::Listen {
+            command: super::ListenOperation::Start { id, .. } | super::ListenOperation::Stop { id },
+        } => Some((ServiceEventKind::ListenChanged, Some(id.clone()))),
+        Operation::Monitor { .. } => Some((ServiceEventKind::MonitorChanged, None)),
+        Operation::Task { .. } => Some((ServiceEventKind::TaskChanged, None)),
+        Operation::Claim { .. } => Some((ServiceEventKind::ClaimChanged, None)),
+        Operation::Schedule {
+            command:
+                super::ScheduleOperation::Create { id, .. }
+                | super::ScheduleOperation::Revise { id, .. },
+        } => Some((ServiceEventKind::ScheduleChanged, Some(id.clone()))),
+        Operation::SourceMaintenance {
+            command:
+                super::SourceMaintenanceOperation::ProposeRepair { id, .. }
+                | super::SourceMaintenanceOperation::AcceptRepair {
+                    child_revision: id, ..
+                }
+                | super::SourceMaintenanceOperation::RejectRepair { id, .. },
+        } => Some((ServiceEventKind::SourceChanged, Some(id.clone()))),
+        Operation::Radio {
+            command:
+                super::DirectoryOperation::SetFavorite { id, .. }
+                | super::DirectoryOperation::Add {
+                    revision_id: id, ..
+                }
+                | super::DirectoryOperation::SetPolicy { id, .. }
+                | super::DirectoryOperation::ClearPolicy { id },
+        } => Some((ServiceEventKind::DirectoryChanged, Some(id.clone()))),
+        Operation::Stop {} => Some((ServiceEventKind::ServiceStopping, None)),
+        _ => None,
+    }
+}
+
 fn answer(
     actor: &mut Actor,
     operation: Operation,
@@ -1326,6 +1581,7 @@ fn answer(
 ) {
     let stop = matches!(operation, Operation::Stop {});
     let is_diag = matches!(operation, Operation::Diagnostics { .. });
+    let pending_event = mutation_event(&operation);
     let result = if *stopped {
         Err(Error::ServiceStopped)
     } else {
@@ -1346,13 +1602,22 @@ fn answer(
                 count: None,
             });
     }
+    if result.is_ok()
+        && let Some((kind, entity)) = pending_event
+    {
+        actor.events.emit(kind, entity.as_deref(), None);
+    }
     if stop && result.is_ok() {
         *stopped = true;
         actor.stop();
         stopping.send_replace(true);
     }
+    let latest_cursor = actor.events.latest_cursor();
     let result = result
         .map(|mut snapshot| {
+            if snapshot.event_cursor.is_none() {
+                snapshot.event_cursor = Some(latest_cursor);
+            }
             snapshot.service = Some(ServiceView {
                 process_id: std::process::id(),
                 uptime_seconds: started.elapsed().as_secs(),

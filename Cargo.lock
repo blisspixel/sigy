@@ -2560,12 +2560,27 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sigy-client",
  "sigy-service",
  "slh-dsa",
  "tempfile",
  "termina",
  "tokio",
  "winsafe",
+]
+
+[[package]]
+name = "sigy-client"
+version = "0.1.0-dev"
+dependencies = [
+ "getrandom 0.4.4",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sigy-core",
+ "sigy-service",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

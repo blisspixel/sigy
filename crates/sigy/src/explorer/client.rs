@@ -1390,7 +1390,8 @@ mod tests {
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }
-            | Operation::Doctor {} => false,
+            | Operation::Doctor {}
+            | Operation::Events { .. } => false,
         }
     }
 
