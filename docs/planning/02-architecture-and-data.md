@@ -27,7 +27,7 @@ The [workflow invariants](../design/workflow-invariants.md) express the proposed
 flowchart TD
     CLI[CLI] --> API[Versioned local control interface]
     TUI[TUI] --> API
-    FUTURE[Future native or web client] -.-> API
+    DESKTOP[Native desktop apps: macOS, Linux, Windows] -.-> API
     API --> SERVICE[Persistent service]
     SERVICE --> POLICY[Scheduler and resource policy]
     SERVICE --> STORE[Transactional catalog and job journal]
@@ -75,7 +75,7 @@ Linux service integration, macOS launch agents/daemons, and Windows Service Cont
 
 The local control contract needs authenticated identity or OS-enforced peer access, explicit version compatibility, structured errors, idempotency keys, event cursors, and cancellation semantics. The initial controller selects protected local sockets/named pipes with strict version checks, bounded messages and shared catalog operations. Event subscriptions and operation-specific cancellation remain future extensions. See the [controller decision](../decisions/0002-local-controller.md) for implemented controls and platform limitations.
 
-Remote access is a separate capability requiring explicit configuration. A future web client does not justify binding the first release to every network interface.
+Remote access is a separate capability requiring explicit configuration. Future remote desktop or CLI/TUI control never justifies binding the first release to every network interface.
 
 On client reconnect, retrieve a state snapshot and resume events from a cursor. If the requested history has expired, signal the gap and provide a fresh snapshot. Slow subscribers cannot block capture or grow an unbounded event buffer.
 

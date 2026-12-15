@@ -70,12 +70,10 @@ pub(super) fn png_from_buffer(buffer: &Buffer, theme: Theme) -> Result<Vec<u8>, 
 }
 
 /// # Errors
-/// Returns an error when either image cannot be written.
-pub(super) fn write_pair(buffer: &Buffer, dark: &Path, light: &Path) -> Result<(), String> {
+/// Returns an error when the dark hero image cannot be written.
+pub(super) fn write_dark(buffer: &Buffer, dark: &Path) -> Result<(), String> {
     let dark_bytes = png_from_buffer(buffer, Theme::Dark)?;
-    let light_bytes = png_from_buffer(buffer, Theme::Light)?;
     std::fs::write(dark, dark_bytes).map_err(|error| format!("write dark hero: {error}"))?;
-    std::fs::write(light, light_bytes).map_err(|error| format!("write light hero: {error}"))?;
     Ok(())
 }
 

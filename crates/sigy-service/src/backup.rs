@@ -153,6 +153,12 @@ pub fn backup(library: &Library, destination: &Path) -> Result<BackupManifest> {
     private_directory(destination)?;
     let catalog_path = destination.join(CATALOG);
     store.snapshot_catalog(&catalog_path)?;
+    // Ensure the VACUUM INTO catalog snapshot file is flushed on both Unix and Windows.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&catalog_path)?
+        .sync_all()?;
     let catalog = hash_file(&catalog_path, MAX_CATALOG_BYTES)?;
     private_directory(&destination.join("media"))?;
     let mut media = Vec::new();
@@ -201,6 +207,9 @@ pub fn backup(library: &Library, destination: &Path) -> Result<BackupManifest> {
         .open(destination.join(MANIFEST))?;
     file.write_all(&serde_json::to_vec_pretty(&manifest)?)?;
     file.sync_all()?;
+    crate::library::sync_dir(&destination.join("media"))?;
+    crate::library::sync_dir(destination)?;
+    crate::library::sync_parent_dir(destination)?;
     Ok(manifest)
 }
 
@@ -331,7 +340,29 @@ pub fn restore(source: &Path, destination: &Path) -> Result<BackupManifest> {
         return Err(error);
     }
     fs::rename(&staging, destination)?;
+    crate::library::sync_parent_dir(destination)?;
     Ok(manifest)
+}
+
+/// Verify that every retained media object referenced by an open library exists
+/// on disk as a regular non-link file with exact byte size and SHA-256 digest.
+///
+/// # Errors
+/// Fails closed if any retained object is missing, replaced by a link, or altered.
+pub fn verify_library_media(library: &Library) -> Result<usize> {
+    let objects = library.store().retained_objects()?;
+    for object in &objects {
+        if object.bytes > MAX_MEDIA_OBJECT_BYTES {
+            return Err(Error::InvalidInput("backup media object size is invalid"));
+        }
+        let path = crate::recordings::media_path(library.directory(), &object.key)?;
+        let found = hash_file(&path, object.bytes)
+            .map_err(|_| Error::Analysis("backup-media-unavailable"))?;
+        if found.bytes != object.bytes || found.sha256 != object.sha256 {
+            return Err(Error::Analysis("backup-media-mismatch"));
+        }
+    }
+    Ok(objects.len())
 }
 
 fn stage(source: &Path, staging: &Path, manifest: &BackupManifest) -> Result<()> {
@@ -377,6 +408,9 @@ fn stage(source: &Path, staging: &Path, manifest: &BackupManifest) -> Result<()>
             }
         }
     }
+    drop(library);
+    crate::library::sync_dir(&staging.join("media"))?;
+    crate::library::sync_dir(staging)?;
     Ok(())
 }
 

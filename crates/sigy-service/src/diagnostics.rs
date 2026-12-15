@@ -609,8 +609,8 @@ pub fn export_support(
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     write_private_file(&destination.join("manifest.json"), &manifest_bytes)?;
-    #[cfg(unix)]
-    sync_dir(destination)?;
+    crate::library::sync_dir(destination)?;
+    crate::library::sync_parent_dir(destination)?;
     Ok(manifest)
 }
 
@@ -628,11 +628,4 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(u64, String)> {
     let digest = hex(&Sha256::digest(bytes));
     let len = u64::try_from(bytes.len()).map_err(|_| Error::InvalidInput("file length"))?;
     Ok((len, digest))
-}
-
-#[cfg(unix)]
-fn sync_dir(path: &Path) -> Result<()> {
-    let dir = File::open(path)?;
-    dir.sync_all()?;
-    Ok(())
 }

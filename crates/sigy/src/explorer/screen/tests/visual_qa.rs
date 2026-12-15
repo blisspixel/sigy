@@ -1512,11 +1512,7 @@ fn readme_hero() -> Result<()> {
     let mut terminal = Terminal::new(TestBackend::new(100, 32))?;
     terminal.draw(|ui| render(ui, &model))?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images");
-    super::raster::write_pair(
-        terminal.backend().buffer(),
-        &root.join("hero-dark.png"),
-        &root.join("hero-light.png"),
-    )?;
-    println!("README heroes: {}", root.display());
+    super::raster::write_dark(terminal.backend().buffer(), &root.join("hero-dark.png"))?;
+    println!("README hero: {}", root.join("hero-dark.png").display());
     Ok(())
 }

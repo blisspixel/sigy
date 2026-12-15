@@ -7,8 +7,6 @@ use tokio::{
     time::Instant,
 };
 
-#[cfg(unix)]
-use super::sync_directory;
 use super::{
     checked_directory, object_path,
     seal::{SealAction, SealReply},
@@ -271,8 +269,7 @@ async fn publish_file(
     let measured = super::decoder::verify(decoder, &part, format).await?;
     let sha = hash_file(&part, bytes, aggregate).await?;
     tokio::fs::rename(&part, &destination).await?;
-    #[cfg(unix)]
-    sync_directory(media)?;
+    crate::library::sync_dir(media)?;
     Ok((sha, measured))
 }
 

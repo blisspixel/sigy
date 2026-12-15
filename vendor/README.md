@@ -10,7 +10,7 @@ The local patch changes `Cargo.toml`, `src/group.rs`, `src/sys/mod.rs` and `src/
 
 ## libsqlite3-sys 0.38.2 with SQLite 3.53.4
 
-Maintenance update, 2026-12-02: the workspace now selects upstream rusqlite 0.43.0 and libsqlite3-sys 0.40.0 with bundled SQLite 3.54.1, removing the active SQLite path override. The older retained source, checksums, and notices below remain unchanged as provenance. The override's upstream-removal criterion is met by the newer maintained engine; current verification is recorded in [active work](../docs/development/progress.md). See the [dependency source review](../research/50-maintenance-and-delivery-waves.md).
+Maintenance update, 2026-12-02: the workspace moved to upstream rusqlite 0.43.0 and libsqlite3-sys 0.40.0 with bundled SQLite 3.54.1, removing the active SQLite path override. On 2026-12-15, the workspace refreshed to upstream rusqlite 0.44.0 and libsqlite3-sys 0.41.0 with bundled SQLite 3.55.0. The older retained source, checksums, and notices below remain unchanged as provenance. The override's upstream-removal criterion is met by the newer maintained engine; current verification is recorded in [active work](../docs/development/progress.md). See the [dependency source review](../research/50-maintenance-and-delivery-waves.md).
 
 The current stable rusqlite 0.40.2 and libsqlite3-sys 0.38.2 releases bundle SQLite 3.53.2. The current stable SQLite patch on 2026-09-20 is 3.53.4. Sigy uses a Cargo path patch to keep the stable Rust binding and compile the current official SQLite engine.
 

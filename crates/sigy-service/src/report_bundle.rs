@@ -408,13 +408,11 @@ fn write_bundle(
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     write_private_file(&destination.join(MANIFEST_FILE), &manifest_bytes)?;
-    #[cfg(unix)]
-    {
-        if destination.join("media").is_dir() {
-            sync_dir(&destination.join("media"))?;
-        }
-        sync_dir(destination)?;
+    if destination.join("media").is_dir() {
+        crate::library::sync_dir(&destination.join("media"))?;
     }
+    crate::library::sync_dir(destination)?;
+    crate::library::sync_parent_dir(destination)?;
     Ok(manifest)
 }
 
@@ -928,11 +926,4 @@ fn hash_file(path: &Path, max_bytes: u64) -> Result<(u64, String)> {
         hasher.update(&buf[..read]);
     }
     Ok((total, hex(&hasher.finalize())))
-}
-
-#[cfg(unix)]
-fn sync_dir(path: &Path) -> Result<()> {
-    let dir = File::open(path)?;
-    dir.sync_all()?;
-    Ok(())
 }

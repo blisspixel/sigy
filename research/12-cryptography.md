@@ -1,6 +1,6 @@
 # Historical and modern cryptography
 
-Reviewed: 2026-09-22. Status: research and proposed contracts for future roadmap stages 11 and 12. No cryptographic implementation or provider has been selected.
+Reviewed: 2026-09-22 (supplemented 2026-12-15 by [52. Post-quantum and modern encryption (Dec 2026)](52-post-quantum-and-modern-encryption-2026.md)). Status: research and proposed contracts for future roadmap stages 11 and 12. No cryptographic implementation or provider has been selected.
 
 ## Confirmed intent
 

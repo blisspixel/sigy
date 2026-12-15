@@ -1,6 +1,6 @@
 # Sigy research and design
 
-Last updated: 2026-10-03
+Last updated: 2026-12-15
 
 Status: research-backed product contract. Implementation has begun with a [Rust foundation decision](../decisions/0001-rust-foundation.md); [active work](../development/progress.md) records verified behavior and remaining qualification.
 
@@ -34,7 +34,7 @@ These come directly from the product discussion. Changes require revisiting the 
 | C-05 | Multiple simultaneous recording streams and organized analysis of public sources are central capabilities. |
 | C-06 | Meshtastic/LoRa and SDR hardware, including HackRF Pro, are planned for later physical testing. |
 | C-07 | Topic-oriented requests should drive discovery, collection, and insight generation. Regional music discovery is a desired use case. |
-| C-08 | Future native or web clients should remain possible. Their implementation is undecided. |
+| C-08 | True native macOS, Linux, and Windows desktop applications (with native light mode and dark mode) are confirmed alongside the CLI and TUI, sharing one service authority on the same machine and across qualified remote/scaled hosts. Web wrappers and browser-engine shells (Electron, Tauri, WebView) are explicitly excluded. |
 | C-09 | Deep research and full planning precede language and stack selection. Python is excluded. |
 | C-10 | Reliability, correctness, maintainability, and careful engineering take priority over quick implementation. |
 | C-11 | Monitors may discover and adjust stations automatically within user-defined source, time, and resource limits. |
@@ -72,7 +72,7 @@ These come directly from the product discussion. Changes require revisiting the 
 | C-43 | Local privacy, security and exceptional long-term dependability are explicit requirements: private bounded local diagnostics, no automatic analytics or diagnostic upload, protected necessary task/evidence state, resumable progress, defensive code, verified recovery and maintained portable contracts. Reliability and professional support claims require measured evidence, not institutional branding or an unproven service-life promise. |
 | C-44 | Architecture must preserve useful personal-machine/server operation while allowing growth to large deployments through measured admission, explicit ownership and stable execution/evidence contracts. Scale claims require workload and recovery evidence; distributed infrastructure is not required for the local baseline. |
 | C-45 | Humans and agents of different backgrounds can request qualified translation targets beyond English. Preserve source scripts, target identity and directed-pair provenance. Unknown, constructed or hypothetical representations remain investigable without invented language, origin or meaning. |
-| C-46 | The CLI and TUI must be exceptionally usable: a fuller-screen retro-futuristic signal desk, typed or selectable worldwide countries/territories and major cities independent of cached stations, combined filters and linked geography, dependable radio lists with bounded validation/recovery, and an integrated DVR-to-evidence journey. Preserve equivalent keyboard/plain-text operations. Native applications may follow later; browser delivery is not required. |
+| C-46 | The CLI and TUI must be exceptionally usable: a fuller-screen retro-futuristic signal desk, typed or selectable worldwide countries/territories and major cities independent of cached stations, combined filters and linked geography, dependable radio lists with bounded validation/recovery, and an integrated DVR-to-evidence journey. Preserve equivalent keyboard/plain-text operations. True native desktop applications on macOS, Linux, and Windows (with native light and dark mode, no web or WebView wrappers) share the same service operations alongside CLI and TUI on the same machine. |
 | C-47 | Storage and transcript/insight analysis must have a measured growth path across Pi-class always-on hosts, gaming machines, explicitly configured large local/NAS libraries and reproducible infrastructure deployments. A stated 2 TB or 20 TB capacity is a target scenario, not qualified hardware, throughput or durability. Preserve a useful local installation and finite authority throughout. |
 | C-48 | Research Open Knowledge Format, linked Markdown/wiki views, graph and temporal knowledge, and complementary agent-memory roles for durable scalable context. Keep exact original evidence and revisions, task state, interpretation and procedure/policy authority distinct. The request does not select a memory framework, graph database or multiple physical stores. |
 | C-49 | Later curiosity-driven investigations should combine exact multilingual radio/podcast claim trails with a playful, rigorous strange-signal and SETI archive/watch experience. Preserve observations, attributed claims, competing explanations and unknowns; reuse finite service authority. Specific features remain proposed and add no first-release obligation. |

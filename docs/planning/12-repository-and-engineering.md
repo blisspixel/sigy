@@ -58,7 +58,7 @@ The dependency direction is executable composition to service/core, and service 
 
 A future client-only package or shared protocol package should be extracted when a real second client or build constraint needs it. Native dependencies and third-party workers use explicit versioned contracts; an unstable Rust dynamic-library ABI is not the extension contract. High-rate sample transport and low-rate control need separate resource and timing designs. [Architecture](02-architecture-and-data.md), [extension contracts](08-signal-extensions-and-workbench.md).
 
-Rust is the selected implementation language. The Go comparison remains historical context in the trade study. Future native and web clients are separate interfaces to the service; their frameworks remain undecided.
+Rust is the selected implementation language. The Go comparison remains historical context in the trade study. True native macOS, Linux, and Windows desktop applications (no web or WebView wrappers) are separate interfaces to the shared service through a dedicated `sigy-client` protocol layer, evaluated under D-45.
 
 ## 3. Provisional stack profile
 

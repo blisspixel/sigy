@@ -192,6 +192,52 @@ pub(crate) fn check_socket_path(path: &Path) -> Result<()> {
         })
 }
 
+/// Persist directory entry updates (create, rename, unlink) on Unix filesystems.
+///
+/// On Unix, opening a directory handle read-only and calling `File::sync_all()` issues
+/// `fsync(dir_fd)` with zero unsafe code. On Windows, unprivileged directory handles
+/// cannot be passed to `FlushFileBuffers`; file durability relies on writable file
+/// `sync_all()` calls and SQLite `WAL` + `synchronous=FULL` (see Decision 0134).
+pub(crate) fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        File::open(path)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        if !fs::symlink_metadata(path)?.is_dir() {
+            return Err(Error::InvalidInput("sync target is not a directory"));
+        }
+    }
+    Ok(())
+}
+
+/// Persist the parent directory of `path` after a create, rename, or unlink boundary.
+pub(crate) fn sync_parent_dir(path: &Path) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn sync_dir_and_parent_dir_succeed_on_real_paths() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let child = dir.path().join("entry.dat");
+        fs::write(&child, b"durable")?;
+        sync_dir(dir.path())?;
+        sync_parent_dir(&child)?;
+        assert!(sync_dir(&dir.path().join("does-not-exist")).is_err());
+        Ok(())
+    }
+}
+
 #[cfg(all(test, unix))]
 mod unix_tests {
     use std::os::unix::fs::PermissionsExt;

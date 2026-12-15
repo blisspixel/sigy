@@ -85,7 +85,7 @@ The terminal comparison includes the same rotatable globe, day/night shading, ma
 
 Do not assume a single binary means a dependency-free installation. Codecs, drivers, certificates, model assets, and accelerator libraries still need an operational plan. Do not introduce an application-language hybrid unless a specific measured benefit outweighs extra interfaces and release work.
 
-Future web or native clients do not require choosing their framework now. Keep the service interface and domain model independent so those clients can be evaluated when their requirements are known.
+True native macOS, Linux, and Windows desktop clients (excluding Electron, Tauri, WebView, and browser wrappers) are evaluated in their own dedicated decision gate (D-45) over the shared service protocol. Keep the service interface and domain model independent of any UI toolkit.
 
 ## 7. Selection record and remaining qualification
 

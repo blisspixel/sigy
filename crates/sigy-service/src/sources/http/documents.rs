@@ -298,6 +298,91 @@ impl HttpAcquirer {
         .await;
         body.map_err(|_| Error::Acquisition("publisher text deadline"))?
     }
+
+    /// Reads one bounded, identity-encoded HTTP document through the shared
+    /// direct-connection-only boundary (`no_proxy`, checked DNS, offline `WebPKI` roots,
+    /// explicit redirect policy, no retries).
+    ///
+    /// # Errors
+    /// Fails closed on capacity, destination/redirect policy, disallowed content type,
+    /// non-identity content encoding, empty body, byte ceiling, or deadline.
+    pub async fn fetch_bounded(
+        &self,
+        source: &HttpSource,
+        accept: &'static str,
+        allowed_types: &[&str],
+        limits: AcquisitionLimits,
+    ) -> Result<Vec<u8>> {
+        let _slot = self
+            .attempts
+            .try_acquire()
+            .map_err(|_| Error::Acquisition("capacity reached"))?;
+        let maximum = usize::try_from(limits.bytes)
+            .map_err(|_| Error::InvalidInput("document byte ceiling"))?;
+        let deadline = Instant::now() + limits.duration;
+        timeout_at(deadline, async {
+            let (mut response, _) = self
+                .open(
+                    source,
+                    limits,
+                    deadline,
+                    accept,
+                    super::AcceptEncoding::Identity,
+                    crate::sources::icy::MetadataPolicy::Off,
+                )
+                .await?;
+            for encoding in response
+                .headers()
+                .get_all(reqwest::header::CONTENT_ENCODING)
+            {
+                if !encoding.as_bytes().eq_ignore_ascii_case(b"identity") {
+                    return Err(Error::Acquisition("encoded document is unsupported"));
+                }
+            }
+            if !allowed_types.is_empty() {
+                let types = response.headers().get_all(reqwest::header::CONTENT_TYPE);
+                if types.iter().count() != 1 {
+                    return Err(Error::Acquisition("missing or ambiguous document type"));
+                }
+                let mime = types
+                    .iter()
+                    .next()
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.split(';').next())
+                    .map(str::trim)
+                    .ok_or(Error::Acquisition("invalid document content type"))?;
+                if !allowed_types
+                    .iter()
+                    .any(|allowed| mime.eq_ignore_ascii_case(allowed))
+                {
+                    return Err(Error::Acquisition("unexpected document content type"));
+                }
+            }
+            if response
+                .content_length()
+                .is_some_and(|declared| declared > limits.bytes)
+            {
+                return Err(Error::Acquisition("document size limit"));
+            }
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .map_err(|_| Error::Acquisition("document body interrupted"))?
+            {
+                if chunk.len() > maximum.saturating_sub(bytes.len()) {
+                    return Err(Error::Acquisition("document size limit"));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if bytes.is_empty() {
+                return Err(Error::Acquisition("empty document"));
+            }
+            Ok(bytes)
+        })
+        .await
+        .map_err(|_| Error::Acquisition("document deadline"))?
+    }
 }
 
 async fn read_publisher_text(

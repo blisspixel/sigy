@@ -1,6 +1,6 @@
 # Intent
 
-Last updated: 2026-10-03
+Last updated: 2026-12-15
 
 Sigy's purpose is practical signals intelligence for everyday people: a broad, approachable, enjoyable toolkit for discovering signals and turning observations into understanding.
 
@@ -73,7 +73,7 @@ Users must be able to follow findings back to retained originals, inspect altern
 - Source and transform contracts must extend to new inputs and non-audio observations such as IQ, packets, telemetry, and timed symbols.
 - Morse support and an extensible historical cipher workbench, including a visual Enigma experience, are planned product capabilities.
 - Modern authenticated encryption and post-quantum cryptography using supplied keys are also planned, with separate operational key handling from historical demonstrations.
-- Future native and web clients remain possible through stable application interfaces.
+- True native desktop applications for macOS, Linux, and Windows (supporting native system light mode and dark mode) are confirmed scope alongside the CLI and TUI. Web wrappers and browser-engine shells (Electron, Tauri, WebView) are explicitly excluded. CLI, TUI, and native desktop clients share the exact same persistent service on the same machine and across qualified remote or multi-node deployments.
 - Apache License 2.0 is the project license. Preserve required third-party licenses and notices.
 - The product is intended for lawful use with appropriate source/device permissions. The README must state user responsibilities and the applicable warranty/liability terms without claiming that a disclaimer establishes legal authorization.
 
@@ -103,7 +103,7 @@ A user installs Sigy, finds a station, listens, starts several recordings, enabl
 
 The same product remains manageable on a small always-on host, benefits from a capable desktop, and can accept hardware sources later without rebuilding its storage, job lifecycle, or evidence model. The 2026-10-02 clarification requires architecture that can grow to large deployments through measured resource admission, stable evidence identities and explicit ownership. It establishes no current capacity claim or requirement for a distributed installation.
 
-The terminal explorer should use the available screen deliberately and feel like an expressive, modern instrument with a retro-futuristic character inspired by late-1980s computing, WarGames and hands-on radio desks. Its sense of power comes from useful worldwide discovery, simultaneous source work, precise DVR control and insights traceable to originals. Country and major-city selection remains available even when the station cache is empty; coverage limits and useful fallbacks stay visible. Dependable radio lists, bounded validation/recovery, linked search/filter/map views and exceptional keyboard interaction belong to the intended CLI/TUI experience. Later native applications remain possible; the current product does not require a browser. [Terminal experience](docs/design/terminal-experience.md) defines the visual direction and DVR work without weakening source or resource authority.
+The terminal explorer should use the available screen deliberately and feel like an expressive, modern instrument with a retro-futuristic character inspired by late-1980s computing, WarGames and hands-on radio desks. Its sense of power comes from useful worldwide discovery, simultaneous source work, precise DVR control and insights traceable to originals. Country and major-city selection remains available even when the station cache is empty; coverage limits and useful fallbacks stay visible. Dependable radio lists, bounded validation/recovery, linked search/filter/map views and exceptional keyboard interaction belong to the intended CLI/TUI experience. True native desktop applications for macOS, Linux, and Windows (with native light mode and dark mode, and no web or WebView wrappers) extend the same service alongside the CLI and TUI on the same machine and across qualified scaled deployments. [Terminal experience](docs/design/terminal-experience.md) defines the visual direction and DVR work without weakening source or resource authority.
 
 Unfamiliar, constructed or hypothetical languages and symbol systems remain eligible for investigation. Preserve observations, candidate representations, competing interpretations and supplied context without inventing origin or meaning. Physical instrumentation, analytical research and artistic attention inform a coherent instrument whose usefulness and beauty come from actual evidence. The [reliability and scale plan](docs/development/reliability-and-scale.md) makes the next increments reviewable.
 

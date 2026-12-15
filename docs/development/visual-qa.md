@@ -56,7 +56,7 @@ The README first screen has a separate command:
 cargo readme-hero
 ```
 
-It draws one 100 by 32 globe frame and overwrites `docs/images/hero-dark.png` and `docs/images/hero-light.png`. The frame is synthetic: a connected service, a selected station, and a listen in progress. Light and dark are two ANSI palettes of the same cells. The rasterizer is in the test module and uses a public-domain 8 by 8 font plus procedural braille. It does not call the private cell rasterizer. [Image provenance](interface-images.md) records the station, clock, and palette. This command is not part of `cargo verify` and does not qualify native terminal fidelity.
+It draws one 100 by 32 globe frame and overwrites `docs/images/hero-dark.png` on the dark terminal palette. The frame is synthetic: a connected service, a selected station, and a listen in progress. The rasterizer is in the test module and uses a public-domain 8 by 8 font plus procedural braille. It does not call the private cell rasterizer. [Image provenance](interface-images.md) records the station, clock, and palette. This command is not part of `cargo verify` and does not qualify native terminal fidelity.
 
 Optional globe motion has a separate bounded offline measurement:
 

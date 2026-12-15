@@ -415,9 +415,12 @@ async fn untrusted_tls_certificate_cannot_deliver_an_audio_body() -> TestResult 
     let certificate =
         CertificateDer::from(include_bytes!("fixtures/tls/untrusted-cert.der").to_vec());
     let key = PrivatePkcs8KeyDer::from(include_bytes!("fixtures/tls/fixture-key.der").to_vec());
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], key.into())?;
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![certificate], key.into())?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
     let source = HttpSource::new(

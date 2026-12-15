@@ -32,7 +32,7 @@ jobs:
             || grep -F "## ${version} (" CHANGELOG.md \
             || grep -Fx "## ${version}" CHANGELOG.md
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
@@ -67,7 +67,7 @@ jobs:
             || grep -F "## ${version} (" CHANGELOG.md \
             || grep -Fx "## ${version}" CHANGELOG.md
       - name: Install the pinned toolchain
-        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: 1.100.1
           components: clippy, rustfmt
@@ -111,6 +111,12 @@ jobs:
           cargo test --locked -p sigy --bin sigy diagnostics::tests -- --test-threads=2
           cargo test --locked -p sigy --bin sigy report::tests -- --test-threads=2
           cargo test --locked -p sigy --test tasks_cli -- --test-threads=1
+          cargo test --locked -p sigy-service --lib library::sync_tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib backup::tests::release_schema_v59 -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::durability_tests -- --test-threads=2
+          cargo test --locked -p sigy-service --test http_acquisition environment_proxies_cannot_redirect_an_attempt -- --test-threads=1
+          cargo test --locked -p sigy --bin sigy update::release::tests -- --test-threads=2
+          cargo test --package sigy --test journey --locked -- --test-threads=2
           cargo clippy --manifest-path research/experiments/language-scorer/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path research/experiments/language-scorer/Cargo.toml --locked -- --test-threads=2
       - name: Prepare the disposable Linux user manager
