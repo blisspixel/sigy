@@ -221,7 +221,7 @@ pub(crate) fn checked_directory(directory: &Path, create: bool) -> Result<PathBu
             builder.mode(0o700);
         }
         match builder.create(&path) {
-            Ok(()) => (),
+            Ok(()) => crate::library::sync_parent_dir(&path)?,
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (),
             Err(error) => return Err(error.into()),
         }
@@ -264,8 +264,7 @@ pub(crate) fn delete(library: &mut Library, id: &str, pruning: bool) -> Result<(
             }
         }
     }
-    #[cfg(unix)]
-    sync_directory(&media)?;
+    crate::library::sync_dir(&media)?;
     library.store_mut().finish_delete(id)
 }
 
@@ -304,8 +303,7 @@ pub(crate) fn release_segments_at(library: &mut Library, now: i64, pressure: boo
             Err(error) => return Err(error.into()),
         }
     }
-    #[cfg(unix)]
-    sync_directory(&media)?;
+    crate::library::sync_dir(&media)?;
     library.store_mut().mark_segment_released(&release)?;
     Ok(true)
 }
@@ -320,12 +318,6 @@ pub(crate) fn recover_deletions(library: &mut Library) -> Result<()> {
             delete(library, &id, false)?;
         }
     }
-}
-
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<()> {
-    fs::File::open(path)?.sync_all()?;
-    Ok(())
 }
 
 /// How one capture reads its source. HLS captures stay one published file.
@@ -435,8 +427,7 @@ async fn single_file(
     }
     // The exclusive library lock and generated key make this a single publisher.
     tokio::fs::rename(&part, &destination).await?;
-    #[cfg(unix)]
-    sync_directory(&media)?;
+    crate::library::sync_dir(&media)?;
     Ok(Publication {
         bytes: receipt.bytes,
         sha256: hex(&digest.finalize()),

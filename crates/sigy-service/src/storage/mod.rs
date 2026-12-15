@@ -31,6 +31,8 @@ pub(crate) mod corrections;
 mod cue_media;
 mod deadline;
 pub(crate) mod directory_policy;
+#[cfg(test)]
+mod durability_tests;
 pub(crate) mod findings;
 pub(crate) mod interests;
 pub(crate) mod job_pool;

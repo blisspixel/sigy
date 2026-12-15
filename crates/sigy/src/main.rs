@@ -235,14 +235,20 @@ enum Command {
         #[arg(long)]
         export_support: Option<PathBuf>,
     },
-    /// Check or install the latest main commit from GitHub. This does not use a library.
+    /// Check or install updates. Source checkouts follow main; `--release` inspects verified releases.
     Update {
-        /// Report whether a newer commit exists and do not install it.
+        /// Report whether a newer commit or release exists and do not install it.
         #[arg(long)]
         check: bool,
         /// Inspect the last recorded update outcome without fetching or building.
-        #[arg(long, conflicts_with = "check")]
+        #[arg(long, conflicts_with_all = ["check", "release", "yes"])]
         status: bool,
+        /// Inspect or verify a published GitHub release instead of building from git main.
+        #[arg(long)]
+        release: bool,
+        /// Confirm release installation without an interactive prompt (requires --release).
+        #[arg(long, requires = "release", conflicts_with = "check")]
+        yes: bool,
     },
     /// Open the list explorer. Selection does not start audio, capture, refresh, or a click.
     Tui {
@@ -826,8 +832,24 @@ fn main() -> ExitCode {
             managed_exit = Some(code);
             return Ok(());
         }
-        if let Command::Update { check, status } = cli.command {
-            return update::run(check, status, cli.json);
+        if let Command::Update {
+            check,
+            status,
+            release,
+            yes,
+        } = cli.command
+        {
+            let mode = if status {
+                update::UpdateMode::Status
+            } else if release {
+                update::UpdateMode::Release {
+                    check_only: check,
+                    assume_yes: yes,
+                }
+            } else {
+                update::UpdateMode::Source { check_only: check }
+            };
+            return update::run(mode, cli.json);
         }
         if matches!(cli.command, Command::Mcp) {
             return mcp::serve(library_dir(&cli)?);

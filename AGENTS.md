@@ -56,7 +56,7 @@ Toolchain: pinned in [rust-toolchain.toml](rust-toolchain.toml) and `.github/wor
 - Unix CI compile and lint checks: `sh -n scripts/install.sh`, `cargo check --workspace --all-targets --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, plus the platform contract and delegated Linux fixtures named in `.github/workflows/verify.yml`.
 - Native media gate (required for recording, playback, or HTTP acquisition changes): `cargo verify-media` (single-threaded; uses `SIGY_TEST_FFMPEG` or `ffmpeg` on `PATH`).
 - Per-crate coverage gate (>= 80% line coverage per crate, no exclusions): `cargo verify-coverage` (requires `cargo-llvm-cov`, `llvm-tools`, and FFmpeg).
-- Offline visual gallery and README hero pair (not part of `cargo verify`): `cargo visual-qa`, `cargo readme-hero`.
+- Offline visual gallery and dark README hero (not part of `cargo verify`): `cargo visual-qa`, `cargo readme-hero`.
 
 ## Repository gates
 

@@ -107,6 +107,7 @@ Nothing yet.
             "0.1.0-dev.20261203",
             "0.1.0-dev.20261207",
             "0.1.0-dev.20261208",
+            "0.1.0-dev.20261215",
         ] {
             assert!(
                 heading_present(&changelog, version),

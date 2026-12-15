@@ -13,6 +13,7 @@ const BUILT_FROM: Option<&str> = option_env!("SIGY_GIT_COMMIT");
 
 mod lock;
 mod receipt;
+mod release;
 mod windows;
 
 #[cfg(all(test, windows))]
@@ -441,14 +442,22 @@ fn check_checkout_error(message: String) -> Box<dyn std::error::Error> {
     }
 }
 
-pub(crate) fn run(
-    check_only: bool,
-    status_only: bool,
-    json: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if status_only {
-        return receipt::status(json);
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UpdateMode {
+    Status,
+    Source { check_only: bool },
+    Release { check_only: bool, assume_yes: bool },
+}
+
+pub(crate) fn run(mode: UpdateMode, json: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let check_only = match mode {
+        UpdateMode::Status => return receipt::status(json),
+        UpdateMode::Release {
+            check_only,
+            assume_yes,
+        } => return release::run_cli(check_only, assume_yes, json),
+        UpdateMode::Source { check_only } => check_only,
+    };
     let home = sigy_service::layout::home_dir().map_err(str::to_owned)?;
     let metadata = sigy_service::layout::process_places(&home).state_dir;
     fs::create_dir_all(&metadata)?;

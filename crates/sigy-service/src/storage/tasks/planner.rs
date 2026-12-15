@@ -52,7 +52,7 @@ pub(in crate::storage) fn migrate_059(tx: &Transaction<'_>) -> Result<()> {
 
 /// Idempotent v59 -> v58 downgrade for migration/rollback tests.
 #[cfg(test)]
-pub(in crate::storage) fn revert_059_for_tests(connection: &Connection) -> Result<()> {
+pub(crate) fn revert_059_for_tests(connection: &Connection) -> Result<()> {
     let has_plans: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'task_plans')",
         [],
