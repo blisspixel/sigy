@@ -461,7 +461,7 @@ async fn decode(
     expected_samples: u64,
     signal: &mut watch::Receiver<bool>,
 ) -> Result<Stage<Vec<u8>>> {
-    let Ok(group) = contained(decoder_options(plan.decoder_limits)) else {
+    let Ok(group) = contained(&decoder_options(plan.decoder_limits)) else {
         return Ok(stop_with(LimitsUnavailable));
     };
     let Ok(file) = File::open(input) else {
@@ -563,7 +563,7 @@ async fn recognize(
     }
     let limits = plan.spec.limits;
     let Ok(group) = contained(
-        ProcessGroupOptions::default()
+        &ProcessGroupOptions::default()
             .max_processes(limits.processes)
             .max_memory(limits.memory_bytes)
             .cpu_quota(f64::from(limits.cpu_rate)),

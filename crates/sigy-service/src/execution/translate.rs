@@ -217,7 +217,7 @@ async fn translate_cue(
         return Ok(Some(untranslated(cue.ordinal, "translator-failed")));
     }
     let Ok(group) = contained(
-        ProcessGroupOptions::default()
+        &ProcessGroupOptions::default()
             .max_processes(limits.processes)
             .max_memory(limits.memory_bytes)
             .cpu_quota(f64::from(limits.cpu_rate)),

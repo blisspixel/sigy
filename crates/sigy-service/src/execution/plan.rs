@@ -188,7 +188,7 @@ async fn invoke_worker(
         .max_processes(plan.spec.limits.processes)
         .max_memory(plan.spec.limits.memory_bytes)
         .cpu_quota(f64::from(plan.spec.limits.cpu_rate));
-    let group = contained(options)?;
+    let group = contained(&options)?;
     let Ok(mut child) = group.spawn(command) else {
         let _ = drain(&group).await?;
         return Ok(PlanningResult::Failed("planner-spawn-failed"));
