@@ -4,6 +4,21 @@ Updated: 2026-12-15. Status: active implementation toward the first complete rel
 
 This record holds current state only. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-15 Wave 15.5 desktop quality pass, optional desktop install, and audit fixes
+
+Catalog schema stays v59 and local IPC stays v63. External spend remains USD 0. Recorded in [Decision 0142](../decisions/0142-desktop-qol-installer-and-audit.md). Source-only checkpoint heading: `0.1.0-dev.20261215.2`.
+
+- **Desktop favorites, help, copy, and empty states (`crates/sigy-desktop`, `sigy-client::set_favorite`):** Favorite and Unfavorite call `DirectoryOperation::SetFavorite` and then reload the current cached station page, including its cursor. `F1` opens a keyboard help overlay. Copy actions copy station UUIDs, stream origins, recording IDs, the ambient status line, and generated service-unit text. Loading, empty, and unselected station states use different sentences. The previous desktop search always requested the first page.
+- **Optional desktop install (`scripts/install.ps1`, `scripts/install.sh`):** The default install still builds only `sigy`. `SIGY_WITH_DESKTOP=1` also installs `sigy-desktop` with `cargo install --locked --force`. Neither script registers an operating-system service.
+- **Windows update helper isolation (`sigy::update::windows`):** The helper process starts with its working directory set to the update workspace. Installer tests set `LOCALAPPDATA` to the fixture so the helper cannot read or write the developer profile.
+- **Live typed-metadata coverage (`sigy-client` `wave15_typed_metadata_and_favorite_helpers_work_over_ipc`):** One disposable service creates a monitor, claim, and task, reads the typed metadata helpers, and checks that missing transcripts, findings, briefings, plans, and favorites fail closed.
+- **Docs:** `README.md`, `ROADMAP.md`, `CHANGELOG.md`, `docs/install.md`, `docs/usage.md`, `docs/development/binding-limits.md`, `docs/development/near-term-implementation.md`, and `docs/planning/05-delivery-and-decisions.md` match this wave. Open issues [#13](https://github.com/blisspixel/sigy/issues/13), [#14](https://github.com/blisspixel/sigy/issues/14), [#55](https://github.com/blisspixel/sigy/issues/55), and [#61](https://github.com/blisspixel/sigy/issues/61) stay open because they are later waves.
+
+Local Windows verification on this revision (Windows, Rust 1.100.1, `cargo-audit` 0.23.0):
+- `cargo verify` (rustfmt, warnings-denied Clippy across `sigy-xtask` and all 6 product workspace crates, full workspace tests including `sigy-xtask` 16+4+2, `sigy` 522 bin / 7 ignored + integration `archive_cli` 2, `cli` 13, `guidance` 2, `init` 9, `journey` 1, `mcp` 3, `mcp_output_schemas` 4, `panel` 3, `service` 33 / 23 ignored, `tasks_cli` 3, `sigy-client` 1 unit + 3 `multi_client`, `sigy-core` 39, `sigy-desktop` 14 lib + 1 bin + 1 live integration, `sigy-service` 849 lib / 3 ignored + `captures` 9, `http_acquisition` 17, `http_redirects` 5, `ledger` 10, `library` 4, `sources` 8 + 4 doc-tests, `sigy-test-recognizer` 4 `contracts`, workspace build, and locked `cargo audit --deny warnings` across all six lockfiles against 1,651 advisories): passed in 16m31s with 0 warnings and 0 advisories.
+- `cargo verify-media`, `cargo visual-qa`, and `cargo verify-coverage` remain unrun on this revision. This wave does not change recording, playback decode, HTTP acquisition, or the terminal gallery.
+- Hosted Windows `cargo verify`, Ubuntu 26.04, and macOS CI run on the PR before merging. No roadmap stage exit is claimed.
+
 ## 2026-12-15 Wave 15 native desktop full workspace parity, IPC v63 bug fixes, and OS service lifecycle templates
 
 Catalog schema stays v59 and local IPC stays v63. External spend remains USD 0. Recorded in [Decision 0141](../decisions/0141-desktop-workspace-parity-and-service-lifecycle.md).

@@ -245,6 +245,45 @@ async fn desktop_coexists_with_cli_and_tui_renders_all_themes_and_detaches_clean
     service.stop().await
 }
 
+async fn exercise_pause_archive_and_missing_reads(app: &mut DesktopApp) -> TestResult {
+    app.model_mut().pause_active_playback();
+    app.model_mut().reader.archive_term = "festival".into();
+    app.model_mut().queue_archive_search();
+    app.model_mut()
+        .pending_commands
+        .push(sigy_desktop::state::DesktopCommand::RefreshDiagnostics { limit: 16 });
+    pump_until("archive-and-pause", app, |a| {
+        a.model().reader.archive_page.is_some()
+            && a.model()
+                .active_playback()
+                .is_some_and(|p| p.state == "paused")
+    })
+    .await?;
+    app.model_mut().reader.transcript_id_input = "missing-pin".into();
+    app.model_mut().queue_load_transcript();
+    pump_until("missing-transcript-error", app, |a| {
+        a.model().last_error.is_some()
+    })
+    .await?;
+    app.model_mut().last_error = None;
+    app.model_mut().queue_compare_revisions();
+    pump_until("missing-diff-error", app, |a| {
+        a.model().last_error.is_some()
+    })
+    .await?;
+    app.model_mut().last_error = None;
+    app.model_mut()
+        .pending_commands
+        .push(sigy_desktop::state::DesktopCommand::InspectTaskPlan {
+            plan_id: "missing-plan".into(),
+        });
+    pump_until("missing-plan-error", app, |a| {
+        a.model().last_error.is_some()
+    })
+    .await?;
+    Ok(())
+}
+
 async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestResult {
     pump_until("initial-connect", app, |a| {
         matches!(a.model().connection, ConnectionState::Connected { .. })
@@ -327,6 +366,7 @@ async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestR
     assert!(matches!(app.model().tasks.verified_bundle, Some(Err(_))));
     assert!(app.model().system.rendered_unit.is_some());
     assert!(app.model().ambient_tray_summary().contains("paid:$0.00"));
+    exercise_pause_archive_and_missing_reads(app).await?;
 
     // Headless render of populated live state across all 6 tabs and theme modes.
     let ctx = Context::default();

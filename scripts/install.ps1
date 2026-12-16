@@ -222,6 +222,12 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "cargo install failed with exit code $LASTEXITCODE"
     }
+    if ($env:SIGY_WITH_DESKTOP -eq "1") {
+        & cargo install --path crates/sigy-desktop --locked --force
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo install sigy-desktop failed with exit code $LASTEXITCODE"
+        }
+    }
 } finally {
     Set-Location -LiteralPath $root
     if (Test-Path -LiteralPath $staging) {
@@ -255,6 +261,11 @@ Write-Host "Check later with: sigy update --check"
 Write-Host "Install a newer main commit with: sigy update"
 Write-Host "Start with: sigy init --radio"
 Write-Host "Open the explorer with: sigy tui"
+if ($env:SIGY_WITH_DESKTOP -eq "1") {
+    Write-Host "Open the native desktop app with: sigy-desktop"
+} else {
+    Write-Host "Optional native desktop app: set SIGY_WITH_DESKTOP=1 and re-run this installer"
+}
 if (-not (Find-SigyCommand 'ffmpeg')) {
     Write-Host "Recording and playback need a trusted FFmpeg. This script does not download it."
 }

@@ -167,6 +167,7 @@ impl Fixture {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env_remove("GIT_CONFIG_COUNT")
             .env_remove("GIT_CONFIG_PARAMETERS")
+            .env("LOCALAPPDATA", base)
             .current_dir(self.directory.path())
             .stdout(fs::File::create(base.join("helper-stdout.txt"))?)
             .stderr(fs::File::create(base.join("helper-stderr.txt"))?);
@@ -379,6 +380,8 @@ fn prepare_supersession(fixture: &Fixture) -> Result<(OwnedChild, String, PathBu
     let parent = OwnedChild::from(
         Command::new("powershell")
             .args(["-NoProfile", "-Command", "Start-Sleep -Seconds 30"])
+            .env("LOCALAPPDATA", fixture.directory.path())
+            .current_dir(fixture.directory.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?,
@@ -426,6 +429,8 @@ fn direct_installer_command(fixture: &Fixture, metadata: &Path) -> Result<Comman
             ),
         )
         .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home)
+        .current_dir(home)
         .env("SIGY_SRC", &fixture.source)
         .env("GIT_CONFIG_GLOBAL", gitconfig)
         .env("GIT_CONFIG_NOSYSTEM", "1")

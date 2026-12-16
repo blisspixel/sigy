@@ -70,6 +70,7 @@ pub(super) fn install(source: &Path, commit: &str, operation: &str) -> Result<()
         .arg("-Config")
         .arg(&config)
         .env("CARGO_HOME", cargo_home()?)
+        .current_dir(work)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

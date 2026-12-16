@@ -22,19 +22,27 @@ struct Args {
     theme: String,
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args = Args::parse();
+fn parse_launch_config(args: Args) -> Result<(PathBuf, ThemeMode), String> {
     let data_dir = resolve_data_dir(args.data_dir)?;
-    let theme_mode = ThemeMode::parse_flag(&args.theme)
-        .ok_or("invalid --theme (use system, light, dark, hc-light, or hc-dark)")?;
+    let theme_mode = ThemeMode::parse_flag(&args.theme).ok_or_else(|| {
+        "invalid --theme (use system, light, dark, hc-light, or hc-dark)".to_owned()
+    })?;
+    Ok((data_dir, theme_mode))
+}
 
-    let options = NativeOptions {
+fn build_native_options() -> NativeOptions {
+    NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Sigy Desktop Workstation")
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([900.0, 600.0]),
         ..NativeOptions::default()
-    };
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let (data_dir, theme_mode) = parse_launch_config(Args::parse())?;
+    let options = build_native_options();
 
     eframe::run_native(
         "Sigy Desktop Workstation",
@@ -45,4 +53,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_config_parses_explicit_dir_and_rejects_bad_theme() {
+        let parsed = Args::try_parse_from([
+            "sigy-desktop",
+            "--data-dir",
+            "/tmp/sigy-demo",
+            "--theme",
+            "hc-dark",
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(args) = parsed {
+            assert_eq!(
+                parse_launch_config(args),
+                Ok((PathBuf::from("/tmp/sigy-demo"), ThemeMode::HighContrastDark))
+            );
+        }
+
+        let bad = Args {
+            data_dir: Some(PathBuf::from("/tmp/sigy-demo")),
+            theme: "neon-invalid".into(),
+        };
+        assert!(parse_launch_config(bad).is_err());
+
+        let options = build_native_options();
+        assert_eq!(
+            options.viewport.title.as_deref(),
+            Some("Sigy Desktop Workstation")
+        );
+    }
 }

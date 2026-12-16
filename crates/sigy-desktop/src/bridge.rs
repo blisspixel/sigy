@@ -144,8 +144,9 @@ async fn execute_command(
         DesktopCommand::SearchStations {
             filter,
             favorites_only,
+            after,
         } => match client
-            .search_stations(filter, favorites_only, None, STATION_PAGE_LIMIT)
+            .search_stations(filter, favorites_only, after, STATION_PAGE_LIMIT)
             .await
         {
             Ok(page) => emit(
@@ -155,6 +156,20 @@ async fn execute_command(
             ),
             Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
         },
+        DesktopCommand::SetFavorite { id, favorite } => {
+            match client.set_favorite(id.clone(), favorite).await {
+                Ok(()) => emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::Notice(if favorite {
+                        format!("Saved station {id} to favorites.")
+                    } else {
+                        format!("Removed station {id} from favorites.")
+                    }),
+                ),
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            }
+        }
         DesktopCommand::RefreshRecordings => {
             match client.list_recordings(None, RECORDING_PAGE_LIMIT).await {
                 Ok(page) => emit(
