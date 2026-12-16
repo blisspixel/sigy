@@ -5,7 +5,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
 };
 
 const REPOSITORY: &str = "https://github.com/blisspixel/sigy.git";
@@ -179,6 +179,10 @@ fn git_prefix(use_gh: bool) -> Vec<&'static str> {
         "-c",
         "http.followRedirects=false",
         "-c",
+        "http.sslVerify=true",
+        "-c",
+        "http.proxy=",
+        "-c",
         "protocol.version=2",
         "-c",
         "transfer.fsckObjects=true",
@@ -214,6 +218,20 @@ fn github_cli_authenticated() -> bool {
 }
 
 fn git(directory: Option<&Path>, args: &[&str], use_gh: bool) -> Result<String, String> {
+    let output = git_output(directory, args, use_gh)?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr);
+        let detail = detail.trim();
+        return Err(if detail.is_empty() {
+            "git failed".to_owned()
+        } else {
+            format!("git failed: {detail}")
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn git_output(directory: Option<&Path>, args: &[&str], use_gh: bool) -> Result<Output, String> {
     let git_tool = find_tool("git").map_err(|_| {
         "git is not available. Install Git and authenticate to https://github.com/blisspixel/sigy."
             .to_owned()
@@ -236,20 +254,31 @@ fn git(directory: Option<&Path>, args: &[&str], use_gh: bool) -> Result<String, 
         command.arg("-C").arg(directory);
     }
     command.args(args);
-    let output = command.output().map_err(|_| {
+    command.output().map_err(|_| {
         "git is not available. Install Git and authenticate to https://github.com/blisspixel/sigy."
             .to_owned()
-    })?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr);
-        let detail = detail.trim();
-        return Err(if detail.is_empty() {
-            "git failed".to_owned()
-        } else {
-            format!("git failed: {detail}")
-        });
+    })
+}
+
+/// Refuse a checkout whose local Git config can rewrite the fetch the origin URL check still accepts.
+fn refuse_network_rewriting_config(directory: &Path, use_gh: bool) -> Result<(), String> {
+    for pattern in ["^url\\..*\\.insteadof$", "^http\\.extraheader$"] {
+        let output = git_output(
+            Some(directory),
+            &["config", "--local", "--get-regexp", pattern],
+            use_gh,
+        )?;
+        if output.status.success() {
+            return Err(
+                "managed source git config rewrites network requests; remove url.*.insteadOf and http.extraheader"
+                    .into(),
+            );
+        }
+        if output.status.code() != Some(1) {
+            return Err("cannot inspect managed source git config".into());
+        }
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(())
 }
 
 fn ensure_checkout(directory: &Path, use_gh: bool) -> Result<(), String> {
@@ -257,7 +286,7 @@ fn ensure_checkout(directory: &Path, use_gh: bool) -> Result<(), String> {
         validate_managed_checkout(directory, use_gh)?;
         git(
             Some(directory),
-            &["fetch", "--depth", "1", REPOSITORY, "main"],
+            &["fetch", "--depth", "1", "--", REPOSITORY, "main"],
             use_gh,
         )?;
         git(
@@ -285,6 +314,7 @@ fn ensure_checkout(directory: &Path, use_gh: bool) -> Result<(), String> {
             "1",
             "--branch",
             "main",
+            "--",
             REPOSITORY,
             &directory.display().to_string(),
         ],
@@ -303,6 +333,7 @@ fn validate_managed_checkout(directory: &Path, use_gh: bool) -> Result<(), Strin
     if origin != REPOSITORY {
         return Err("managed source origin differs from the Sigy repository".into());
     }
+    refuse_network_rewriting_config(directory, use_gh)?;
     let changes = git(
         Some(directory),
         &["status", "--porcelain=v1", "--untracked-files=all"],
@@ -738,6 +769,10 @@ mod tests {
                 "-c",
                 "http.followRedirects=false",
                 "-c",
+                "http.sslVerify=true",
+                "-c",
+                "http.proxy=",
+                "-c",
                 "protocol.version=2",
                 "-c",
                 "transfer.fsckObjects=true",
@@ -762,6 +797,10 @@ mod tests {
                 },
                 "-c",
                 "http.followRedirects=false",
+                "-c",
+                "http.sslVerify=true",
+                "-c",
+                "http.proxy=",
                 "-c",
                 "protocol.version=2",
                 "-c",

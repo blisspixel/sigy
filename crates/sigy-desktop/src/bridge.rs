@@ -51,6 +51,7 @@ impl DesktopBridge {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let (event_floor_tx, event_floor_rx) = watch::channel(None::<u64>);
 
         let notify: Arc<dyn Fn() + Send + Sync> = match repaint_ctx {
             Some(ctx) => Arc::new(move || ctx.request_repaint()),
@@ -63,12 +64,14 @@ impl DesktopBridge {
             event_tx.clone(),
             Arc::clone(&notify),
             shutdown_rx.clone(),
+            event_floor_tx,
         ));
         runtime.spawn(run_event_loop(
             client.clone(),
             event_tx,
             notify,
             shutdown_rx,
+            event_floor_rx,
         ));
 
         Ok(Self {
@@ -87,8 +90,15 @@ impl DesktopBridge {
     }
 
     /// Non-blocking dispatch of one [`DesktopCommand`] to the background client worker.
-    pub fn send(&self, command: DesktopCommand) {
-        let _ = self.cmd_tx.try_send(command);
+    ///
+    /// # Errors
+    ///
+    /// Returns the command when the queue is full or the worker is gone so the UI can
+    /// clear a station load that would otherwise stay pending.
+    pub fn send(&self, command: DesktopCommand) -> std::result::Result<(), Box<DesktopCommand>> {
+        self.cmd_tx
+            .try_send(command)
+            .map_err(|err| Box::new(err.into_inner()))
     }
 
     /// Drain all pending [`BackendEvent`] messages ready for the UI frame without blocking.
@@ -117,6 +127,7 @@ async fn run_command_loop(
     event_tx: mpsc::Sender<BackendEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     mut shutdown: watch::Receiver<bool>,
+    event_floor_tx: watch::Sender<Option<u64>>,
 ) {
     loop {
         let command = tokio::select! {
@@ -126,7 +137,7 @@ async fn run_command_loop(
                 None => break,
             }
         };
-        execute_command(&client, command, &event_tx, &notify).await;
+        execute_command(&client, command, &event_tx, &notify, &event_floor_tx).await;
     }
 }
 
@@ -135,80 +146,38 @@ async fn execute_command(
     command: DesktopCommand,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
+    event_floor_tx: &watch::Sender<Option<u64>>,
 ) {
     match command {
         DesktopCommand::RefreshAll {
             filter,
             favorites_only,
-        } => refresh_all(client, filter, favorites_only, event_tx, notify).await,
-        DesktopCommand::SearchStations {
-            filter,
-            favorites_only,
-            after,
-        } => match client
-            .search_stations(filter, favorites_only, after, STATION_PAGE_LIMIT)
-            .await
-        {
-            Ok(page) => emit(
+            generation,
+        } => {
+            refresh_all(
+                client,
+                filter,
+                favorites_only,
+                generation,
                 event_tx,
                 notify,
-                BackendEvent::StationsLoaded(Box::new(page)),
-            ),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
-        },
-        DesktopCommand::SetFavorite { id, favorite } => {
-            match client.set_favorite(id.clone(), favorite).await {
-                Ok(()) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::Notice(if favorite {
-                        format!("Saved station {id} to favorites.")
-                    } else {
-                        format!("Removed station {id} from favorites.")
-                    }),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
-            }
+                event_floor_tx,
+            )
+            .await;
         }
-        DesktopCommand::RefreshRecordings => {
-            match client.list_recordings(None, RECORDING_PAGE_LIMIT).await {
-                Ok(page) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::RecordingsLoaded(Box::new(page)),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
-            }
+        DesktopCommand::SearchStations { .. }
+        | DesktopCommand::SetFavorite { .. }
+        | DesktopCommand::RefreshRecordings => {
+            execute_station_command(client, command, event_tx, notify).await;
         }
-        DesktopCommand::PlaybackAttach {
-            session_id,
-            recording_id,
-        } => emit_playback(
-            client.playback_attach(session_id, recording_id).await,
-            event_tx,
-            notify,
-        ),
-        DesktopCommand::PlaybackPause { session_id } => {
-            emit_playback(client.playback_pause(session_id).await, event_tx, notify);
+        DesktopCommand::PlaybackAttach { .. }
+        | DesktopCommand::PlaybackPause { .. }
+        | DesktopCommand::PlaybackSeek { .. }
+        | DesktopCommand::PlaybackLive { .. }
+        | DesktopCommand::PlaybackDetach { .. }
+        | DesktopCommand::RefreshPlaybackSessions => {
+            execute_playback_command(client, command, event_tx, notify).await;
         }
-        DesktopCommand::PlaybackSeek {
-            session_id,
-            seek_us,
-        } => emit_playback(
-            client.playback_seek(session_id, seek_us).await,
-            event_tx,
-            notify,
-        ),
-        DesktopCommand::PlaybackLive { session_id } => {
-            emit_playback(client.playback_live(session_id).await, event_tx, notify);
-        }
-        DesktopCommand::PlaybackDetach { session_id } => {
-            emit_playback(client.playback_detach(session_id).await, event_tx, notify);
-        }
-        DesktopCommand::RefreshPlaybackSessions => match client.playback_list_mine().await {
-            Ok(list) => emit(event_tx, notify, BackendEvent::PlaybackSessionsLoaded(list)),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
-        },
         DesktopCommand::LoadTranscript { .. }
         | DesktopCommand::SearchArchive { .. }
         | DesktopCommand::CompareRevisions { .. }
@@ -232,6 +201,133 @@ async fn execute_command(
     }
 }
 
+async fn execute_station_command(
+    client: &SigyClient,
+    command: DesktopCommand,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    match command {
+        DesktopCommand::SearchStations {
+            filter,
+            favorites_only,
+            after,
+            generation,
+        } => match client
+            .search_stations(filter, favorites_only, after, STATION_PAGE_LIMIT)
+            .await
+        {
+            Ok(page) => {
+                emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::StationsLoaded {
+                        page: Box::new(page),
+                        generation,
+                    },
+                )
+                .await;
+            }
+            Err(err) => {
+                emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::StationsFailed {
+                        message: err.to_string(),
+                        generation,
+                    },
+                )
+                .await;
+            }
+        },
+        DesktopCommand::SetFavorite { id, favorite } => {
+            match client.set_favorite(id.clone(), favorite).await {
+                Ok(()) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::Notice(if favorite {
+                            format!("Saved station {id} to favorites.")
+                        } else {
+                            format!("Removed station {id} from favorites.")
+                        }),
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+                }
+            }
+        }
+        DesktopCommand::RefreshRecordings => {
+            match client.list_recordings(None, RECORDING_PAGE_LIMIT).await {
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::RecordingsLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => {
+                    emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn execute_playback_command(
+    client: &SigyClient,
+    command: DesktopCommand,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    match command {
+        DesktopCommand::PlaybackAttach {
+            session_id,
+            recording_id,
+        } => {
+            emit_playback(
+                client.playback_attach(session_id, recording_id).await,
+                event_tx,
+                notify,
+            )
+            .await;
+        }
+        DesktopCommand::PlaybackPause { session_id } => {
+            emit_playback(client.playback_pause(session_id).await, event_tx, notify).await;
+        }
+        DesktopCommand::PlaybackSeek {
+            session_id,
+            seek_us,
+        } => {
+            emit_playback(
+                client.playback_seek(session_id, seek_us).await,
+                event_tx,
+                notify,
+            )
+            .await;
+        }
+        DesktopCommand::PlaybackLive { session_id } => {
+            emit_playback(client.playback_live(session_id).await, event_tx, notify).await;
+        }
+        DesktopCommand::PlaybackDetach { session_id } => {
+            emit_playback(client.playback_detach(session_id).await, event_tx, notify).await;
+        }
+        DesktopCommand::RefreshPlaybackSessions => match client.playback_list_mine().await {
+            Ok(list) => {
+                emit(event_tx, notify, BackendEvent::PlaybackSessionsLoaded(list)).await;
+            }
+            Err(err) => {
+                emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+            }
+        },
+        _ => {}
+    }
+}
+
 async fn execute_reader_command(
     client: &SigyClient,
     command: DesktopCommand,
@@ -243,38 +339,17 @@ async fn execute_reader_command(
             id,
             revision,
             target,
-        } => match client.transcript_cues(id.clone(), revision, None).await {
-            Ok(transcript) => {
-                let tr_rev = Some(transcript.transcript.revision);
-                let translation = client
-                    .translation_cues(id.clone(), tr_rev, None, target, None)
-                    .await
-                    .ok()
-                    .map(Box::new);
-                let dependencies = client
-                    .revision_dependencies(id, tr_rev)
-                    .await
-                    .ok()
-                    .map(Box::new);
+        } => load_transcript(client, id, revision, target, event_tx, notify).await,
+        DesktopCommand::SearchArchive { query } => match client.archive_search(query).await {
+            Ok(page) => {
                 emit(
                     event_tx,
                     notify,
-                    BackendEvent::TranscriptLoaded {
-                        transcript: Box::new(transcript),
-                        translation,
-                        dependencies,
-                    },
-                );
+                    BackendEvent::ArchiveSearchLoaded(Box::new(page)),
+                )
+                .await;
             }
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
-        },
-        DesktopCommand::SearchArchive { query } => match client.archive_search(query).await {
-            Ok(page) => emit(
-                event_tx,
-                notify,
-                BackendEvent::ArchiveSearchLoaded(Box::new(page)),
-            ),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
         },
         DesktopCommand::CompareRevisions {
             id,
@@ -292,23 +367,29 @@ async fn execute_reader_command(
             )
             .await
         {
-            Ok(diff) => emit(
-                event_tx,
-                notify,
-                BackendEvent::RevisionComparisonLoaded(Box::new(diff)),
-            ),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            Ok(diff) => {
+                emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::RevisionComparisonLoaded(Box::new(diff)),
+                )
+                .await;
+            }
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
         },
         DesktopCommand::LoadDependencies {
             id,
             transcript_revision,
         } => match client.revision_dependencies(id, transcript_revision).await {
-            Ok(deps) => emit(
-                event_tx,
-                notify,
-                BackendEvent::RevisionDependenciesLoaded(Box::new(deps)),
-            ),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            Ok(deps) => {
+                emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::RevisionDependenciesLoaded(Box::new(deps)),
+                )
+                .await;
+            }
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
         },
         _ => {}
     }
@@ -327,16 +408,21 @@ async fn execute_watch_command(
         DesktopCommand::InspectMonitor { id, from_ms, to_ms } => {
             match client.show_monitor(id.clone(), None).await {
                 Ok(MonitorPage::Monitor { monitor, .. }) => {
-                    let coverage = client
-                        .monitor_coverage(id.clone(), from_ms, to_ms)
-                        .await
-                        .ok()
-                        .map(Box::new);
-                    let matches = client
-                        .monitor_matches(id, from_ms, to_ms)
-                        .await
-                        .ok()
-                        .map(Box::new);
+                    let mut notes = Vec::new();
+                    let coverage = match client.monitor_coverage(id.clone(), from_ms, to_ms).await {
+                        Ok(page) => Some(Box::new(page)),
+                        Err(err) => {
+                            notes.push(format!("coverage: {err}"));
+                            None
+                        }
+                    };
+                    let matches = match client.monitor_matches(id, from_ms, to_ms).await {
+                        Ok(page) => Some(Box::new(page)),
+                        Err(err) => {
+                            notes.push(format!("matches: {err}"));
+                            None
+                        }
+                    };
                     emit(
                         event_tx,
                         notify,
@@ -345,39 +431,50 @@ async fn execute_watch_command(
                             coverage,
                             matches,
                         },
-                    );
+                    )
+                    .await;
+                    emit_partial_errors(event_tx, notify, notes).await;
                 }
-                Ok(_) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::Error("unexpected monitor page variant".into()),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+                Ok(_) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::Error("unexpected monitor page variant".into()),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
             }
         }
         DesktopCommand::LoadFinding { monitor, finding } => {
             match client.show_finding(monitor, finding).await {
-                Ok(page) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::FindingLoaded(Box::new(page)),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::FindingLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
             }
         }
         DesktopCommand::LoadBriefing { monitor, briefing } => {
             match client.show_briefing(monitor, briefing).await {
-                Ok(page) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::BriefingLoaded(Box::new(page)),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::BriefingLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
             }
         }
         DesktopCommand::InspectClaim { id } => match client.show_claim(id).await {
-            Ok(claim) => emit(event_tx, notify, BackendEvent::ClaimLoaded(Box::new(claim))),
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            Ok(claim) => emit(event_tx, notify, BackendEvent::ClaimLoaded(Box::new(claim))).await,
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
         },
         _ => {}
     }
@@ -395,7 +492,14 @@ async fn execute_tasks_and_system_command(
         }
         DesktopCommand::InspectTask { id } => match client.show_task(id.clone()).await {
             Ok(task) => {
-                let evidence = client.task_evidence(id).await.ok().flatten().map(Box::new);
+                let mut notes = Vec::new();
+                let evidence = match client.task_evidence(id).await {
+                    Ok(page) => page.map(Box::new),
+                    Err(err) => {
+                        notes.push(format!("evidence: {err}"));
+                        None
+                    }
+                };
                 emit(
                     event_tx,
                     notify,
@@ -403,18 +507,23 @@ async fn execute_tasks_and_system_command(
                         task: Box::new(task),
                         evidence,
                     },
-                );
+                )
+                .await;
+                emit_partial_errors(event_tx, notify, notes).await;
             }
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
         },
         DesktopCommand::InspectTaskPlan { plan_id } => {
             match client.task_plan_status(plan_id).await {
-                Ok(plan) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::TaskPlanLoaded(Box::new(plan)),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+                Ok(plan) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::TaskPlanLoaded(Box::new(plan)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
             }
         }
         DesktopCommand::VerifyReportBundle { path } => {
@@ -429,30 +538,34 @@ async fn execute_tasks_and_system_command(
                 event_tx,
                 notify,
                 BackendEvent::ReportBundleVerified(outcome),
-            );
+            )
+            .await;
         }
         DesktopCommand::RefreshDiagnostics { limit } => {
             match client.diagnostics_tail(Some(limit)).await {
-                Ok(page) => emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::DiagnosticsLoaded(Box::new(page)),
-                ),
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::DiagnosticsLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
             }
         }
         _ => {}
     }
 }
 
-fn emit_playback(
+async fn emit_playback(
     result: Result<sigy_client::PlaybackView>,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
 ) {
     match result {
-        Ok(view) => emit(event_tx, notify, BackendEvent::PlaybackUpdated(view)),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(view) => emit(event_tx, notify, BackendEvent::PlaybackUpdated(view)).await,
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
 }
 
@@ -460,17 +573,31 @@ async fn refresh_all(
     client: &SigyClient,
     filter: StationFilter,
     favorites_only: bool,
+    generation: u64,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
+    event_floor_tx: &watch::Sender<Option<u64>>,
 ) {
     match client.load_workspace_summary().await {
-        Ok(summary) => emit(
-            event_tx,
-            notify,
-            BackendEvent::WorkspaceLoaded(Box::new(summary)),
-        ),
+        Ok(summary) => {
+            let _ = event_floor_tx.send(Some(summary.event_cursor));
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::WorkspaceLoaded(Box::new(summary)),
+            )
+            .await;
+        }
         Err(err) => {
-            emit(event_tx, notify, BackendEvent::Error(err.to_string()));
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::StationsFailed {
+                    message: err.to_string(),
+                    generation,
+                },
+            )
+            .await;
             return;
         }
     }
@@ -478,30 +605,52 @@ async fn refresh_all(
         .search_stations(filter, favorites_only, None, STATION_PAGE_LIMIT)
         .await
     {
-        Ok(stations) => emit(
-            event_tx,
-            notify,
-            BackendEvent::StationsLoaded(Box::new(stations)),
-        ),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(stations) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::StationsLoaded {
+                    page: Box::new(stations),
+                    generation,
+                },
+            )
+            .await;
+        }
+        Err(err) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::StationsFailed {
+                    message: err.to_string(),
+                    generation,
+                },
+            )
+            .await;
+        }
     }
     match client.list_recordings(None, RECORDING_PAGE_LIMIT).await {
-        Ok(recordings) => emit(
-            event_tx,
-            notify,
-            BackendEvent::RecordingsLoaded(Box::new(recordings)),
-        ),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(recordings) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::RecordingsLoaded(Box::new(recordings)),
+            )
+            .await;
+        }
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
     refresh_monitors_and_claims(client, event_tx, notify).await;
     refresh_tasks_and_schedules(client, event_tx, notify).await;
     match client.diagnostics_tail(Some(DIAGNOSTICS_TAIL_LIMIT)).await {
-        Ok(diag) => emit(
-            event_tx,
-            notify,
-            BackendEvent::DiagnosticsLoaded(Box::new(diag)),
-        ),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(diag) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::DiagnosticsLoaded(Box::new(diag)),
+            )
+            .await;
+        }
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
 }
 
@@ -512,17 +661,17 @@ async fn refresh_monitors_and_claims(
 ) {
     match client.list_monitors().await {
         Ok(MonitorPage::List { ids }) => {
-            emit(event_tx, notify, BackendEvent::MonitorListLoaded(ids));
+            emit(event_tx, notify, BackendEvent::MonitorListLoaded(ids)).await;
         }
         Ok(_) => {}
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
     match client.list_claims().await {
         Ok(ClaimPage::List { ids }) => {
-            emit(event_tx, notify, BackendEvent::ClaimListLoaded(ids));
+            emit(event_tx, notify, BackendEvent::ClaimListLoaded(ids)).await;
         }
         Ok(_) => {}
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
 }
 
@@ -533,26 +682,32 @@ async fn refresh_tasks_and_schedules(
 ) {
     match client.list_tasks(None, TASK_PAGE_LIMIT).await {
         Ok(TaskPage::List { ids, .. }) => {
-            emit(event_tx, notify, BackendEvent::TaskListLoaded(ids));
+            emit(event_tx, notify, BackendEvent::TaskListLoaded(ids)).await;
         }
         Ok(_) => {}
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
     match client.list_planner_profiles().await {
-        Ok(profiles) => emit(
-            event_tx,
-            notify,
-            BackendEvent::PlannerProfilesLoaded(profiles),
-        ),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(profiles) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::PlannerProfilesLoaded(profiles),
+            )
+            .await;
+        }
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
     match client.list_schedules(None, SCHEDULE_PAGE_LIMIT).await {
-        Ok(schedules) => emit(
-            event_tx,
-            notify,
-            BackendEvent::SchedulesLoaded(Box::new(schedules)),
-        ),
-        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())),
+        Ok(schedules) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::SchedulesLoaded(Box::new(schedules)),
+            )
+            .await;
+        }
+        Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
 }
 
@@ -561,8 +716,25 @@ async fn run_event_loop(
     event_tx: mpsc::Sender<BackendEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     mut shutdown: watch::Receiver<bool>,
+    mut event_floor: watch::Receiver<Option<u64>>,
 ) {
-    let mut stream = client.event_stream(0);
+    let cursor = loop {
+        if *shutdown.borrow() {
+            return;
+        }
+        if let Some(cursor) = *event_floor.borrow() {
+            break cursor;
+        }
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            changed = event_floor.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+            }
+        }
+    };
+    let mut stream = client.event_stream(cursor);
     loop {
         if *shutdown.borrow() {
             break;
@@ -575,7 +747,7 @@ async fn run_event_loop(
             update,
             sigy_client::EventUpdate::Disconnected(_) | sigy_client::EventUpdate::ServiceStopping
         );
-        emit(&event_tx, &notify, BackendEvent::ServiceEvents(update));
+        emit(&event_tx, &notify, BackendEvent::ServiceEvents(update)).await;
         if is_disconnected {
             tokio::select! {
                 _ = shutdown.changed() => break,
@@ -585,12 +757,74 @@ async fn run_event_loop(
     }
 }
 
-fn emit(
+async fn emit(
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
     event: BackendEvent,
 ) {
-    if event_tx.try_send(event).is_ok() {
+    if event_tx.send(event).await.is_ok() {
         notify();
     }
+}
+
+async fn emit_partial_errors(
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+    notes: Vec<String>,
+) {
+    if notes.is_empty() {
+        return;
+    }
+    emit(event_tx, notify, BackendEvent::Error(notes.join("; "))).await;
+}
+
+async fn load_transcript(
+    client: &SigyClient,
+    id: String,
+    revision: Option<i64>,
+    target: Option<String>,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    let transcript = match client.transcript_cues(id.clone(), revision, None).await {
+        Ok(transcript) => transcript,
+        Err(err) => {
+            emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+            return;
+        }
+    };
+    let tr_rev = Some(transcript.transcript.revision);
+    let mut notes = Vec::new();
+    let translation = if target.is_some() {
+        match client
+            .translation_cues(id.clone(), tr_rev, None, target, None)
+            .await
+        {
+            Ok(page) => Some(Box::new(page)),
+            Err(err) => {
+                notes.push(format!("translation: {err}"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let dependencies = match client.revision_dependencies(id, tr_rev).await {
+        Ok(deps) => Some(Box::new(deps)),
+        Err(err) => {
+            notes.push(format!("dependencies: {err}"));
+            None
+        }
+    };
+    emit(
+        event_tx,
+        notify,
+        BackendEvent::TranscriptLoaded {
+            transcript: Box::new(transcript),
+            translation,
+            dependencies,
+        },
+    )
+    .await;
+    emit_partial_errors(event_tx, notify, notes).await;
 }

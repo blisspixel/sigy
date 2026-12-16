@@ -41,7 +41,7 @@ function Assert-Source {
     Remove-Item Env:GIT_ASKPASS -ErrorAction SilentlyContinue
     Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
     Remove-Item Env:GIT_EXEC_PATH -ErrorAction SilentlyContinue
-    $gitOpts = @('-c', 'core.abbrev=40', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=NUL', '-c', 'http.followRedirects=false', '-c', 'protocol.version=2', '-c', 'transfer.fsckObjects=true', '-c', 'credential.helper=')
+    $gitOpts = @('-c', 'core.abbrev=40', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=NUL', '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true', '-c', 'http.proxy=', '-c', 'protocol.version=2', '-c', 'transfer.fsckObjects=true', '-c', 'credential.helper=')
     $head = & git -C $scope.source @gitOpts rev-parse HEAD 2>$null
     if ($LASTEXITCODE -ne 0 -or [string]$head -cne $scope.commit) { throw 'source-commit-changed' }
     $origin = & git -C $scope.source @gitOpts config --local --get remote.origin.url 2>$null
@@ -96,10 +96,19 @@ try {
     $temporary = Join-Path $bin ('.sigy-update-' + $scope.operation + '.exe')
     $backup = Join-Path $bin ('.sigy-previous-' + $scope.operation + '.exe')
     [IO.File]::Copy($binary, $temporary, $false)
-    if (Test-Path -LiteralPath $target) { [IO.File]::Replace($temporary, $target, $backup) }
+    $hadTarget = Test-Path -LiteralPath $target
+    if ($hadTarget) { [IO.File]::Replace($temporary, $target, $backup) }
     else { [IO.File]::Move($temporary, $target) }
+    if ((Get-BinaryHash $target) -cne $expectedHash) {
+        $reason = 'published-binary-mismatch'
+        if ($hadTarget -and (Test-Path -LiteralPath $backup)) {
+            [IO.File]::Replace($backup, $target, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        }
+        throw 'published-binary-mismatch'
+    }
     $published = $true
-    if ((Get-BinaryHash $target) -cne $expectedHash) { throw 'published-binary-mismatch' }
     $reason = 'published-receipt-failed'
     [IO.File]::WriteAllText($scope.marker, "$($scope.commit)`n", $utf8)
     Write-Outcome 'succeeded' $null

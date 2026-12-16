@@ -20,9 +20,9 @@ unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_SSH_COMMAND GIT_ASKPASS SSH_ASK
 
 sigy_git() {
     if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
-        git -c core.abbrev=40 -c core.fsmonitor= -c core.hooksPath=/dev/null -c http.followRedirects=false -c protocol.version=2 -c transfer.fsckObjects=true -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
+        git -c core.abbrev=40 -c core.fsmonitor= -c core.hooksPath=/dev/null -c http.followRedirects=false -c http.sslVerify=true -c http.proxy= -c protocol.version=2 -c transfer.fsckObjects=true -c credential.helper= -c 'credential.helper=!gh auth git-credential' "$@"
     else
-        git -c core.abbrev=40 -c core.fsmonitor= -c core.hooksPath=/dev/null -c http.followRedirects=false -c protocol.version=2 -c transfer.fsckObjects=true -c credential.helper= "$@"
+        git -c core.abbrev=40 -c core.fsmonitor= -c core.hooksPath=/dev/null -c http.followRedirects=false -c http.sslVerify=true -c http.proxy= -c protocol.version=2 -c transfer.fsckObjects=true -c credential.helper= "$@"
     fi
 }
 
@@ -80,6 +80,23 @@ sigy_check_managed_source() {
         echo "Managed sigy source has local changes. Preserve them and use a clean source directory." >&2
         exit 1
     fi
+    sigy_refuse_network_rewrite
+}
+
+sigy_refuse_network_rewrite() {
+    for pattern in '^url\..*\.insteadof$' '^http\.extraheader$'
+    do
+        status=0
+        sigy_git -C "$root" config --local --get-regexp "$pattern" >/dev/null 2>&1 || status=$?
+        if [ "$status" -eq 0 ]; then
+            echo "Managed sigy source git config rewrites network requests." >&2
+            exit 1
+        fi
+        if [ "$status" -ne 1 ]; then
+            echo "Cannot inspect managed sigy source git config." >&2
+            exit 1
+        fi
+    done
 }
 
 if [ -n "${SIGY_SRC:-}" ]; then
@@ -117,10 +134,10 @@ if [ "$from_github" -eq 1 ] && [ -z "${SIGY_NO_FETCH:-}" ]; then
             echo "$root exists and is not a sigy checkout." >&2
             exit 1
         fi
-        sigy_git clone --depth 1 --branch main "$repo" "$root"
+        sigy_git clone --depth 1 --branch main -- "$repo" "$root"
     fi
     sigy_check_managed_source
-    sigy_git -C "$root" fetch --depth 1 "$repo" main
+    sigy_git -C "$root" fetch --depth 1 -- "$repo" main
     sigy_git -C "$root" checkout --detach FETCH_HEAD
     sigy_check_managed_source
 fi

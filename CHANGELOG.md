@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261216 (2026-12-16)
+
+Source-only development checkpoint for Wave 15.6. Catalog schema stays v59 and local IPC stays v63. No binaries or models are distributed. No roadmap stage has exited and there is no supported release. Language quality, physical power-loss hardware verification, OS screen-reader tree export, and scaled storage remain open.
+
+- Wave 15.6 ([Decision 0143](docs/decisions/0143-station-pages-installer-isolation-and-dependency-refresh.md)): restart desktop station search at page 1 after a favorite write; ignore stale station results and restore the cursor when the newest page fails; start the desktop event stream at the workspace snapshot cursor; show loading, theme menu, `F` favorite, and Page Up/Page Down; surface failed translation, dependency, coverage, match, and evidence reads; reject a non-integer revision instead of loading another one; force TLS verification and an empty proxy on managed Git fetches, refuse local `insteadOf` and `http.extraheader` rewrites, and stop the Windows installer from copying a worktree when `git archive` fails; restore the previous Windows executable when a published hash does not match; refresh compatible lockfile crates while holding `termina` 0.3.3 and workspace `unicode-normalization` 0.1.25.
+
 ## 0.1.0-dev.20261215.2 (2026-12-15)
 
 Source-only development checkpoint for Waves 11 and 13 through 15.5. Catalog schema stays v59 and local IPC stays v63. No binaries or models are distributed. No roadmap stage has exited and there is no supported release. Language quality, physical power-loss hardware verification, OS screen-reader tree export, and scaled storage remain open.

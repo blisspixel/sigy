@@ -64,6 +64,11 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
                 ("M", "Toggle orthographic globe vs flat day/night map (World Desk)"),
                 ("Arrow keys", "Pan globe/map center (World Desk)"),
                 ("R", "Refresh workspace summary, stations, recordings, monitors, tasks"),
+                ("F", "Favorite or unfavorite the selected cached station (World Desk)"),
+                (
+                    "PageUp / PageDown",
+                    "Previous or next cached station page (World Desk)",
+                ),
                 ("Space", "Pause isolated desktop playback session (Radio DVR)"),
                 ("[ / ]", "Seek -10s / +10s within sealed retained intervals (Radio DVR)"),
                 ("F1", "Toggle this keyboard shortcuts reference"),
@@ -75,6 +80,12 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
                 });
             }
             ui.separator();
+            ui.label(
+                RichText::new(
+                    "Theme, filters, copy, and favorite controls stay in the window. Copy stays on this machine.",
+                )
+                .color(palette.text_muted),
+            );
             if ui.button("Close").clicked() {
                 model.show_help = false;
             }
@@ -115,6 +126,12 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             model.camera.pan(0.0, 10.0);
         } else if input.key_pressed(Key::ArrowDown) && model.tab == WorkspaceTab::WorldDesk {
             model.camera.pan(0.0, -10.0);
+        } else if input.key_pressed(Key::F) && model.tab == WorkspaceTab::WorldDesk {
+            model.toggle_selected_favorite();
+        } else if input.key_pressed(Key::PageDown) && model.tab == WorkspaceTab::WorldDesk {
+            model.next_station_page();
+        } else if input.key_pressed(Key::PageUp) && model.tab == WorkspaceTab::WorldDesk {
+            model.prev_station_page();
         } else if input.key_pressed(Key::Space) && model.tab == WorkspaceTab::RadioDvr {
             model.pause_active_playback();
         } else if input.key_pressed(Key::OpenBracket) && model.tab == WorkspaceTab::RadioDvr {
@@ -155,21 +172,23 @@ fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
             model.show_help = !model.show_help;
         }
         ui.separator();
-        ui.label(RichText::new("Theme:").color(palette.text_muted));
-        for mode in [
-            ThemeMode::System,
-            ThemeMode::Light,
-            ThemeMode::Dark,
-            ThemeMode::HighContrastLight,
-            ThemeMode::HighContrastDark,
-        ] {
-            if ui
-                .selectable_label(model.theme_mode == mode, mode.label())
-                .clicked()
-            {
-                model.theme_mode = mode;
+        ui.menu_button(format!("Theme: {}", model.theme_mode.label()), |ui| {
+            for mode in [
+                ThemeMode::System,
+                ThemeMode::Light,
+                ThemeMode::Dark,
+                ThemeMode::HighContrastLight,
+                ThemeMode::HighContrastDark,
+            ] {
+                if ui
+                    .selectable_label(model.theme_mode == mode, mode.label())
+                    .clicked()
+                {
+                    model.theme_mode = mode;
+                    ui.close();
+                }
             }
-        }
+        });
         ui.separator();
         let (conn_label, conn_color) = connection_badge(&model.connection, palette);
         ui.label(RichText::new(conn_label).strong().color(conn_color));
@@ -206,7 +225,7 @@ fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette
         ui.separator();
         ui.label(
             RichText::new(
-                "Keys: 1-6 Tabs | T Theme | M Map | R Refresh | Space Pause | [/] Seek | F1 Help | Esc Clear",
+                "Keys: 1-6 tabs | T theme | F favorite | PgUp/PgDn pages | M map | R refresh | F1 help",
             )
             .size(11.0)
             .color(palette.text_muted),
@@ -448,6 +467,10 @@ fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
 
 fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.heading("Cached Stations");
+    if model.stations_loading() {
+        ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
+        return;
+    }
     let Some(page) = model.station_page.clone() else {
         ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
         return;
@@ -1230,6 +1253,9 @@ mod tests {
             Key::F1,
             Key::Escape,
             Key::Num1,
+            Key::F,
+            Key::PageDown,
+            Key::PageUp,
             Key::M,
             Key::ArrowLeft,
             Key::ArrowRight,

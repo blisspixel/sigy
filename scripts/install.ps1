@@ -1,7 +1,7 @@
 & {
 $previousLocation = Get-Location
 $previousEnvironment = @{}
-foreach ($name in @('Path','SIGY_GIT_COMMIT','GIT_TERMINAL_PROMPT','CARGO_HOME','CARGO_INSTALL_ROOT')) {
+foreach ($name in @('Path','SIGY_GIT_COMMIT','GIT_TERMINAL_PROMPT','GIT_CONFIG_GLOBAL','CARGO_HOME','CARGO_INSTALL_ROOT')) {
     $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 $installLock = $null
@@ -13,13 +13,16 @@ if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyCo
 }
 $env:GIT_TERMINAL_PROMPT = "0"
 $env:GIT_CONFIG_NOSYSTEM = "1"
+if (-not $env:GIT_CONFIG_GLOBAL) {
+    $env:GIT_CONFIG_GLOBAL = "NUL"
+}
 Remove-Item Env:GIT_CONFIG_PARAMETERS -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_ASKPASS -ErrorAction SilentlyContinue
 Remove-Item Env:SSH_ASKPASS -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_EXEC_PATH -ErrorAction SilentlyContinue
-$gitFlags = @('-c', 'core.abbrev=40', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=NUL', '-c', 'http.followRedirects=false', '-c', 'protocol.version=2', '-c', 'transfer.fsckObjects=true')
+$gitFlags = @('-c', 'core.abbrev=40', '-c', 'core.fsmonitor=', '-c', 'core.hooksPath=NUL', '-c', 'http.followRedirects=false', '-c', 'http.sslVerify=true', '-c', 'http.proxy=', '-c', 'protocol.version=2', '-c', 'transfer.fsckObjects=true')
 
 foreach ($name in @('CARGO_HOME','CARGO_INSTALL_ROOT')) {
     $value = [Environment]::GetEnvironmentVariable($name, 'Process')
@@ -126,6 +129,15 @@ function Assert-SigyManagedSource {
     if ($LASTEXITCODE -ne 0 -or $dirty) {
         throw "Managed sigy source has local changes or cannot be inspected. Preserve it and use a clean source directory."
     }
+    foreach ($pattern in @('^url\..*\.insteadof$', '^http\.extraheader$')) {
+        & git -C $SourceRoot @gitFlags config --local --get-regexp $pattern 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            throw "Managed sigy source git config rewrites network requests."
+        }
+        if ($LASTEXITCODE -ne 1) {
+            throw "Cannot inspect managed sigy source git config."
+        }
+    }
 }
 $root = $null
 $fromGitHub = $false
@@ -159,10 +171,10 @@ if ($fromGitHub) {
         if (Test-Path -LiteralPath $root) {
             throw "$root exists and is not a sigy checkout."
         }
-        Invoke-SigyGit clone --depth 1 --branch main $repo $root
+        Invoke-SigyGit clone --depth 1 --branch main -- $repo $root
     }
     Assert-SigyManagedSource $root
-    Invoke-SigyGit -C $root fetch --depth 1 $repo main
+    Invoke-SigyGit -C $root fetch --depth 1 -- $repo main
     Invoke-SigyGit -C $root checkout --detach FETCH_HEAD
     Assert-SigyManagedSource $root
 }
@@ -212,7 +224,7 @@ try {
             Remove-Item -LiteralPath $stagingArchive -Force -ErrorAction SilentlyContinue
         }
         if (-not $extracted) {
-            Copy-Item -Path (Join-Path $root "*") -Destination $staging -Recurse -Force
+            throw "Failed to extract git archive for $commit"
         }
     } else {
         Copy-Item -Path (Join-Path $root "*") -Destination $staging -Recurse -Force
