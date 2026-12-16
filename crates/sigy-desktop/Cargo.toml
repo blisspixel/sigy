@@ -1,0 +1,25 @@
+[package]
+name = "sigy-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "True native macOS, Linux, and Windows desktop workstation for Sigy over sigy-client (no web wrappers)."
+
+[dependencies]
+clap.workspace = true
+eframe.workspace = true
+sigy-client.workspace = true
+sigy-core.workspace = true
+sigy-service.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
