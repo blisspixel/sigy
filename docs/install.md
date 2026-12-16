@@ -27,6 +27,8 @@ sh -c 's=$(curl --proto =https --tlsv1.2 -fsS https://raw.githubusercontent.com/
 
 Each command downloads the complete installer before executing it and stops on a failed download. The shell command also preserves the installer's exit status. Review the linked scripts to inspect what will run.
 
+The default install builds `sigy` only. To also install the optional native desktop workstation, set `SIGY_WITH_DESKTOP` to `1` in the same shell before the installer runs. On Windows: `$env:SIGY_WITH_DESKTOP = "1"`. On macOS or Linux: `SIGY_WITH_DESKTOP=1` in front of the shell command. The desktop install uses `cargo install --path crates/sigy-desktop --locked --force` and does not register an operating-system service. After it finishes, the command is `sigy-desktop`.
+
 After installation, open a new shell and run `sigy --version`. PowerShell resolves `sigy.exe` through `PATH`. If the command is not found, add your actual installation root's `bin` directory to `PATH`; the default is `$HOME/.cargo/bin`, or `$env:USERPROFILE\.cargo\bin` on Windows. With a custom root, invoke its `bin/sigy` (`bin/sigy.exe` on Windows) explicitly when checking the version so an older PATH entry cannot select another installation. A failed fetch or build should be resolved before first use; a printed installer message alone is not a version check.
 
 ## Install from a checkout

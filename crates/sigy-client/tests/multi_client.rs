@@ -3,15 +3,17 @@
 use std::{path::Path, time::Duration};
 
 use sigy_client::{
-    ClientId, ClientRole, EVENT_RING_CAPACITY, EventUpdate, PROTOCOL_VERSION, ServiceEventKind,
-    SigyClient, StationFilter,
+    ArchiveQuery, ClientId, ClientRole, EVENT_RING_CAPACITY, EventUpdate, PROTOCOL_VERSION,
+    ServiceEventKind, SigyClient, StationFilter,
 };
 use sigy_service::{
     Error,
-    control::{self, Operation},
+    control::{self, ClaimOperation, MonitorOperation, Operation, TaskOperation},
     library::Library,
+    monitor::{MonitorSpec, MonitorTerm},
     sources::{HttpSource, NetworkScope, RedirectPolicy},
     storage::Store,
+    task::TaskSpec,
 };
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
@@ -332,4 +334,129 @@ async fn cursor_event_stream_wakes_immediately_detects_slow_subscriber_gap_and_r
     // Offline apply refuses service-only Operation::Events cleanly.
     let _ = control::request(temp.path(), Operation::Status {}).await?;
     restarted.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wave15_typed_metadata_and_favorite_helpers_work_over_ipc() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    seed_published_recording(temp.path(), "rec-meta-1")?;
+    let service = RunningService::start(temp.path()).await?;
+
+    let client = SigyClient::for_role(temp.path(), ClientRole::Desktop)?;
+    assert_eq!(client.data_dir(), temp.path());
+
+    // Create a monitor, claim, and task so every typed inspect helper exercises its success path.
+    client
+        .control_request(Operation::Monitor {
+            command: MonitorOperation::Create {
+                id: "mon-cov".into(),
+                spec: Box::new(MonitorSpec {
+                    name: "Coverage Monitor".into(),
+                    goal: "Exercise typed metadata API".into(),
+                    terms: vec![MonitorTerm {
+                        language: "en".into(),
+                        text: "signal".into(),
+                    }],
+                    sources: vec!["src:v1".into()],
+                    candidate_sources: Vec::new(),
+                    schedules: Vec::new(),
+                    daily_audio_seconds: 600,
+                    total_audio_seconds: 3_600,
+                    recognition_profile: None,
+                    translation_profile: None,
+                    translation_target: None,
+                    capture: None,
+                }),
+            },
+        })
+        .await?;
+    client
+        .control_request(Operation::Claim {
+            command: ClaimOperation::Create {
+                id: "claim-cov".into(),
+                text: "Manual claim over retained stream.".into(),
+            },
+        })
+        .await?;
+    client
+        .control_request(Operation::Task {
+            command: TaskOperation::Create {
+                id: "task-cov".into(),
+                spec: Box::new(TaskSpec {
+                    goal: "Inspect coverage window".into(),
+                    monitor_id: "mon-cov".into(),
+                    monitor_version: 1,
+                    monitor_actions: 0,
+                    from_ms: 0,
+                    to_ms: 86_400_000,
+                }),
+            },
+        })
+        .await?;
+
+    let monitor_page = client.show_monitor("mon-cov", None).await?;
+    assert!(matches!(
+        monitor_page,
+        sigy_client::MonitorPage::Monitor { .. }
+    ));
+    let coverage = client.monitor_coverage("mon-cov", 0, 86_400_000).await?;
+    assert_eq!(coverage.id, "mon-cov");
+    let matches = client.monitor_matches("mon-cov", 0, 86_400_000).await?;
+    assert_eq!(matches.id, "mon-cov");
+
+    let claim = client.show_claim("claim-cov").await?;
+    assert_eq!(claim.id, "claim-cov");
+
+    let task = client.show_task("task-cov").await?;
+    assert_eq!(task.id, "task-cov");
+    assert_eq!(client.task_evidence("task-cov").await?, None);
+    assert_eq!(client.list_planner_profiles().await?, Vec::new());
+
+    let archive = client
+        .archive_search(ArchiveQuery::new("signal").validate()?)
+        .await?;
+    assert_eq!(archive.hits, Vec::new());
+
+    let diag = client.diagnostics_tail(Some(16)).await?;
+    assert_eq!(diag.status.corrupt_lines, 0);
+    assert_missing_typed_reads_fail(&client).await?;
+
+    service.stop().await
+}
+
+async fn assert_missing_typed_reads_fail(client: &SigyClient) -> TestResult {
+    assert!(
+        client
+            .transcript_cues("missing-pin", None, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .translation_cues("missing-pin", None, None, Some("en".into()), None)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .compare_revisions("missing-pin", 1, 2, None, None)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .revision_dependencies("missing-pin", None)
+            .await
+            .is_err()
+    );
+    assert!(client.show_finding("mon-cov", "missing-f").await.is_err());
+    assert!(client.show_briefing("mon-cov", "missing-b").await.is_err());
+    assert!(client.task_plan_status("missing-plan").await.is_err());
+    assert!(
+        client
+            .set_favorite("00000000-0000-0000-0000-000000000001", true)
+            .await
+            .is_err()
+    );
+    Ok(())
 }

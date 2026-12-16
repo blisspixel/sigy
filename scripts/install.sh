@@ -178,6 +178,9 @@ else
 fi
 
 (cd "$stage_dir" && cargo install --path crates/sigy --locked --force)
+if [ "${SIGY_WITH_DESKTOP:-0}" = "1" ]; then
+    (cd "$stage_dir" && cargo install --path crates/sigy-desktop --locked --force)
+fi
 if [ -n "$commit" ]; then
     after_commit=$(sigy_git -C "$root" rev-parse HEAD)
     after_changes=$(sigy_git -C "$root" status --porcelain=v1 --untracked-files=all)
@@ -200,6 +203,11 @@ echo "Check later with: sigy update --check"
 echo "Install a newer main commit with: sigy update"
 echo "Start with: sigy init --radio"
 echo "Open the explorer with: sigy tui"
+if [ "${SIGY_WITH_DESKTOP:-0}" = "1" ]; then
+    echo "Open the native desktop app with: sigy-desktop"
+else
+    echo "Optional native desktop app: set SIGY_WITH_DESKTOP=1 and re-run this installer"
+fi
 if ! command -v ffmpeg >/dev/null 2>&1; then
     echo "Recording and playback need a trusted FFmpeg. This script does not download it."
 fi

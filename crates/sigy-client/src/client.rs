@@ -228,6 +228,22 @@ impl SigyClient {
         ))
     }
 
+    /// Mark or clear a cached directory station as a favorite.
+    ///
+    /// # Errors
+    /// Returns not-found, validation, or IPC errors.
+    pub async fn set_favorite(&self, id: impl Into<String>, favorite: bool) -> Result<()> {
+        let _ = self
+            .control_request(Operation::Radio {
+                command: DirectoryOperation::SetFavorite {
+                    id: id.into(),
+                    favorite,
+                },
+            })
+            .await?;
+        Ok(())
+    }
+
     /// List recordings with cursor pagination.
     ///
     /// # Errors

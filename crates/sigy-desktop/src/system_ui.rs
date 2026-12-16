@@ -25,10 +25,17 @@ pub fn render_system_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &
             ui.add_space(6.0);
 
             // Ambient status tray summary card (aligned with `sigy panel`)
+            let summary_line = model.ambient_tray_summary();
             ui.group(|ui| {
-                ui.label(RichText::new("Ambient Status Tray Summary").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Ambient Status Tray Summary").strong());
+                    if ui.small_button("Copy Summary").clicked() {
+                        ui.ctx().copy_text(summary_line.clone());
+                        model.status_banner = Some("Copied ambient status summary.".into());
+                    }
+                });
                 ui.label(
-                    RichText::new(model.ambient_tray_summary())
+                    RichText::new(&summary_line)
                         .monospace()
                         .color(palette.accent),
                 );
@@ -193,16 +200,22 @@ fn render_service_lifecycle_section(
             }
         });
 
-        if let Some(unit) = &model.system.rendered_unit {
-            ui.label(
-                RichText::new(format!(
-                    "Unit: {} | Suggested path: {}",
-                    unit.unit_name, unit.install_hint_path
-                ))
-                .monospace()
-                .size(11.5)
-                .color(palette.accent),
-            );
+        if let Some(unit) = model.system.rendered_unit.clone() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "Unit: {} | Suggested path: {}",
+                        unit.unit_name, unit.install_hint_path
+                    ))
+                    .monospace()
+                    .size(11.5)
+                    .color(palette.accent),
+                );
+                if ui.small_button("Copy Unit").clicked() {
+                    ui.ctx().copy_text(unit.content.clone());
+                    model.status_banner = Some(format!("Copied {} unit content.", unit.unit_name));
+                }
+            });
             let mut preview = unit.content.clone();
             ui.add(
                 egui::TextEdit::multiline(&mut preview)

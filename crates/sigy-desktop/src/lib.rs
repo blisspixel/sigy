@@ -111,3 +111,16 @@ pub fn resolve_data_dir(explicit: Option<PathBuf>) -> std::result::Result<PathBu
     let home = sigy_service::layout::home_dir().map_err(str::to_owned)?;
     Ok(sigy_service::layout::process_places(&home).library)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_data_dir_honors_explicit_path_and_default_home() {
+        let explicit = PathBuf::from("/tmp/explicit-sigy-lib");
+        assert_eq!(resolve_data_dir(Some(explicit.clone())), Ok(explicit));
+        let default_res = resolve_data_dir(None);
+        assert!(default_res.is_ok());
+    }
+}

@@ -92,6 +92,11 @@ pub enum DesktopCommand {
     SearchStations {
         filter: StationFilter,
         favorites_only: bool,
+        after: Option<String>,
+    },
+    SetFavorite {
+        id: String,
+        favorite: bool,
     },
     RefreshRecordings,
     PlaybackAttach {
@@ -367,7 +372,10 @@ pub struct DesktopModel {
     pub favorites_only: bool,
     pub healthy_only: bool,
     pub station_page: Option<OrderedStationPage>,
+    pub station_after: Option<String>,
+    pub station_cursor_history: Vec<Option<String>>,
     pub selected_station_id: Option<String>,
+    pub show_help: bool,
 
     // Radio DVR Workstation
     pub recordings: Vec<Recording>,
@@ -421,7 +429,10 @@ impl DesktopModel {
             favorites_only: false,
             healthy_only: false,
             station_page: None,
+            station_after: None,
+            station_cursor_history: Vec::new(),
             selected_station_id: None,
+            show_help: false,
             recordings: Vec::new(),
             selected_recording_id: None,
             playback_sessions: Vec::new(),
@@ -528,11 +539,68 @@ impl DesktopModel {
         });
     }
 
-    /// Queue a cached station search using the current filters (zero remote network fetch).
+    /// Queue a cached station search from page 1 using the current filters (zero remote network fetch).
     pub fn queue_station_search(&mut self) {
+        self.station_after = None;
+        self.station_cursor_history.clear();
         self.pending_commands.push(DesktopCommand::SearchStations {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
+            after: None,
+        });
+    }
+
+    /// Advance to the next cached station page if the current page reported a cursor.
+    pub fn next_station_page(&mut self) {
+        let Some(next) = self
+            .station_page
+            .as_ref()
+            .and_then(|page| page.next_after.clone())
+        else {
+            return;
+        };
+        let previous = self.station_after.replace(next.clone());
+        self.station_cursor_history.push(previous);
+        self.pending_commands.push(DesktopCommand::SearchStations {
+            filter: self.build_station_filter(),
+            favorites_only: self.favorites_only,
+            after: Some(next),
+        });
+    }
+
+    /// Return to the previous cached station page in cursor history.
+    pub fn prev_station_page(&mut self) {
+        let Some(previous) = self.station_cursor_history.pop() else {
+            return;
+        };
+        self.station_after.clone_from(&previous);
+        self.pending_commands.push(DesktopCommand::SearchStations {
+            filter: self.build_station_filter(),
+            favorites_only: self.favorites_only,
+            after: previous,
+        });
+    }
+
+    /// Toggle favorite status on the currently selected cached station.
+    pub fn toggle_selected_favorite(&mut self) {
+        let Some(id) = self.selected_station_id.clone() else {
+            self.last_error = Some("Select a cached station first.".into());
+            return;
+        };
+        let currently_favorite = self
+            .station_page
+            .as_ref()
+            .is_some_and(|page| page.favorite_ids.contains(&id));
+        self.last_error = None;
+        self.pending_commands.push(DesktopCommand::SetFavorite {
+            id,
+            favorite: !currently_favorite,
+        });
+        // Reload the current page after the write so the favorite mark matches the catalog.
+        self.pending_commands.push(DesktopCommand::SearchStations {
+            filter: self.build_station_filter(),
+            favorites_only: self.favorites_only,
+            after: self.station_after.clone(),
         });
     }
 
@@ -1203,6 +1271,7 @@ fn current_unix_seconds() -> i64 {
 mod tests {
     use super::*;
     use sigy_client::ServiceEvent;
+    use sigy_service::discovery::ordered::DirectoryCatalog;
 
     #[test]
     fn offline_country_and_place_selection_builds_valid_radius_filter() {
@@ -1347,5 +1416,163 @@ mod tests {
         assert_eq!(model.connection, ConnectionState::ServiceStopping);
         assert!(!model.meter.active);
         assert_eq!(model.meter.rms_milli, 0);
+
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Idle {
+            latest_cursor: 5,
+        }));
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Disconnected(
+            "closed".into(),
+        )));
+        assert!(model.ambient_tray_summary().contains("offline"));
+        model.apply_event(BackendEvent::Notice("ok".into()));
+        assert_eq!(model.status_banner.as_deref(), Some("ok"));
+        model.apply_event(BackendEvent::Error("boom".into()));
+        assert_eq!(model.last_error.as_deref(), Some("boom"));
+    }
+
+    #[test]
+    fn command_builders_pagination_favorites_and_playback_controls_work() {
+        let mut model = DesktopModel::new(
+            "desktop-cov".into(),
+            "/tmp/sigy-cov".into(),
+            ThemeMode::Light,
+        );
+        // Validation errors fail closed with clear messages.
+        model.queue_load_transcript();
+        assert!(model.last_error.is_some());
+        model.reader.transcript_id_input = "pin-1".into();
+        model.reader.revision_input = "not-a-num".into();
+        model.queue_load_transcript();
+        assert!(model.last_error.is_some());
+        model.reader.revision_input = "2".into();
+        model.queue_load_transcript();
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::LoadTranscript { id, revision: Some(2), .. }] if id == "pin-1"
+        ));
+
+        model.queue_archive_search();
+        assert!(model.last_error.is_some());
+        model.reader.archive_term = "jazz".into();
+        model.reader.archive_language = "fr".into();
+        model.reader.archive_target = "en".into();
+        model.queue_archive_search();
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::SearchArchive { .. }]
+        ));
+
+        model.reader.diff_left_input = "bad".into();
+        model.queue_compare_revisions();
+        assert!(model.last_error.is_some());
+        model.reader.diff_left_input = "1".into();
+        model.reader.diff_right_input = "2".into();
+        model.reader.diff_transcript_rev_input = "1".into();
+        model.reader.diff_target_input = "en".into();
+        model.queue_compare_revisions();
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::CompareRevisions {
+                left_revision: 1,
+                right_revision: 2,
+                ..
+            }]
+        ));
+
+        model.queue_load_finding();
+        model.queue_load_briefing();
+        model.queue_verify_report_bundle();
+        model.watch.selected_monitor_id = Some("m1".into());
+        model.watch.finding_id_input = "f1".into();
+        model.watch.briefing_id_input = "b1".into();
+        model.tasks.bundle_path_input = "/tmp/bundle".into();
+        model.queue_load_finding();
+        model.queue_load_briefing();
+        model.queue_verify_report_bundle();
+        assert_eq!(model.take_commands().len(), 3);
+    }
+
+    #[test]
+    fn station_page_favorites_and_playback_controls_work() {
+        let mut model = DesktopModel::new(
+            "desktop-cov".into(),
+            "/tmp/sigy-cov".into(),
+            ThemeMode::Light,
+        );
+        model.toggle_selected_favorite();
+        assert!(model.last_error.is_some());
+        model.station_page = Some(OrderedStationPage {
+            entries: vec![Station {
+                provider: "radio_browser".into(),
+                id: "st-1".into(),
+                name: "Montreal FM".into(),
+                country: "CA".into(),
+                state: String::new(),
+                languages: vec!["french".into()],
+                language_codes: vec!["fr".into()],
+                tags: vec!["jazz".into()],
+                codec: "MP3".into(),
+                bitrate_kbps: 128,
+                hls: false,
+                last_check_ok: Some(true),
+                stream_origin: "https://example.com".into(),
+                latitude: Some(45.5),
+                longitude: Some(-73.5),
+                observed_ms: 1_700_000_000_000,
+                refresh_id: "refresh-1".into(),
+            }],
+            favorite_ids: Vec::new(),
+            next_after: Some("cursor-2".into()),
+            missing_coordinates_count: Some(0),
+            catalog: DirectoryCatalog {
+                namespace: "radio-browser".into(),
+                revision: 1,
+                comparison: "test".into(),
+            },
+        });
+        model.selected_station_id = Some("st-1".into());
+        assert_eq!(model.map_pins().len(), 1);
+        model.toggle_selected_favorite();
+        model.next_station_page();
+        model.prev_station_page();
+        let commands = model.take_commands();
+        assert!(matches!(
+            commands.first(),
+            Some(DesktopCommand::SetFavorite { favorite: true, .. })
+        ));
+        assert!(matches!(
+            commands.get(1),
+            Some(DesktopCommand::SearchStations { after: None, .. })
+        ));
+        assert_eq!(commands.len(), 4);
+
+        // Playback pause / seek relative / live / detach + close update.
+        model.apply_event(BackendEvent::PlaybackUpdated(PlaybackView {
+            id: "s1".into(),
+            client_id: Some("desktop-cov".into()),
+            recording_id: "r1".into(),
+            state: "paused".into(),
+            playhead_us: 20_000_000,
+            live_us: Some(60_000_000),
+            earliest_us: Some(0),
+            open_tail: false,
+        }));
+        model.pause_active_playback();
+        model.seek_relative_us(-10_000_000);
+        model.seek_relative_us(10_000_000);
+        model.park_live_active_playback();
+        model.detach_active_playback();
+        assert_eq!(model.take_commands().len(), 5);
+        model.apply_event(BackendEvent::PlaybackUpdated(PlaybackView {
+            id: "s1".into(),
+            client_id: Some("desktop-cov".into()),
+            recording_id: "r1".into(),
+            state: "closed".into(),
+            playhead_us: 20_000_000,
+            live_us: Some(60_000_000),
+            earliest_us: Some(0),
+            open_tail: false,
+        }));
+        assert_eq!(model.playback_sessions.len(), 0);
     }
 }

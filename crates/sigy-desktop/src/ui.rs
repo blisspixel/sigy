@@ -41,6 +41,47 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
         WorkspaceTab::Tasks => render_tasks_workspace(model, ui, &palette),
         WorkspaceTab::SystemStatus => render_system_workspace(model, ui, &palette),
     });
+
+    if model.show_help {
+        render_help_window(model, &ctx, &palette);
+    }
+}
+
+fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &DesktopPalette) {
+    let mut open = model.show_help;
+    egui::Window::new("Keyboard Shortcuts & Controls")
+        .open(&mut open)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new("Sigy Desktop operates strictly over sigy-client IPC v63 (zero SQLite handles).")
+                    .color(palette.text_muted),
+            );
+            ui.separator();
+            for (keys, desc) in [
+                ("1 - 6", "Switch workspaces (World, DVR, Reader, Watch, Tasks, System)"),
+                ("T", "Cycle theme (System, Light, Dark, HC Light, HC Dark)"),
+                ("M", "Toggle orthographic globe vs flat day/night map (World Desk)"),
+                ("Arrow keys", "Pan globe/map center (World Desk)"),
+                ("R", "Refresh workspace summary, stations, recordings, monitors, tasks"),
+                ("Space", "Pause isolated desktop playback session (Radio DVR)"),
+                ("[ / ]", "Seek -10s / +10s within sealed retained intervals (Radio DVR)"),
+                ("F1", "Toggle this keyboard shortcuts reference"),
+                ("Esc", "Close help overlay or clear error banner"),
+            ] {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(keys).monospace().strong().color(palette.accent));
+                    ui.label(desc);
+                });
+            }
+            ui.separator();
+            if ui.button("Close").clicked() {
+                model.show_help = false;
+            }
+        });
+    if !open {
+        model.show_help = false;
+    }
 }
 
 fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
@@ -80,8 +121,14 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             model.seek_relative_us(-10_000_000);
         } else if input.key_pressed(Key::CloseBracket) && model.tab == WorkspaceTab::RadioDvr {
             model.seek_relative_us(10_000_000);
+        } else if input.key_pressed(Key::F1) {
+            model.show_help = !model.show_help;
         } else if input.key_pressed(Key::Escape) {
-            model.last_error = None;
+            if model.show_help {
+                model.show_help = false;
+            } else {
+                model.last_error = None;
+            }
         }
     });
 }
@@ -103,6 +150,9 @@ fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
         ui.separator();
         if ui.button("Refresh").clicked() {
             model.queue_refresh_all();
+        }
+        if ui.selectable_label(model.show_help, "Help (F1)").clicked() {
+            model.show_help = !model.show_help;
         }
         ui.separator();
         ui.label(RichText::new("Theme:").color(palette.text_muted));
@@ -156,7 +206,7 @@ fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette
         ui.separator();
         ui.label(
             RichText::new(
-                "Keys: 1-6 Tabs | T Theme | M Map | R Refresh | Space Pause | [/] Seek | Esc Clear",
+                "Keys: 1-6 Tabs | T Theme | M Map | R Refresh | Space Pause | [/] Seek | F1 Help | Esc Clear",
             )
             .size(11.0)
             .color(palette.text_muted),
@@ -332,38 +382,68 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
     }
 
     ui.add_space(8.0);
-    if let Some(station) = model.selected_station().cloned() {
-        ui.group(|ui| {
+    render_selected_station(model, ui, palette);
+}
+
+fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
+    let Some(station) = model.selected_station().cloned() else {
+        let message = if model
+            .station_page
+            .as_ref()
+            .is_some_and(|page| page.entries.is_empty())
+        {
+            "No cached stations match the current filters. Run `sigy radio refresh` or clear filters."
+        } else if model.station_page.is_none() {
+            "Loading cached station directory..."
+        } else {
+            "Select a cached station to inspect its identity, origin, and favorite state."
+        };
+        ui.label(RichText::new(message).color(palette.text_muted));
+        return;
+    };
+    let is_fav = model
+        .station_page
+        .as_ref()
+        .is_some_and(|page| page.favorite_ids.contains(&station.id));
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(&station.name).strong().size(14.0));
-            ui.label(format!(
-                "Country: {} | Codec: {} ({} kbps) | HLS: {}",
-                station.country, station.codec, station.bitrate_kbps, station.hls
-            ));
-            if !station.languages.is_empty() || !station.tags.is_empty() {
-                ui.label(
-                    RichText::new(format!(
-                        "Languages: {} | Tags: {}",
-                        station.languages.join(", "),
-                        station.tags.join(", ")
-                    ))
-                    .color(palette.text_muted),
-                );
+            if ui
+                .small_button(if is_fav { "Unfavorite" } else { "Favorite" })
+                .clicked()
+            {
+                model.toggle_selected_favorite();
             }
-            ui.label(
-                RichText::new(format!("Origin: {}", station.stream_origin))
-                    .monospace()
-                    .size(11.0)
-                    .color(palette.text_muted),
-            );
+            if ui.small_button("Copy UUID").clicked() {
+                ui.ctx().copy_text(station.id.clone());
+                model.status_banner = Some(format!("Copied station UUID {}.", station.id));
+            }
+            if ui.small_button("Copy Origin").clicked() {
+                ui.ctx().copy_text(station.stream_origin.clone());
+                model.status_banner = Some("Copied station stream origin.".into());
+            }
         });
-    } else {
+        ui.label(format!(
+            "Country: {} | Codec: {} ({} kbps) | HLS: {}",
+            station.country, station.codec, station.bitrate_kbps, station.hls
+        ));
+        if !station.languages.is_empty() || !station.tags.is_empty() {
+            ui.label(
+                RichText::new(format!(
+                    "Languages: {} | Tags: {}",
+                    station.languages.join(", "),
+                    station.tags.join(", ")
+                ))
+                .color(palette.text_muted),
+            );
+        }
         ui.label(
-            RichText::new(
-                "No cached stations match the current filters. Run `sigy radio refresh` or clear filters.",
-            )
-            .color(palette.text_muted),
+            RichText::new(format!("Origin: {}", station.stream_origin))
+                .monospace()
+                .size(11.0)
+                .color(palette.text_muted),
         );
-    }
+    });
 }
 
 fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -372,6 +452,31 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
         ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
         return;
     };
+    ui.horizontal(|ui| {
+        let has_prev = !model.station_cursor_history.is_empty();
+        let has_next = page.next_after.is_some();
+        if ui
+            .add_enabled(has_prev, egui::Button::new("Prev").small())
+            .clicked()
+        {
+            model.prev_station_page();
+        }
+        if ui
+            .add_enabled(has_next, egui::Button::new("Next").small())
+            .clicked()
+        {
+            model.next_station_page();
+        }
+        ui.label(
+            RichText::new(format!(
+                "Page {} ({} shown)",
+                model.station_cursor_history.len().saturating_add(1),
+                page.entries.len()
+            ))
+            .size(11.0)
+            .color(palette.text_muted),
+        );
+    });
     if let Some(missing) = page.missing_coordinates_count
         && missing > 0
     {
@@ -465,16 +570,22 @@ fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
     let range = model.range_start_us.zip(model.range_end_us);
     let scene = TimelineScene::from_recording(&recording, active_play.as_ref(), range);
 
-    ui.label(format!(
-        "Recording {} | state: {} | source: {} | retention: {:?} | {} sealed segments, {} gaps, {} holds",
-        recording.id,
-        recording.state,
-        recording.source_revision,
-        recording.retention,
-        recording.intervals.len(),
-        recording.gaps.len(),
-        recording.holds.len()
-    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!(
+            "Recording {} | state: {} | source: {} | retention: {:?} | {} sealed segments, {} gaps, {} holds",
+            recording.id,
+            recording.state,
+            recording.source_revision,
+            recording.retention,
+            recording.intervals.len(),
+            recording.gaps.len(),
+            recording.holds.len()
+        ));
+        if ui.small_button("Copy ID").clicked() {
+            ui.ctx().copy_text(recording.id.clone());
+            model.status_banner = Some(format!("Copied recording ID {}.", recording.id));
+        }
+    });
     ui.add_space(6.0);
 
     if let Some(seek_us) = show_timeline(ui, &scene, palette) {
@@ -1089,5 +1200,69 @@ mod tests {
                 output.textures_delta.clear();
             }
         }
+    }
+
+    #[test]
+    fn headless_ui_exercises_flat_map_help_overlay_empty_states_and_shortcuts() {
+        let ctx = Context::default();
+        let mut model = DesktopModel::new(
+            "desktop-empty".into(),
+            "/tmp/sigy-empty".into(),
+            ThemeMode::Dark,
+        );
+        model.camera.flat_map = true;
+        model.show_help = true;
+        model.last_error = Some("Sample error banner".into());
+        for tab in WorkspaceTab::ALL {
+            model.tab = tab;
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 800.0))),
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| render_ui(&mut model, ui));
+            assert_ne!(output.shapes.len(), 0);
+            output.textures_delta.clear();
+        }
+
+        // Exercise keyboard shortcuts across tabs.
+        let key_sequence = [
+            Key::Escape,
+            Key::F1,
+            Key::Escape,
+            Key::Num1,
+            Key::M,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Num2,
+            Key::Space,
+            Key::OpenBracket,
+            Key::CloseBracket,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::T,
+            Key::R,
+        ];
+        for key in key_sequence {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 800.0))),
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..RawInput::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| render_ui(&mut model, ui));
+            output.textures_delta.clear();
+        }
+        assert_eq!(model.tab, WorkspaceTab::SystemStatus);
+        assert!(!model.show_help);
+        assert_ne!(model.take_commands().len(), 0);
     }
 }
