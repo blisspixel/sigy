@@ -7,10 +7,14 @@
 
 pub mod bridge;
 pub mod globe;
+pub mod reader_ui;
 pub mod state;
+pub mod system_ui;
+pub mod tasks_ui;
 pub mod theme;
 pub mod timeline;
 pub mod ui;
+pub mod watch_ui;
 
 use std::path::PathBuf;
 

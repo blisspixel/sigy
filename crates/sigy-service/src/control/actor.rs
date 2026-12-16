@@ -1541,9 +1541,52 @@ fn mutation_event(
         Operation::Listen {
             command: super::ListenOperation::Start { id, .. } | super::ListenOperation::Stop { id },
         } => Some((ServiceEventKind::ListenChanged, Some(id.clone()))),
-        Operation::Monitor { .. } => Some((ServiceEventKind::MonitorChanged, None)),
-        Operation::Task { .. } => Some((ServiceEventKind::TaskChanged, None)),
-        Operation::Claim { .. } => Some((ServiceEventKind::ClaimChanged, None)),
+        Operation::Monitor {
+            command:
+                super::MonitorOperation::Create { id, .. }
+                | super::MonitorOperation::Revise { id, .. }
+                | super::MonitorOperation::Propose { id, .. }
+                | super::MonitorOperation::PublishFinding { monitor: id, .. }
+                | super::MonitorOperation::PublishBriefing { monitor: id, .. },
+        } => Some((ServiceEventKind::MonitorChanged, Some(id.clone()))),
+        Operation::Task {
+            command:
+                super::TaskOperation::Create { id, .. }
+                | super::TaskOperation::Checkpoint { id, .. }
+                | super::TaskOperation::FreezeEvidence { id, .. }
+                | super::TaskOperation::Execute { id, .. }
+                | super::TaskOperation::Publish { id, .. }
+                | super::TaskOperation::Cancel { id, .. }
+                | super::TaskOperation::Collect { id, .. }
+                | super::TaskOperation::CancelCollection { id, .. }
+                | super::TaskOperation::Process { id, .. }
+                | super::TaskOperation::CancelProcessing { id, .. }
+                | super::TaskOperation::WithdrawProcessing { id, .. }
+                | super::TaskOperation::Plan { id, .. }
+                | super::TaskOperation::CancelPlan { id },
+        } => Some((ServiceEventKind::TaskChanged, Some(id.clone()))),
+        Operation::Task {
+            command: super::TaskOperation::AddPlannerProfile { .. },
+        } => Some((ServiceEventKind::TaskChanged, None)),
+        Operation::Claim {
+            command:
+                super::ClaimOperation::Create { id, .. }
+                | super::ClaimOperation::Revise { id, .. }
+                | super::ClaimOperation::Sighting { claim: id, .. }
+                | super::ClaimOperation::Passage { claim: id, .. }
+                | super::ClaimOperation::Evidence { claim: id, .. }
+                | super::ClaimOperation::Status { claim: id, .. },
+        } => Some((ServiceEventKind::ClaimChanged, Some(id.clone()))),
+        Operation::Analysis {
+            command:
+                super::AnalysisOperation::Admit { id, .. }
+                | super::AnalysisOperation::Publish { id, .. }
+                | super::AnalysisOperation::Transcribe { id, .. }
+                | super::AnalysisOperation::Correct { id, .. }
+                | super::AnalysisOperation::Translate { id, .. }
+                | super::AnalysisOperation::Verify { id, .. }
+                | super::AnalysisOperation::Cancel { id, .. },
+        } => Some((ServiceEventKind::AnalysisChanged, Some(id.clone()))),
         Operation::Schedule {
             command:
                 super::ScheduleOperation::Create { id, .. }
@@ -1741,5 +1784,65 @@ impl RecordingLaunch {
             },
             _ => return Err(Error::InvalidInput("recording command is not a start")),
         })
+    }
+}
+
+#[cfg(test)]
+mod event_tests {
+    use super::*;
+
+    #[test]
+    fn read_only_operations_emit_no_mutation_event() {
+        for op in [
+            Operation::Monitor {
+                command: super::super::MonitorOperation::List {},
+            },
+            Operation::Monitor {
+                command: super::super::MonitorOperation::Show {
+                    id: "m1".into(),
+                    version: None,
+                },
+            },
+            Operation::Claim {
+                command: super::super::ClaimOperation::List {},
+            },
+            Operation::Claim {
+                command: super::super::ClaimOperation::Show { id: "c1".into() },
+            },
+            Operation::Task {
+                command: super::super::TaskOperation::List {
+                    after: None,
+                    limit: 16,
+                },
+            },
+            Operation::Task {
+                command: super::super::TaskOperation::Show { id: "t1".into() },
+            },
+            Operation::Task {
+                command: super::super::TaskOperation::ListPlannerProfiles {},
+            },
+            Operation::Analysis {
+                command: super::super::AnalysisOperation::Transcript {
+                    id: "a1".into(),
+                    revision: None,
+                    after: None,
+                },
+            },
+        ] {
+            assert_eq!(mutation_event(&op), None, "unexpected event for {op:?}");
+        }
+
+        assert_eq!(
+            mutation_event(&Operation::Claim {
+                command: super::super::ClaimOperation::Create {
+                    id: "c1".into(),
+                    text: "hello".into(),
+                },
+            }),
+            Some((
+                super::super::events::ServiceEventKind::ClaimChanged,
+                Some("c1".into())
+            ))
+        );
     }
 }

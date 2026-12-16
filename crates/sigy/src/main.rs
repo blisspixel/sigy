@@ -527,6 +527,15 @@ fn run_local_command(cli: &Cli) -> Option<Result<(), Box<dyn std::error::Error>>
         } => Some(
             library_dir(cli).and_then(|dir| diagnostics::export_local(dir, destination, cli.json)),
         ),
+        Command::Service {
+            command:
+                service::ServiceCommand::Unit {
+                    platform,
+                    executable,
+                },
+        } => Some(library_dir(cli).and_then(|dir| {
+            service::execute_unit(dir, platform.as_deref(), executable.as_deref(), cli.json)
+        })),
         _ => None,
     }
 }

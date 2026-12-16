@@ -16,10 +16,12 @@ use sigy_desktop::{
     ui::render_ui,
 };
 use sigy_service::{
-    control,
+    control::{self, ClaimOperation, MonitorOperation, Operation, TaskOperation},
     library::Library,
+    monitor::{MonitorSpec, MonitorTerm},
     sources::{HttpSource, NetworkScope, RedirectPolicy},
     storage::Store,
+    task::TaskSpec,
 };
 use tokio::{sync::oneshot, task::JoinHandle, time::timeout};
 
@@ -121,8 +123,12 @@ fn seed_library(directory: &Path) -> TestResult {
     Ok(())
 }
 
-async fn pump_until(app: &mut DesktopApp, predicate: impl Fn(&DesktopApp) -> bool) -> TestResult {
-    timeout(Duration::from_secs(5), async {
+async fn pump_until(
+    stage: &str,
+    app: &mut DesktopApp,
+    predicate: impl Fn(&DesktopApp) -> bool,
+) -> TestResult {
+    if timeout(Duration::from_secs(5), async {
         loop {
             app.pump();
             if predicate(app) {
@@ -130,6 +136,73 @@ async fn pump_until(app: &mut DesktopApp, predicate: impl Fn(&DesktopApp) -> boo
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+    })
+    .await
+    .is_err()
+    {
+        let m = app.model();
+        return Err(format!(
+            "timed out at stage '{stage}': conn={:?}, last_error={:?}, recs={}, play={}, mon_ids={:?}, mon={:?}, claim_ids={:?}, claim={:?}, task_ids={:?}, task={:?}, diag={}",
+            m.connection,
+            m.last_error,
+            m.recordings.len(),
+            m.playback_sessions.len(),
+            m.watch.monitor_ids,
+            m.watch.monitor.as_ref().map(|v| &v.id),
+            m.watch.claim_ids,
+            m.watch.claim.as_ref().map(|v| &v.id),
+            m.tasks.task_ids,
+            m.tasks.task.as_ref().map(|v| &v.id),
+            m.system.diagnostics.is_some(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn seed_watch_and_tasks_over_ipc(cli: &SigyClient) -> TestResult {
+    cli.control_request(Operation::Monitor {
+        command: MonitorOperation::Create {
+            id: "mon-mtl".into(),
+            spec: Box::new(MonitorSpec {
+                name: "Montreal Jazz Watch".into(),
+                goal: "Follow Montreal festival broadcasts".into(),
+                terms: vec![MonitorTerm {
+                    language: "fr".into(),
+                    text: "festival".into(),
+                }],
+                sources: vec!["src:mtl-v1".into()],
+                candidate_sources: Vec::new(),
+                schedules: Vec::new(),
+                daily_audio_seconds: 600,
+                total_audio_seconds: 3_600,
+                recognition_profile: None,
+                translation_profile: None,
+                translation_target: None,
+                capture: None,
+            }),
+        },
+    })
+    .await?;
+    cli.control_request(Operation::Claim {
+        command: ClaimOperation::Create {
+            id: "claim-mtl".into(),
+            text: "Evening concert announced for Place des Arts.".into(),
+        },
+    })
+    .await?;
+    cli.control_request(Operation::Task {
+        command: TaskOperation::Create {
+            id: "task-mtl".into(),
+            spec: Box::new(TaskSpec {
+                goal: "Track festival broadcast windows".into(),
+                monitor_id: "mon-mtl".into(),
+                monitor_version: 1,
+                monitor_actions: 0,
+                from_ms: 0,
+                to_ms: 86_400_000,
+            }),
+        },
     })
     .await?;
     Ok(())
@@ -150,17 +223,45 @@ async fn desktop_coexists_with_cli_and_tui_renders_all_themes_and_detaches_clean
 
     // Native Desktop connects over sigy-client with zero catalog handles.
     let mut app = DesktopApp::new(temp.path().to_path_buf(), ThemeMode::Light, None)?;
-    pump_until(&mut app, |a| {
+    let run_result = run_desktop_assertions(&mut app, &cli).await;
+
+    // Always shut down and drop DesktopApp off the async executor even if assertions fail.
+    tokio::task::spawn_blocking(move || {
+        app.shutdown();
+        drop(app);
+    })
+    .await?;
+    run_result?;
+
+    let remaining = cli.playback_list_all().await?;
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "tui-live-1");
+    assert_eq!(
+        remaining[0].client_id.as_deref(),
+        Some(tui.client_id().as_str())
+    );
+
+    tui.disconnect().await?;
+    service.stop().await
+}
+
+async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestResult {
+    pump_until("initial-connect", app, |a| {
         matches!(a.model().connection, ConnectionState::Connected { .. })
             && !a.model().recordings.is_empty()
+            && a.model().station_page.is_some()
+            && a.model().last_error.is_none()
     })
     .await?;
 
     // Desktop attaches its own isolated playback session and seeks independently.
     app.model_mut().attach_selected_recording();
-    pump_until(&mut app, |a| !a.model().playback_sessions.is_empty()).await?;
+    pump_until("playback-attach", app, |a| {
+        !a.model().playback_sessions.is_empty()
+    })
+    .await?;
     app.model_mut().seek_active_playback(5_000_000);
-    pump_until(&mut app, |a| {
+    pump_until("playback-seek", app, |a| {
         a.model()
             .active_playback()
             .is_some_and(|p| p.playhead_us == 5_000_000)
@@ -183,7 +284,7 @@ async fn desktop_coexists_with_cli_and_tui_renders_all_themes_and_detaches_clean
         RedirectPolicy::default(),
     )
     .await?;
-    pump_until(&mut app, |a| {
+    pump_until("source-event-cursor", app, |a| {
         matches!(
             a.model().connection,
             ConnectionState::Connected { event_cursor, .. } if event_cursor > before_cursor
@@ -191,40 +292,61 @@ async fn desktop_coexists_with_cli_and_tui_renders_all_themes_and_detaches_clean
     })
     .await?;
 
-    // Headless render of populated live state across Light, Dark, and High-Contrast modes.
+    // CLI creates a watch monitor, manual claim, and finite task -> Desktop receives live
+    // IPC v63 updates and populates Watch & Claims and Tasks & Bundles workspaces!
+    seed_watch_and_tasks_over_ipc(cli).await?;
+
+    pump_until("watch-claim-task-sync", app, |a| {
+        a.model()
+            .watch
+            .monitor
+            .as_ref()
+            .is_some_and(|m| m.id == "mon-mtl")
+            && a.model()
+                .watch
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.id == "claim-mtl")
+            && a.model()
+                .tasks
+                .task
+                .as_ref()
+                .is_some_and(|t| t.id == "task-mtl")
+            && a.model().system.diagnostics.is_some()
+    })
+    .await?;
+
+    // Offline report bundle verifier fails closed on an empty directory without touching catalog.
+    let bad_bundle = tempfile::tempdir()?;
+    app.model_mut().tasks.bundle_path_input = bad_bundle.path().display().to_string();
+    app.model_mut().queue_verify_report_bundle();
+    pump_until("bundle-verify", app, |a| {
+        a.model().tasks.verified_bundle.is_some()
+    })
+    .await?;
+    assert!(matches!(app.model().tasks.verified_bundle, Some(Err(_))));
+    assert!(app.model().system.rendered_unit.is_some());
+    assert!(app.model().ambient_tray_summary().contains("paid:$0.00"));
+
+    // Headless render of populated live state across all 6 tabs and theme modes.
     let ctx = Context::default();
     for (mode, tab) in [
         (ThemeMode::Light, WorkspaceTab::WorldDesk),
         (ThemeMode::Dark, WorkspaceTab::RadioDvr),
-        (ThemeMode::HighContrastLight, WorkspaceTab::SystemStatus),
-        (ThemeMode::HighContrastDark, WorkspaceTab::RadioDvr),
+        (ThemeMode::Light, WorkspaceTab::Reader),
+        (ThemeMode::Dark, WorkspaceTab::Watch),
+        (ThemeMode::HighContrastLight, WorkspaceTab::Tasks),
+        (ThemeMode::HighContrastDark, WorkspaceTab::SystemStatus),
     ] {
         app.model_mut().theme_mode = mode;
         app.model_mut().tab = tab;
         let input = RawInput {
-            screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 820.0))),
+            screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1360.0, 860.0))),
             ..RawInput::default()
         };
         let mut output = ctx.run_ui(input, |ui| render_ui(app.model_mut(), ui));
         assert_ne!(output.shapes.len(), 0);
         output.textures_delta.clear();
     }
-
-    // Desktop shuts down cleanly off the async executor (matching real OS UI main thread):
-    // ONLY Desktop's session detaches; TUI's stays intact!
-    tokio::task::spawn_blocking(move || {
-        app.shutdown();
-        drop(app);
-    })
-    .await?;
-    let remaining = cli.playback_list_all().await?;
-    assert_eq!(remaining.len(), 1);
-    assert_eq!(remaining[0].id, "tui-live-1");
-    assert_eq!(
-        remaining[0].client_id.as_deref(),
-        Some(tui.client_id().as_str())
-    );
-
-    tui.disconnect().await?;
-    service.stop().await
+    Ok(())
 }

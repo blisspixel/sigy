@@ -15,6 +15,7 @@ pub mod guidance;
 pub mod languages;
 pub mod layout;
 pub mod library;
+pub mod lifecycle;
 mod local_stream;
 pub mod monitor;
 #[cfg(target_os = "linux")]
