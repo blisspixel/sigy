@@ -16,18 +16,47 @@ pub use events::{EventStream, EventUpdate};
 pub use identity::{ClientId, ClientRole};
 pub use sigy_service::{
     Error, Result,
-    control::{
-        BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage, DoctorReport, DoctorState,
-        EVENT_RING_CAPACITY, EventBatch, MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage,
-        OrderedStationPage, PROTOCOL_VERSION, PlaybackView, RecordingPage, SchedulePage,
-        ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage, TaskPage,
+    archive::{
+        ArchiveField, ArchiveFields, ArchiveHit, ArchiveMedia, ArchivePage, ArchiveQuery,
+        ArchiveRevisions, ArchiveStop,
     },
+    claim::{
+        ClaimBasis, ClaimBasisReason, ClaimCandidatePage, ClaimEvidenceKind, ClaimEvidenceLink,
+        ClaimRelation, ClaimSighting, ClaimStatus, ClaimTextRevision, ClaimTimeline, ClaimView,
+    },
+    control::{
+        AnalysisOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage, DoctorReport,
+        DoctorState, EVENT_RING_CAPACITY, EventBatch, MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS,
+        MonitorPage, OrderedStationPage, PROTOCOL_VERSION, PlaybackView, RecognitionView,
+        RecordingPage, ScheduleOccurrenceView, SchedulePage, ScheduleRuleView, ServiceEvent,
+        ServiceEventKind, ServiceView, Snapshot, SourcePage, TaskPage,
+    },
+    diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::StationFilter,
+    lifecycle::{RenderedServiceUnit, ServicePlatform, ServiceUnitSpec},
+    monitor::{
+        BriefingExport, BriefingMember, BriefingPage, FindingOriginal, FindingPage,
+        MonitorCoverage, MonitorMatches, MonitorView, PassageMatch, SourceCoverage,
+    },
+    recognition::{RecognitionCue, TranscriptCuePage, TranscriptSummary},
     recordings::audio::{
         DEFAULT_WINDOW_MS, FULL_SCALE_MILLI, MeterChannel, MeterFrame, MeterPublisher,
         MeterSubscriber, PcmMeter,
     },
+    report_bundle::{BundleKind, ReportBundleManifest, VerifiedReportBundle},
     sources::{NetworkScope, RedirectPolicy},
-    storage::dvr::DvrStatus,
+    storage::{
+        dvr::DvrStatus,
+        revisions::{
+            CueDiff, CueDiffKind, DependentBriefing, DependentClaim, DependentFinding,
+            DependentTranslation, RevisionComparison, RevisionDependencies, RevisionMeta,
+        },
+    },
+    task::{
+        TaskCheckpoint, TaskSpec, TaskView,
+        evidence::TaskEvidenceView,
+        planner::{PlanStepView, PlannerProfileView, TaskPlanView},
+    },
+    translation::{TranslationPage, TranslationPairView},
 };
 pub use workspace::WorkspaceSummary;

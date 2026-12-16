@@ -10,15 +10,29 @@ use std::{
 
 use sigy_service::{
     Error, Result,
+    archive::{ArchivePage, ArchiveQuery},
+    claim::ClaimView,
     control::{
-        self, ClaimOperation, ClaimPage, DiagnosticsOperation, DiagnosticsPage, DirectoryOperation,
-        DoctorReport, DvrOperation, EventBatch, MonitorOperation, MonitorPage, Operation,
-        OrderedStationPage, PlaybackOperation, PlaybackView, RecordingOperation, RecordingPage,
-        ScheduleOperation, SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage,
+        self, AnalysisOperation, ClaimOperation, ClaimPage, DiagnosticsOperation, DiagnosticsPage,
+        DirectoryOperation, DoctorReport, DvrOperation, EventBatch, MonitorOperation, MonitorPage,
+        Operation, OrderedStationPage, PlaybackOperation, PlaybackView, RecognitionView,
+        RecordingOperation, RecordingPage, ScheduleOperation, SchedulePage, Snapshot, SourcePage,
+        TaskOperation, TaskPage,
     },
     discovery::StationFilter,
+    monitor::{BriefingPage, FindingPage, MonitorCoverage, MonitorMatches},
+    recognition::TranscriptCuePage,
     sources::{NetworkScope, RedirectPolicy},
-    storage::dvr::DvrStatus,
+    storage::{
+        dvr::DvrStatus,
+        revisions::{RevisionComparison, RevisionDependencies},
+    },
+    task::{
+        TaskView,
+        evidence::TaskEvidenceView,
+        planner::{PlannerProfileView, TaskPlanView},
+    },
+    translation::TranslationPage,
 };
 use tokio::sync::Semaphore;
 
@@ -325,6 +339,347 @@ impl SigyClient {
             .diagnostics
             .map(|boxed| *boxed)
             .ok_or(Error::Protocol("diagnostics page missing from response"))
+    }
+
+    /// Read redacted allow-listed diagnostic events from the finite local ring.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn diagnostics_tail(&self, limit: Option<u32>) -> Result<DiagnosticsPage> {
+        let snapshot = self
+            .metadata_request(Operation::Diagnostics {
+                command: DiagnosticsOperation::Tail { limit },
+            })
+            .await?;
+        snapshot
+            .diagnostics
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("diagnostics page missing from response"))
+    }
+
+    /// Read original-script transcript cues for one analysis pin.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn transcript_cues(
+        &self,
+        id: impl Into<String>,
+        revision: Option<i64>,
+        after: Option<u32>,
+    ) -> Result<TranscriptCuePage> {
+        let snapshot = self
+            .metadata_request(Operation::Analysis {
+                command: AnalysisOperation::Transcript {
+                    id: id.into(),
+                    revision,
+                    after,
+                },
+            })
+            .await?;
+        match snapshot.recognition.map(|boxed| *boxed) {
+            Some(RecognitionView::Transcript { page }) => Ok(page),
+            Some(RecognitionView::Empty { .. }) => Err(Error::NotFound),
+            _ => Err(Error::Protocol("transcript page missing from response")),
+        }
+    }
+
+    /// Read aligned original-script and chosen-target translation pairs for one transcript.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn translation_cues(
+        &self,
+        id: impl Into<String>,
+        transcript_revision: Option<i64>,
+        revision: Option<i64>,
+        target: Option<String>,
+        after: Option<u32>,
+    ) -> Result<TranslationPage> {
+        let snapshot = self
+            .metadata_request(Operation::Analysis {
+                command: AnalysisOperation::Translation {
+                    id: id.into(),
+                    transcript_revision,
+                    revision,
+                    target,
+                    after,
+                },
+            })
+            .await?;
+        match snapshot.recognition.map(|boxed| *boxed) {
+            Some(RecognitionView::Translation { page }) => Ok(page),
+            Some(RecognitionView::Empty { .. }) => Err(Error::NotFound),
+            _ => Err(Error::Protocol("translation page missing from response")),
+        }
+    }
+
+    /// Run a bounded literal archive search over original scripts and translations.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn archive_search(&self, query: ArchiveQuery) -> Result<ArchivePage> {
+        let snapshot = self
+            .metadata_request(Operation::Analysis {
+                command: AnalysisOperation::Search { query },
+            })
+            .await?;
+        match snapshot.recognition.map(|boxed| *boxed) {
+            Some(RecognitionView::Search { page }) => Ok(*page),
+            _ => Err(Error::Protocol("archive search page missing from response")),
+        }
+    }
+
+    /// Compare two stored transcript revisions or two translation revisions (Operation 46).
+    ///
+    /// # Errors
+    /// Returns validation, not-found, IPC, or protocol errors.
+    pub async fn compare_revisions(
+        &self,
+        id: impl Into<String>,
+        left_revision: i64,
+        right_revision: i64,
+        transcript_revision: Option<i64>,
+        target: Option<String>,
+    ) -> Result<RevisionComparison> {
+        let snapshot = self
+            .metadata_request(Operation::Analysis {
+                command: AnalysisOperation::CompareRevisions {
+                    id: id.into(),
+                    left_revision,
+                    right_revision,
+                    transcript_revision,
+                    target,
+                },
+            })
+            .await?;
+        snapshot
+            .revision_comparison
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("revision comparison missing from response"))
+    }
+
+    /// Inspect dependent translations, findings, briefings, and claims citing a transcript revision.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn revision_dependencies(
+        &self,
+        id: impl Into<String>,
+        transcript_revision: Option<i64>,
+    ) -> Result<RevisionDependencies> {
+        let snapshot = self
+            .metadata_request(Operation::Analysis {
+                command: AnalysisOperation::Dependencies {
+                    id: id.into(),
+                    transcript_revision,
+                },
+            })
+            .await?;
+        snapshot
+            .revision_dependencies
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol(
+                "revision dependencies missing from response",
+            ))
+    }
+
+    /// Inspect one watch monitor (latest derived view or an explicit historical version).
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_monitor(
+        &self,
+        id: impl Into<String>,
+        version: Option<u32>,
+    ) -> Result<MonitorPage> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::Show {
+                    id: id.into(),
+                    version,
+                },
+            })
+            .await?;
+        snapshot
+            .monitor
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("monitor page missing from response"))
+    }
+
+    /// Read stage-by-stage capture and processing coverage for a watch monitor window.
+    ///
+    /// # Errors
+    /// Returns validation, not-found, IPC, or protocol errors.
+    pub async fn monitor_coverage(
+        &self,
+        id: impl Into<String>,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<MonitorCoverage> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::Coverage {
+                    id: id.into(),
+                    from_ms,
+                    to_ms,
+                },
+            })
+            .await?;
+        match snapshot.monitor.map(|boxed| *boxed) {
+            Some(MonitorPage::Coverage { coverage }) => Ok(*coverage),
+            _ => Err(Error::Protocol("monitor coverage missing from response")),
+        }
+    }
+
+    /// Read literal passage matches for a watch monitor over `[from_ms, to_ms)`.
+    ///
+    /// # Errors
+    /// Returns validation, not-found, IPC, or protocol errors.
+    pub async fn monitor_matches(
+        &self,
+        id: impl Into<String>,
+        from_ms: i64,
+        to_ms: i64,
+    ) -> Result<MonitorMatches> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::Matches {
+                    id: id.into(),
+                    from_ms,
+                    to_ms,
+                },
+            })
+            .await?;
+        match snapshot.monitor.map(|boxed| *boxed) {
+            Some(MonitorPage::Matches { matches }) => Ok(*matches),
+            _ => Err(Error::Protocol("monitor matches missing from response")),
+        }
+    }
+
+    /// Inspect one stored finding citation for a monitor.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_finding(
+        &self,
+        monitor: impl Into<String>,
+        finding: impl Into<String>,
+    ) -> Result<FindingPage> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::ShowFinding {
+                    monitor: monitor.into(),
+                    finding: finding.into(),
+                },
+            })
+            .await?;
+        match snapshot.monitor.map(|boxed| *boxed) {
+            Some(MonitorPage::Finding { finding }) => Ok(finding),
+            _ => Err(Error::Protocol("finding page missing from response")),
+        }
+    }
+
+    /// Inspect one frozen coverage-first briefing generation.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_briefing(
+        &self,
+        monitor: impl Into<String>,
+        briefing: impl Into<String>,
+    ) -> Result<BriefingPage> {
+        let snapshot = self
+            .metadata_request(Operation::Monitor {
+                command: MonitorOperation::ShowBriefing {
+                    monitor: monitor.into(),
+                    briefing: briefing.into(),
+                },
+            })
+            .await?;
+        match snapshot.monitor.map(|boxed| *boxed) {
+            Some(MonitorPage::Briefing { briefing }) => Ok(*briefing),
+            _ => Err(Error::Protocol("briefing page missing from response")),
+        }
+    }
+
+    /// Inspect one manual claim, including timeline, sightings, evidence links, and stale basis.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_claim(&self, id: impl Into<String>) -> Result<ClaimView> {
+        let snapshot = self
+            .metadata_request(Operation::Claim {
+                command: ClaimOperation::Show { id: id.into() },
+            })
+            .await?;
+        match snapshot.claim.map(|boxed| *boxed) {
+            Some(ClaimPage::Claim { claim }) => Ok(*claim),
+            _ => Err(Error::Protocol("claim view missing from response")),
+        }
+    }
+
+    /// Inspect one finite task scope and latest checkpoint.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn show_task(&self, id: impl Into<String>) -> Result<TaskView> {
+        let snapshot = self
+            .metadata_request(Operation::Task {
+                command: TaskOperation::Show { id: id.into() },
+            })
+            .await?;
+        match snapshot.task.map(|boxed| *boxed) {
+            Some(TaskPage::Task { task, .. }) => Ok(*task),
+            _ => Err(Error::Protocol("task view missing from response")),
+        }
+    }
+
+    /// Read exact reconciled task-owned evidence without admitting any job.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn task_evidence(&self, id: impl Into<String>) -> Result<Option<TaskEvidenceView>> {
+        let snapshot = self
+            .metadata_request(Operation::Task {
+                command: TaskOperation::Evidence { id: id.into() },
+            })
+            .await?;
+        match snapshot.task.map(|boxed| *boxed) {
+            Some(TaskPage::Evidence { evidence }) => Ok(evidence.map(|boxed| *boxed)),
+            _ => Err(Error::Protocol("task evidence missing from response")),
+        }
+    }
+
+    /// Inspect one bounded local task plan and its append-only step log (S-08).
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn task_plan_status(&self, id: impl Into<String>) -> Result<TaskPlanView> {
+        let snapshot = self
+            .metadata_request(Operation::Task {
+                command: TaskOperation::PlanStatus { id: id.into() },
+            })
+            .await?;
+        match snapshot.task.map(|boxed| *boxed) {
+            Some(TaskPage::Plan { plan }) => Ok(*plan),
+            _ => Err(Error::Protocol("task plan view missing from response")),
+        }
+    }
+
+    /// List redacted local planner profiles without exposing filesystem paths (S-08).
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn list_planner_profiles(&self) -> Result<Vec<PlannerProfileView>> {
+        let snapshot = self
+            .metadata_request(Operation::Task {
+                command: TaskOperation::ListPlannerProfiles {},
+            })
+            .await?;
+        match snapshot.task.map(|boxed| *boxed) {
+            Some(TaskPage::PlannerProfiles { profiles }) => Ok(profiles),
+            _ => Err(Error::Protocol("planner profiles missing from response")),
+        }
     }
 
     /// Update an explicit budget scope limit.

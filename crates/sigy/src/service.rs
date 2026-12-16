@@ -1,4 +1,8 @@
-use std::{path::Path, time::Duration};
+use std::{
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 mod child;
 use child::ServiceChild;
@@ -7,6 +11,7 @@ use clap::Subcommand;
 use sigy_service::{
     control::{self, Operation, Snapshot},
     library::Library,
+    lifecycle::{ServicePlatform, ServiceUnitSpec, render_unit},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -24,6 +29,46 @@ pub enum ServiceCommand {
     Status,
     /// Request orderly shutdown; admitted changes finish before exit.
     Stop,
+    /// Render a read-only OS user service definition (systemd, launchd, or Windows Task Scheduler).
+    Unit {
+        /// Target platform (`linux`, `macos`, or `windows`). Defaults to the current OS.
+        #[arg(long, value_parser = ["linux", "macos", "windows"])]
+        platform: Option<String>,
+        /// Explicit sigy executable path to embed. Defaults to the current binary path.
+        #[arg(long)]
+        executable: Option<PathBuf>,
+    },
+}
+
+/// Render a read-only OS service definition without contacting any running service or modifying OS state.
+pub fn execute_unit(
+    directory: &Path,
+    platform: Option<&str>,
+    executable: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    let target = match platform {
+        Some(raw) => ServicePlatform::parse(raw)?,
+        None => ServicePlatform::host(),
+    };
+    let exe_path = match executable {
+        Some(path) => path.to_path_buf(),
+        None => std::env::current_exe()?,
+    };
+    let spec = ServiceUnitSpec {
+        platform: target,
+        executable: exe_path.display().to_string(),
+        data_dir: directory.display().to_string(),
+    };
+    let rendered = render_unit(&spec)?;
+    let mut stdout = io::stdout().lock();
+    if json {
+        serde_json::to_writer_pretty(&mut stdout, &rendered)?;
+        writeln!(stdout)?;
+    } else {
+        write!(stdout, "{}", rendered.content)?;
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -51,6 +96,7 @@ pub async fn execute(directory: &Path, command: &ServiceCommand) -> Result<Optio
             control::request(directory, Operation::Status {}).await?,
         )),
         ServiceCommand::Stop => Ok(Some(control::request(directory, Operation::Stop {}).await?)),
+        ServiceCommand::Unit { .. } => Ok(None),
     }
 }
 
@@ -120,5 +166,22 @@ impl Drop for StartingChild {
         if let Some(child) = &mut self.0 {
             child.terminate();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn service_unit_renders_all_platforms_in_text_and_json() -> Result<()> {
+        let dir = Path::new("/tmp/sigy-unit-test");
+        let exe = Path::new("/usr/local/bin/sigy");
+        for platform in ["linux", "macos", "windows"] {
+            execute_unit(dir, Some(platform), Some(exe), false)?;
+            execute_unit(dir, Some(platform), Some(exe), true)?;
+        }
+        assert!(execute_unit(dir, Some("unknown-os"), Some(exe), false).is_err());
+        Ok(())
     }
 }

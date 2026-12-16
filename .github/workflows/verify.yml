@@ -127,8 +127,11 @@ jobs:
           cargo test --locked -p sigy-service --test http_acquisition tls_hybrid_x25519_mlkem768_and_classical_fallback_negotiate_over_loopback -- --test-threads=1
           cargo test --locked -p sigy --bin sigy update::release -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::events -- --test-threads=2
+          cargo test --locked -p sigy-service --lib control::actor::event_tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::playback -- --test-threads=2
+          cargo test --locked -p sigy-service --lib lifecycle -- --test-threads=2
           cargo test --locked -p sigy-service --lib recordings::audio::meter -- --test-threads=2
+          cargo test --locked -p sigy --bin sigy service::tests -- --test-threads=2
           cargo test --locked -p sigy-client -- --test-threads=2
           cargo test --locked -p sigy-desktop -- --test-threads=2
           cargo test --package sigy --test journey --locked -- --test-threads=2

@@ -1,14 +1,19 @@
 //! Sans-IO workstation state machine for Sigy Desktop.
 //!
-//! All user interactions, offline country/place lookups, DVR range math, and backend
-//! event ingestion live here so they are 100% deterministic and unit-testable without a
-//! GPU or display server.
+//! All user interactions, offline country/place lookups, DVR range math, workspace state,
+//! ambient tray summaries, OS service lifecycle unit previews, and backend event ingestion
+//! live here so they are 100% deterministic and unit-testable without a GPU or display server.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sigy_client::{
-    EventUpdate, MeterFrame, OrderedStationPage, PlaybackView, RecordingPage, ServiceEventKind,
-    StationFilter, WorkspaceSummary,
+    ArchiveFields, ArchivePage, ArchiveQuery, ArchiveRevisions, BriefingPage, ClaimView,
+    DiagnosticsPage, DoctorState, EventUpdate, FindingPage, MeterFrame, MonitorCoverage,
+    MonitorMatches, MonitorView, OrderedStationPage, PROTOCOL_VERSION, PlannerProfileView,
+    PlaybackView, RecordingPage, RenderedServiceUnit, RevisionComparison, RevisionDependencies,
+    SchedulePage, ServiceEventKind, ServicePlatform, ServiceUnitSpec, StationFilter,
+    TaskEvidenceView, TaskPlanView, TaskView, TranscriptCuePage, TranslationPage,
+    VerifiedReportBundle, WorkspaceSummary,
 };
 use sigy_service::{
     discovery::{
@@ -16,6 +21,7 @@ use sigy_service::{
         countries::{self, Country},
         places::{self, Place},
     },
+    lifecycle::render_unit,
     storage::dvr::Recording,
 };
 
@@ -30,16 +36,32 @@ pub enum WorkspaceTab {
     #[default]
     WorldDesk,
     RadioDvr,
+    Reader,
+    Watch,
+    Tasks,
     SystemStatus,
 }
 
 impl WorkspaceTab {
+    /// Ordered navigation list matching keyboard shortcuts `1` through `6`.
+    pub const ALL: [Self; 6] = [
+        Self::WorldDesk,
+        Self::RadioDvr,
+        Self::Reader,
+        Self::Watch,
+        Self::Tasks,
+        Self::SystemStatus,
+    ];
+
     /// Display title for top navigation tabs.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::WorldDesk => "World Desk",
             Self::RadioDvr => "Radio DVR",
+            Self::Reader => "Reader & Diffs",
+            Self::Watch => "Watch & Claims",
+            Self::Tasks => "Tasks & Bundles",
             Self::SystemStatus => "System & Doctor",
         }
     }
@@ -90,6 +112,55 @@ pub enum DesktopCommand {
         session_id: String,
     },
     RefreshPlaybackSessions,
+    LoadTranscript {
+        id: String,
+        revision: Option<i64>,
+        target: Option<String>,
+    },
+    SearchArchive {
+        query: ArchiveQuery,
+    },
+    CompareRevisions {
+        id: String,
+        left_revision: i64,
+        right_revision: i64,
+        transcript_revision: Option<i64>,
+        target: Option<String>,
+    },
+    LoadDependencies {
+        id: String,
+        transcript_revision: Option<i64>,
+    },
+    RefreshMonitorsAndClaims,
+    InspectMonitor {
+        id: String,
+        from_ms: i64,
+        to_ms: i64,
+    },
+    LoadFinding {
+        monitor: String,
+        finding: String,
+    },
+    LoadBriefing {
+        monitor: String,
+        briefing: String,
+    },
+    InspectClaim {
+        id: String,
+    },
+    RefreshTasksAndSchedules,
+    InspectTask {
+        id: String,
+    },
+    InspectTaskPlan {
+        plan_id: String,
+    },
+    VerifyReportBundle {
+        path: String,
+    },
+    RefreshDiagnostics {
+        limit: u32,
+    },
 }
 
 /// Asynchronous events returned by the Tokio `SigyClient` bridge to the UI thread.
@@ -100,10 +171,175 @@ pub enum BackendEvent {
     RecordingsLoaded(Box<RecordingPage>),
     PlaybackUpdated(PlaybackView),
     PlaybackSessionsLoaded(Vec<PlaybackView>),
+    TranscriptLoaded {
+        transcript: Box<TranscriptCuePage>,
+        translation: Option<Box<TranslationPage>>,
+        dependencies: Option<Box<RevisionDependencies>>,
+    },
+    ArchiveSearchLoaded(Box<ArchivePage>),
+    RevisionComparisonLoaded(Box<RevisionComparison>),
+    RevisionDependenciesLoaded(Box<RevisionDependencies>),
+    MonitorListLoaded(Vec<String>),
+    MonitorDetailLoaded {
+        monitor: Box<MonitorView>,
+        coverage: Option<Box<MonitorCoverage>>,
+        matches: Option<Box<MonitorMatches>>,
+    },
+    FindingLoaded(Box<FindingPage>),
+    BriefingLoaded(Box<BriefingPage>),
+    ClaimListLoaded(Vec<String>),
+    ClaimLoaded(Box<ClaimView>),
+    TaskListLoaded(Vec<String>),
+    TaskDetailLoaded {
+        task: Box<TaskView>,
+        evidence: Option<Box<TaskEvidenceView>>,
+    },
+    PlannerProfilesLoaded(Vec<PlannerProfileView>),
+    TaskPlanLoaded(Box<TaskPlanView>),
+    SchedulesLoaded(Box<SchedulePage>),
+    ReportBundleVerified(std::result::Result<Box<VerifiedReportBundle>, String>),
+    DiagnosticsLoaded(Box<DiagnosticsPage>),
     ServiceEvents(EventUpdate),
     MeterUpdated(MeterFrame),
     Notice(String),
     Error(String),
+}
+
+/// Multilingual original/target reader, archive search, and Operation 46 revision diffs state.
+#[derive(Debug, Clone, Default)]
+pub struct ReaderState {
+    pub transcript_id_input: String,
+    pub revision_input: String,
+    pub target_input: String,
+    pub transcript: Option<TranscriptCuePage>,
+    pub translation: Option<TranslationPage>,
+    pub archive_term: String,
+    pub archive_language: String,
+    pub archive_target: String,
+    pub archive_fields: ArchiveFields,
+    pub archive_revisions: ArchiveRevisions,
+    pub archive_page: Option<ArchivePage>,
+    pub diff_left_input: String,
+    pub diff_right_input: String,
+    pub diff_transcript_rev_input: String,
+    pub diff_target_input: String,
+    pub comparison: Option<RevisionComparison>,
+    pub dependencies: Option<RevisionDependencies>,
+}
+
+impl ReaderState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            target_input: "en".into(),
+            diff_left_input: "1".into(),
+            diff_right_input: "2".into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// Watch topics, coverage, matches, findings, briefings, and manual claims state.
+#[derive(Debug, Clone)]
+pub struct WatchState {
+    pub monitor_ids: Vec<String>,
+    pub selected_monitor_id: Option<String>,
+    pub monitor: Option<MonitorView>,
+    pub coverage: Option<MonitorCoverage>,
+    pub matches: Option<MonitorMatches>,
+    pub window_hours: u32,
+    pub finding_id_input: String,
+    pub finding: Option<FindingPage>,
+    pub briefing_id_input: String,
+    pub briefing: Option<BriefingPage>,
+    pub claim_ids: Vec<String>,
+    pub selected_claim_id: Option<String>,
+    pub claim: Option<ClaimView>,
+}
+
+impl Default for WatchState {
+    fn default() -> Self {
+        Self {
+            monitor_ids: Vec::new(),
+            selected_monitor_id: None,
+            monitor: None,
+            coverage: None,
+            matches: None,
+            window_hours: 24,
+            finding_id_input: String::new(),
+            finding: None,
+            briefing_id_input: String::new(),
+            briefing: None,
+            claim_ids: Vec::new(),
+            selected_claim_id: None,
+            claim: None,
+        }
+    }
+}
+
+/// Tasks, bounded local planner (S-08), schedules, and offline report bundle verification state.
+#[derive(Debug, Clone, Default)]
+pub struct TasksState {
+    pub task_ids: Vec<String>,
+    pub selected_task_id: Option<String>,
+    pub task: Option<TaskView>,
+    pub evidence: Option<TaskEvidenceView>,
+    pub planner_profiles: Vec<PlannerProfileView>,
+    pub plan_id_input: String,
+    pub task_plan: Option<TaskPlanView>,
+    pub schedules: Option<SchedulePage>,
+    pub bundle_path_input: String,
+    pub verified_bundle: Option<std::result::Result<VerifiedReportBundle, String>>,
+}
+
+/// Private diagnostics ring and cross-platform OS service lifecycle template state.
+#[derive(Debug, Clone)]
+pub struct SystemState {
+    pub diagnostics: Option<DiagnosticsPage>,
+    pub lifecycle_platform: ServicePlatform,
+    pub lifecycle_executable: String,
+    pub rendered_unit: Option<RenderedServiceUnit>,
+}
+
+impl SystemState {
+    #[must_use]
+    pub fn new(data_dir: &str) -> Self {
+        let executable = std::env::current_exe().map_or_else(
+            |_| default_service_executable(ServicePlatform::host()).to_owned(),
+            |path| {
+                let name = if cfg!(windows) { "sigy.exe" } else { "sigy" };
+                path.parent().map_or_else(
+                    || path.display().to_string(),
+                    |parent| parent.join(name).display().to_string(),
+                )
+            },
+        );
+        let mut state = Self {
+            diagnostics: None,
+            lifecycle_platform: ServicePlatform::host(),
+            lifecycle_executable: executable,
+            rendered_unit: None,
+        };
+        state.refresh_unit(data_dir);
+        state
+    }
+
+    /// Re-render the read-only OS service lifecycle definition for the current platform and paths.
+    pub fn refresh_unit(&mut self, data_dir: &str) {
+        let spec = ServiceUnitSpec {
+            platform: self.lifecycle_platform,
+            executable: self.lifecycle_executable.clone(),
+            data_dir: data_dir.to_owned(),
+        };
+        self.rendered_unit = render_unit(&spec).ok();
+    }
+}
+
+const fn default_service_executable(platform: ServicePlatform) -> &'static str {
+    match platform {
+        ServicePlatform::WindowsTaskScheduler => "C:\\Program Files\\Sigy\\sigy.exe",
+        ServicePlatform::LinuxSystemdUser | ServicePlatform::MacosLaunchd => "/usr/local/bin/sigy",
+    }
 }
 
 /// Complete UI-independent workstation state driven by `render_ui` and `DesktopBridge`.
@@ -138,10 +374,17 @@ pub struct DesktopModel {
     pub selected_recording_id: Option<String>,
     pub playback_sessions: Vec<PlaybackView>,
     pub active_session_id: Option<String>,
+    pub pending_seek_us: Option<(String, u64)>,
     pub range_start_us: Option<u64>,
     pub range_end_us: Option<u64>,
     pub meter: MeterFrame,
     pub next_session_seq: u32,
+
+    // Wave 15 Workspaces
+    pub reader: ReaderState,
+    pub watch: WatchState,
+    pub tasks: TasksState,
+    pub system: SystemState,
 
     // System & Doctor
     pub workspace: Option<WorkspaceSummary>,
@@ -153,9 +396,10 @@ pub struct DesktopModel {
 }
 
 impl DesktopModel {
-    /// Initialize workstation state with offline country and place reference lists ready.
+    /// Initialize workstation state with offline country/place references and host service unit.
     #[must_use]
     pub fn new(client_id: String, data_dir_display: String, theme_mode: ThemeMode) -> Self {
+        let system = SystemState::new(&data_dir_display);
         let mut model = Self {
             client_id,
             data_dir_display,
@@ -182,10 +426,15 @@ impl DesktopModel {
             selected_recording_id: None,
             playback_sessions: Vec::new(),
             active_session_id: None,
+            pending_seek_us: None,
             range_start_us: None,
             range_end_us: None,
             meter: MeterFrame::silent(0),
             next_session_seq: 1,
+            reader: ReaderState::new(),
+            watch: WatchState::default(),
+            tasks: TasksState::default(),
+            system,
             workspace: None,
             status_banner: Some(
                 "Connecting to local sigy-service (zero direct catalog handles).".into(),
@@ -196,6 +445,52 @@ impl DesktopModel {
         model.refresh_offline_countries();
         model.refresh_offline_places();
         model
+    }
+
+    /// Deterministic one-line ambient status summary aligned with `sigy panel`.
+    #[must_use]
+    pub fn ambient_tray_summary(&self) -> String {
+        let conn = match &self.connection {
+            ConnectionState::Connecting => "connecting".to_owned(),
+            ConnectionState::Connected { service_pid, .. } => service_pid.map_or_else(
+                || format!("IPC v{PROTOCOL_VERSION}"),
+                |pid| format!("IPC v{PROTOCOL_VERSION} pid:{pid}"),
+            ),
+            ConnectionState::Resyncing => "resyncing".to_owned(),
+            ConnectionState::ServiceStopping => "stopping".to_owned(),
+            ConnectionState::Disconnected(_) => "offline".to_owned(),
+        };
+        let (captures, doctor_state) = match &self.workspace {
+            Some(ws) => {
+                let doc = if ws
+                    .doctor
+                    .checks
+                    .iter()
+                    .any(|c| c.state == DoctorState::Blocked)
+                {
+                    "BLOCKED"
+                } else if ws
+                    .doctor
+                    .checks
+                    .iter()
+                    .any(|c| c.state == DoctorState::Attention)
+                {
+                    "ATTENTION"
+                } else {
+                    "OK"
+                };
+                (ws.captures.active, doc)
+            }
+            None => (0, "PENDING"),
+        };
+        let playing = self
+            .playback_sessions
+            .iter()
+            .filter(|s| s.state != "closed")
+            .count();
+        format!(
+            "SIGY [{conn}] | captures:{captures} | playback:{playing} | doctor:{doctor_state} | paid:$0.00"
+        )
     }
 
     /// Build the exact validated [`StationFilter`] corresponding to current desk controls.
@@ -224,7 +519,8 @@ impl DesktopModel {
         }
     }
 
-    /// Queue a full refresh of workspace summary, filtered stations, and recordings.
+    /// Queue a full refresh of workspace summary, stations, recordings, monitors, claims,
+    /// tasks, schedules, and redacted diagnostics.
     pub fn queue_refresh_all(&mut self) {
         self.pending_commands.push(DesktopCommand::RefreshAll {
             filter: self.build_station_filter(),
@@ -238,6 +534,182 @@ impl DesktopModel {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
         });
+    }
+
+    /// Queue loading one transcript revision, optional translation target, and revision dependencies.
+    pub fn queue_load_transcript(&mut self) {
+        let id = self.reader.transcript_id_input.trim().to_owned();
+        if id.is_empty() {
+            self.last_error = Some("Enter a transcript/analysis ID to open.".into());
+            return;
+        }
+        let rev_raw = self.reader.revision_input.trim();
+        let revision = if rev_raw.is_empty() {
+            None
+        } else if let Ok(parsed) = rev_raw.parse::<i64>() {
+            Some(parsed)
+        } else {
+            self.last_error = Some("Transcript revision must be a positive integer.".into());
+            return;
+        };
+        let target_trimmed = self.reader.target_input.trim();
+        let target = (!target_trimmed.is_empty()).then(|| target_trimmed.to_owned());
+        self.last_error = None;
+        self.pending_commands.push(DesktopCommand::LoadTranscript {
+            id,
+            revision,
+            target,
+        });
+    }
+
+    /// Queue a bounded literal archive search using the Reader search fields.
+    pub fn queue_archive_search(&mut self) {
+        let term = self.reader.archive_term.trim();
+        if term.is_empty() {
+            self.last_error = Some("Enter a literal search term for archive search.".into());
+            return;
+        }
+        let mut query = ArchiveQuery::new(term);
+        query.fields = self.reader.archive_fields;
+        query.revisions = self.reader.archive_revisions;
+        let lang = self.reader.archive_language.trim();
+        if !lang.is_empty() {
+            query.language = Some(lang.to_owned());
+        }
+        let target = self.reader.archive_target.trim();
+        if !target.is_empty() {
+            query.target = Some(target.to_owned());
+        }
+        match query.validate() {
+            Ok(valid) => {
+                self.last_error = None;
+                self.pending_commands
+                    .push(DesktopCommand::SearchArchive { query: valid });
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// Queue Operation 46 cue-level comparison between two transcript or translation revisions.
+    pub fn queue_compare_revisions(&mut self) {
+        let id = self.reader.transcript_id_input.trim().to_owned();
+        if id.is_empty() {
+            self.last_error = Some("Enter a transcript/analysis ID to compare revisions.".into());
+            return;
+        }
+        let Ok(left_revision) = self.reader.diff_left_input.trim().parse::<i64>() else {
+            self.last_error = Some("Left revision must be a positive integer.".into());
+            return;
+        };
+        let Ok(right_revision) = self.reader.diff_right_input.trim().parse::<i64>() else {
+            self.last_error = Some("Right revision must be a positive integer.".into());
+            return;
+        };
+        let transcript_revision = if self.reader.diff_transcript_rev_input.trim().is_empty() {
+            None
+        } else if let Ok(rev) = self.reader.diff_transcript_rev_input.trim().parse::<i64>() {
+            Some(rev)
+        } else {
+            self.last_error = Some("Translation base transcript revision must be numeric.".into());
+            return;
+        };
+        let target_raw = self.reader.diff_target_input.trim();
+        let target = (!target_raw.is_empty()).then(|| target_raw.to_owned());
+        self.last_error = None;
+        self.pending_commands
+            .push(DesktopCommand::CompareRevisions {
+                id,
+                left_revision,
+                right_revision,
+                transcript_revision,
+                target,
+            });
+    }
+
+    /// Queue inspecting one watch monitor together with its recent coverage and literal matches.
+    pub fn queue_inspect_monitor(&mut self, id: String) {
+        self.watch.selected_monitor_id = Some(id.clone());
+        let to_ms = self.utc_unix_seconds.saturating_mul(1_000).max(3_600_000);
+        let span_ms = i64::from(self.watch.window_hours.clamp(1, 24 * 31)) * 3_600_000;
+        let from_ms = to_ms.saturating_sub(span_ms).max(0);
+        self.pending_commands
+            .push(DesktopCommand::InspectMonitor { id, from_ms, to_ms });
+    }
+
+    /// Queue inspecting one stored finding on the currently selected monitor.
+    pub fn queue_load_finding(&mut self) {
+        let Some(monitor) = self.watch.selected_monitor_id.clone() else {
+            self.last_error = Some("Select a watch monitor first.".into());
+            return;
+        };
+        let finding = self.watch.finding_id_input.trim().to_owned();
+        if finding.is_empty() {
+            self.last_error = Some("Enter a finding ID to inspect.".into());
+            return;
+        }
+        self.last_error = None;
+        self.pending_commands
+            .push(DesktopCommand::LoadFinding { monitor, finding });
+    }
+
+    /// Queue inspecting one frozen coverage-first briefing on the currently selected monitor.
+    pub fn queue_load_briefing(&mut self) {
+        let Some(monitor) = self.watch.selected_monitor_id.clone() else {
+            self.last_error = Some("Select a watch monitor first.".into());
+            return;
+        };
+        let briefing = self.watch.briefing_id_input.trim().to_owned();
+        if briefing.is_empty() {
+            self.last_error = Some("Enter a briefing ID to inspect.".into());
+            return;
+        }
+        self.last_error = None;
+        self.pending_commands
+            .push(DesktopCommand::LoadBriefing { monitor, briefing });
+    }
+
+    /// Queue offline verification of a redacted provenance report bundle directory.
+    pub fn queue_verify_report_bundle(&mut self) {
+        let path = self.tasks.bundle_path_input.trim().to_owned();
+        if path.is_empty() {
+            self.last_error = Some("Enter a local report bundle directory path to verify.".into());
+            return;
+        }
+        self.last_error = None;
+        self.pending_commands
+            .push(DesktopCommand::VerifyReportBundle { path });
+    }
+
+    /// Jump directly from a transcript cue, archive hit, monitor match, finding, or claim
+    /// sighting into the Radio DVR workstation at the exact cited `start_us`.
+    pub fn jump_to_dvr_citation(&mut self, recording_id: &str, start_us: u64) {
+        self.tab = WorkspaceTab::RadioDvr;
+        self.selected_recording_id = Some(recording_id.to_owned());
+        if let Some(existing) = self
+            .playback_sessions
+            .iter()
+            .find(|s| s.recording_id == recording_id && s.state != "closed")
+            .map(|s| s.id.clone())
+        {
+            self.active_session_id = Some(existing.clone());
+            self.pending_commands.push(DesktopCommand::PlaybackSeek {
+                session_id: existing,
+                seek_us: start_us,
+            });
+            self.status_banner = Some(format!(
+                "Seeking isolated desktop playback on {recording_id} to {:.1}s.",
+                crate::timeline::micros_to_secs(start_us)
+            ));
+        } else {
+            self.pending_seek_us = Some((recording_id.to_owned(), start_us));
+            self.attach_selected_recording();
+            self.status_banner = Some(format!(
+                "Attaching desktop playback on {recording_id} to jump to {:.1}s.",
+                crate::timeline::micros_to_secs(start_us)
+            ));
+        }
     }
 
     /// Refresh offline 257-territory country lookup matches from bundled CLDR reference data.
@@ -403,77 +875,31 @@ impl DesktopModel {
     /// Apply one asynchronous [`BackendEvent`] to the desktop model cleanly.
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
-            BackendEvent::WorkspaceLoaded(summary) => {
-                self.connection = ConnectionState::Connected {
-                    event_cursor: summary.event_cursor,
-                    service_pid: summary.service.as_ref().map(|svc| svc.process_id),
-                    uptime_seconds: summary.service.as_ref().map(|svc| svc.uptime_seconds),
-                };
-                self.playback_sessions
-                    .clone_from(&summary.my_playback_sessions);
-                if self.active_session_id.is_none() {
-                    self.active_session_id = summary
-                        .my_playback_sessions
-                        .first()
-                        .map(|view| view.id.clone());
-                }
-                self.workspace = Some(*summary);
-                self.last_error = None;
-                self.status_banner = Some("Connected to shared local sigy-service.".into());
-            }
-            BackendEvent::StationsLoaded(page) => {
-                if self
-                    .selected_station_id
-                    .as_deref()
-                    .is_some_and(|id| !page.entries.iter().any(|station| station.id == id))
-                {
-                    self.selected_station_id = None;
-                }
-                if self.selected_station_id.is_none() {
-                    self.selected_station_id = page.entries.first().map(|s| s.id.clone());
-                }
-                self.station_page = Some(*page);
-            }
-            BackendEvent::RecordingsLoaded(page) => {
-                self.recordings = page.entries;
-                if self
-                    .selected_recording_id
-                    .as_deref()
-                    .is_some_and(|id| !self.recordings.iter().any(|rec| rec.id == id))
-                {
-                    self.selected_recording_id = None;
-                }
-                if self.selected_recording_id.is_none() {
-                    self.selected_recording_id = self.recordings.first().map(|rec| rec.id.clone());
-                }
-            }
-            BackendEvent::PlaybackUpdated(view) => {
-                if view.state == "closed" {
-                    self.playback_sessions.retain(|s| s.id != view.id);
-                    if self.active_session_id.as_deref() == Some(view.id.as_str()) {
-                        self.active_session_id = None;
-                    }
-                    self.status_banner = Some(format!("Detached playback session {}.", view.id));
-                } else {
-                    if let Some(existing) =
-                        self.playback_sessions.iter_mut().find(|s| s.id == view.id)
-                    {
-                        *existing = view.clone();
-                    } else {
-                        self.playback_sessions.push(view.clone());
-                    }
-                    self.active_session_id = Some(view.id.clone());
-                    self.status_banner = Some(format!(
-                        "Playback {} ({}) at {:.1}s.",
-                        view.id,
-                        view.state,
-                        crate::timeline::micros_to_secs(view.playhead_us)
-                    ));
-                }
-                self.last_error = None;
-            }
+            BackendEvent::WorkspaceLoaded(summary) => self.apply_workspace_loaded(*summary),
+            BackendEvent::StationsLoaded(page) => self.apply_stations_loaded(*page),
+            BackendEvent::RecordingsLoaded(page) => self.apply_recordings_loaded(*page),
+            BackendEvent::PlaybackUpdated(view) => self.apply_playback_updated(&view),
             BackendEvent::PlaybackSessionsLoaded(sessions) => {
                 self.playback_sessions = sessions;
+            }
+            BackendEvent::TranscriptLoaded { .. }
+            | BackendEvent::ArchiveSearchLoaded(_)
+            | BackendEvent::RevisionComparisonLoaded(_)
+            | BackendEvent::RevisionDependenciesLoaded(_) => self.apply_reader_event(event),
+            BackendEvent::MonitorListLoaded(_)
+            | BackendEvent::MonitorDetailLoaded { .. }
+            | BackendEvent::FindingLoaded(_)
+            | BackendEvent::BriefingLoaded(_)
+            | BackendEvent::ClaimListLoaded(_)
+            | BackendEvent::ClaimLoaded(_) => self.apply_watch_event(event),
+            BackendEvent::TaskListLoaded(_)
+            | BackendEvent::TaskDetailLoaded { .. }
+            | BackendEvent::PlannerProfilesLoaded(_)
+            | BackendEvent::TaskPlanLoaded(_)
+            | BackendEvent::SchedulesLoaded(_)
+            | BackendEvent::ReportBundleVerified(_) => self.apply_tasks_event(event),
+            BackendEvent::DiagnosticsLoaded(page) => {
+                self.system.diagnostics = Some(*page);
             }
             BackendEvent::ServiceEvents(update) => self.apply_service_event_update(update),
             BackendEvent::MeterUpdated(frame) => {
@@ -488,6 +914,200 @@ impl DesktopModel {
         }
     }
 
+    fn apply_reader_event(&mut self, event: BackendEvent) {
+        match event {
+            BackendEvent::TranscriptLoaded {
+                transcript,
+                translation,
+                dependencies,
+            } => {
+                self.reader
+                    .transcript_id_input
+                    .clone_from(&transcript.transcript.id);
+                self.reader.transcript = Some(*transcript);
+                self.reader.translation = translation.map(|boxed| *boxed);
+                self.reader.dependencies = dependencies.map(|boxed| *boxed);
+                self.last_error = None;
+            }
+            BackendEvent::ArchiveSearchLoaded(page) => {
+                self.reader.archive_page = Some(*page);
+                self.last_error = None;
+            }
+            BackendEvent::RevisionComparisonLoaded(diff) => {
+                self.reader.comparison = Some(*diff);
+                self.last_error = None;
+            }
+            BackendEvent::RevisionDependenciesLoaded(deps) => {
+                self.reader.dependencies = Some(*deps);
+                self.last_error = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_watch_event(&mut self, event: BackendEvent) {
+        match event {
+            BackendEvent::MonitorListLoaded(ids) => {
+                self.watch.monitor_ids = ids;
+                if self.watch.selected_monitor_id.is_none()
+                    && let Some(first) = self.watch.monitor_ids.first().cloned()
+                {
+                    self.queue_inspect_monitor(first);
+                }
+            }
+            BackendEvent::MonitorDetailLoaded {
+                monitor,
+                coverage,
+                matches,
+            } => {
+                self.watch.selected_monitor_id = Some(monitor.id.clone());
+                self.watch.monitor = Some(*monitor);
+                self.watch.coverage = coverage.map(|boxed| *boxed);
+                self.watch.matches = matches.map(|boxed| *boxed);
+                self.last_error = None;
+            }
+            BackendEvent::FindingLoaded(finding) => {
+                self.watch.finding = Some(*finding);
+                self.last_error = None;
+            }
+            BackendEvent::BriefingLoaded(briefing) => {
+                self.watch.briefing = Some(*briefing);
+                self.last_error = None;
+            }
+            BackendEvent::ClaimListLoaded(ids) => {
+                self.watch.claim_ids = ids;
+                if self.watch.selected_claim_id.is_none()
+                    && let Some(first) = self.watch.claim_ids.first().cloned()
+                {
+                    self.watch.selected_claim_id = Some(first.clone());
+                    self.pending_commands
+                        .push(DesktopCommand::InspectClaim { id: first });
+                }
+            }
+            BackendEvent::ClaimLoaded(claim) => {
+                self.watch.selected_claim_id = Some(claim.id.clone());
+                self.watch.claim = Some(*claim);
+                self.last_error = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_tasks_event(&mut self, event: BackendEvent) {
+        match event {
+            BackendEvent::TaskListLoaded(ids) => {
+                self.tasks.task_ids = ids;
+                if self.tasks.selected_task_id.is_none()
+                    && let Some(first) = self.tasks.task_ids.first().cloned()
+                {
+                    self.tasks.selected_task_id = Some(first.clone());
+                    self.pending_commands
+                        .push(DesktopCommand::InspectTask { id: first });
+                }
+            }
+            BackendEvent::TaskDetailLoaded { task, evidence } => {
+                self.tasks.selected_task_id = Some(task.id.clone());
+                self.tasks.task = Some(*task);
+                self.tasks.evidence = evidence.map(|boxed| *boxed);
+                self.last_error = None;
+            }
+            BackendEvent::PlannerProfilesLoaded(profiles) => {
+                self.tasks.planner_profiles = profiles;
+            }
+            BackendEvent::TaskPlanLoaded(plan) => {
+                self.tasks.task_plan = Some(*plan);
+                self.last_error = None;
+            }
+            BackendEvent::SchedulesLoaded(page) => {
+                self.tasks.schedules = Some(*page);
+            }
+            BackendEvent::ReportBundleVerified(result) => {
+                self.tasks.verified_bundle = Some(result.map(|boxed| *boxed));
+            }
+            _ => {}
+        }
+    }
+
+    fn apply_workspace_loaded(&mut self, summary: WorkspaceSummary) {
+        self.connection = ConnectionState::Connected {
+            event_cursor: summary.event_cursor,
+            service_pid: summary.service.as_ref().map(|svc| svc.process_id),
+            uptime_seconds: summary.service.as_ref().map(|svc| svc.uptime_seconds),
+        };
+        self.playback_sessions
+            .clone_from(&summary.my_playback_sessions);
+        if self.active_session_id.is_none() {
+            self.active_session_id = summary
+                .my_playback_sessions
+                .first()
+                .map(|view| view.id.clone());
+        }
+        self.workspace = Some(summary);
+        self.last_error = None;
+        self.status_banner = Some("Connected to shared local sigy-service.".into());
+    }
+
+    fn apply_stations_loaded(&mut self, page: OrderedStationPage) {
+        if self
+            .selected_station_id
+            .as_deref()
+            .is_some_and(|id| !page.entries.iter().any(|station| station.id == id))
+        {
+            self.selected_station_id = None;
+        }
+        if self.selected_station_id.is_none() {
+            self.selected_station_id = page.entries.first().map(|s| s.id.clone());
+        }
+        self.station_page = Some(page);
+    }
+
+    fn apply_recordings_loaded(&mut self, page: RecordingPage) {
+        self.recordings = page.entries;
+        if self
+            .selected_recording_id
+            .as_deref()
+            .is_some_and(|id| !self.recordings.iter().any(|rec| rec.id == id))
+        {
+            self.selected_recording_id = None;
+        }
+        if self.selected_recording_id.is_none() {
+            self.selected_recording_id = self.recordings.first().map(|rec| rec.id.clone());
+        }
+    }
+
+    fn apply_playback_updated(&mut self, view: &PlaybackView) {
+        if view.state == "closed" {
+            self.playback_sessions.retain(|s| s.id != view.id);
+            if self.active_session_id.as_deref() == Some(view.id.as_str()) {
+                self.active_session_id = None;
+            }
+            self.status_banner = Some(format!("Detached playback session {}.", view.id));
+        } else {
+            if let Some(existing) = self.playback_sessions.iter_mut().find(|s| s.id == view.id) {
+                existing.clone_from(view);
+            } else {
+                self.playback_sessions.push(view.clone());
+            }
+            self.active_session_id = Some(view.id.clone());
+            if let Some((target_rec, seek_us)) = self.pending_seek_us.clone()
+                && target_rec == view.recording_id
+            {
+                self.pending_seek_us = None;
+                self.pending_commands.push(DesktopCommand::PlaybackSeek {
+                    session_id: view.id.clone(),
+                    seek_us,
+                });
+            }
+            self.status_banner = Some(format!(
+                "Playback {} ({}) at {:.1}s.",
+                view.id,
+                view.state,
+                crate::timeline::micros_to_secs(view.playhead_us)
+            ));
+        }
+        self.last_error = None;
+    }
+
     fn apply_service_event_update(&mut self, update: EventUpdate) {
         match update {
             EventUpdate::Events {
@@ -500,6 +1120,8 @@ impl DesktopModel {
                 let mut refresh_recordings = false;
                 let mut refresh_stations = false;
                 let mut refresh_playback = false;
+                let mut refresh_watch = false;
+                let mut refresh_tasks = false;
                 for event in events {
                     match event.kind {
                         ServiceEventKind::CaptureChanged | ServiceEventKind::SegmentSealed => {
@@ -510,6 +1132,12 @@ impl DesktopModel {
                         }
                         ServiceEventKind::PlaybackChanged => {
                             refresh_playback = true;
+                        }
+                        ServiceEventKind::MonitorChanged | ServiceEventKind::ClaimChanged => {
+                            refresh_watch = true;
+                        }
+                        ServiceEventKind::TaskChanged | ServiceEventKind::ScheduleChanged => {
+                            refresh_tasks = true;
                         }
                         ServiceEventKind::ServiceStopping => {
                             self.connection = ConnectionState::ServiceStopping;
@@ -527,6 +1155,14 @@ impl DesktopModel {
                 if refresh_playback {
                     self.pending_commands
                         .push(DesktopCommand::RefreshPlaybackSessions);
+                }
+                if refresh_watch {
+                    self.pending_commands
+                        .push(DesktopCommand::RefreshMonitorsAndClaims);
+                }
+                if refresh_tasks {
+                    self.pending_commands
+                        .push(DesktopCommand::RefreshTasksAndSchedules);
                 }
             }
             EventUpdate::ResyncRequired { .. } => {
@@ -577,6 +1213,8 @@ mod tests {
         );
         assert_ne!(model.country_matches.len(), 0);
         assert_ne!(model.place_matches.len(), 0);
+        assert!(model.system.rendered_unit.is_some());
+        assert!(model.ambient_tray_summary().contains("paid:$0.00"));
 
         model.country_query = "Canada".into();
         model.refresh_offline_countries();
@@ -598,6 +1236,41 @@ mod tests {
         assert!(filter.near.is_some());
         assert!(filter.validate().is_ok());
         assert_ne!(model.take_commands().len(), 0);
+    }
+
+    #[test]
+    fn jump_to_dvr_citation_attaches_and_seeks_after_attach_update() {
+        let mut model = DesktopModel::new(
+            "desktop-jump".into(),
+            "/tmp/sigy-jump".into(),
+            ThemeMode::Dark,
+        );
+        model.jump_to_dvr_citation("rec-42", 12_500_000);
+        assert_eq!(model.tab, WorkspaceTab::RadioDvr);
+        assert_eq!(model.selected_recording_id.as_deref(), Some("rec-42"));
+        let cmds = model.take_commands();
+        assert!(matches!(
+            cmds.as_slice(),
+            [DesktopCommand::PlaybackAttach { recording_id, .. }] if recording_id == "rec-42"
+        ));
+
+        model.apply_event(BackendEvent::PlaybackUpdated(PlaybackView {
+            id: "desktop-jump-s1".into(),
+            client_id: Some("desktop-jump".into()),
+            recording_id: "rec-42".into(),
+            state: "paused".into(),
+            playhead_us: 0,
+            live_us: Some(30_000_000),
+            earliest_us: Some(0),
+            open_tail: false,
+        }));
+        assert_eq!(
+            model.take_commands(),
+            vec![DesktopCommand::PlaybackSeek {
+                session_id: "desktop-jump-s1".into(),
+                seek_us: 12_500_000,
+            }]
+        );
     }
 
     #[test]
@@ -628,17 +1301,35 @@ mod tests {
         };
 
         model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Events {
-            events: vec![ServiceEvent {
-                cursor: 2,
-                kind: ServiceEventKind::SegmentSealed,
-                entity_id: Some("rec-1".into()),
-                detail: None,
-            }],
-            latest_cursor: 2,
+            events: vec![
+                ServiceEvent {
+                    cursor: 2,
+                    kind: ServiceEventKind::SegmentSealed,
+                    entity_id: Some("rec-1".into()),
+                    detail: None,
+                },
+                ServiceEvent {
+                    cursor: 3,
+                    kind: ServiceEventKind::MonitorChanged,
+                    entity_id: Some("mon-1".into()),
+                    detail: None,
+                },
+                ServiceEvent {
+                    cursor: 4,
+                    kind: ServiceEventKind::TaskChanged,
+                    entity_id: Some("task-1".into()),
+                    detail: None,
+                },
+            ],
+            latest_cursor: 4,
         }));
         assert_eq!(
             model.take_commands(),
-            vec![DesktopCommand::RefreshRecordings]
+            vec![
+                DesktopCommand::RefreshRecordings,
+                DesktopCommand::RefreshMonitorsAndClaims,
+                DesktopCommand::RefreshTasksAndSchedules,
+            ]
         );
 
         model.apply_event(BackendEvent::ServiceEvents(EventUpdate::ResyncRequired {

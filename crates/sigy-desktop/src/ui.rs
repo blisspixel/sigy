@@ -6,13 +6,17 @@
 //! Operation 37 PCM meter), System & Doctor overview, and keyboard shortcuts.
 
 use eframe::egui::{self, CentralPanel, Key, Panel, RichText, ScrollArea, Ui};
-use sigy_client::{DoctorState, PROTOCOL_VERSION};
+use sigy_client::PROTOCOL_VERSION;
 
 use crate::{
     globe::show_globe,
+    reader_ui::render_reader_workspace,
     state::{ConnectionState, DesktopModel, WorkspaceTab},
+    system_ui::render_system_workspace,
+    tasks_ui::render_tasks_workspace,
     theme::{DesktopPalette, ThemeMode, apply_theme},
     timeline::{TimelineScene, micros_to_secs, show_pcm_meter, show_timeline},
+    watch_ui::render_watch_workspace,
 };
 
 /// Render one complete frame of the Sigy native desktop workstation.
@@ -32,7 +36,10 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
     CentralPanel::default().show(ui, |ui| match model.tab {
         WorkspaceTab::WorldDesk => render_world_desk(model, ui, &palette),
         WorkspaceTab::RadioDvr => render_radio_dvr(model, ui, &palette),
-        WorkspaceTab::SystemStatus => render_system_status(model, ui, &palette),
+        WorkspaceTab::Reader => render_reader_workspace(model, ui, &palette),
+        WorkspaceTab::Watch => render_watch_workspace(model, ui, &palette),
+        WorkspaceTab::Tasks => render_tasks_workspace(model, ui, &palette),
+        WorkspaceTab::SystemStatus => render_system_workspace(model, ui, &palette),
     });
 }
 
@@ -46,6 +53,12 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
         } else if input.key_pressed(Key::Num2) {
             model.tab = WorkspaceTab::RadioDvr;
         } else if input.key_pressed(Key::Num3) {
+            model.tab = WorkspaceTab::Reader;
+        } else if input.key_pressed(Key::Num4) {
+            model.tab = WorkspaceTab::Watch;
+        } else if input.key_pressed(Key::Num5) {
+            model.tab = WorkspaceTab::Tasks;
+        } else if input.key_pressed(Key::Num6) {
             model.tab = WorkspaceTab::SystemStatus;
         } else if input.key_pressed(Key::T) {
             model.theme_mode = model.theme_mode.next();
@@ -82,11 +95,7 @@ fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
                 .color(palette.accent),
         );
         ui.separator();
-        for tab in [
-            WorkspaceTab::WorldDesk,
-            WorkspaceTab::RadioDvr,
-            WorkspaceTab::SystemStatus,
-        ] {
+        for tab in WorkspaceTab::ALL {
             if ui.selectable_label(model.tab == tab, tab.label()).clicked() {
                 model.tab = tab;
             }
@@ -147,7 +156,7 @@ fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette
         ui.separator();
         ui.label(
             RichText::new(
-                "Keys: 1/2/3 Tabs | T Theme | M Map | R Refresh | Space Pause | [/] Seek",
+                "Keys: 1-6 Tabs | T Theme | M Map | R Refresh | Space Pause | [/] Seek | Esc Clear",
             )
             .size(11.0)
             .color(palette.text_muted),
@@ -566,81 +575,496 @@ fn render_dvr_sessions(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalet
     }
 }
 
-fn render_system_status(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("System, Multi-Client Coexistence & Doctor");
-        ui.label(
-            RichText::new(format!(
-                "Data directory: {} | Desktop client ID: {} | Zero local SQLite handles",
-                model.data_dir_display, model.client_id
-            ))
-            .color(palette.text_muted),
-        );
-        ui.add_space(8.0);
-
-        let Some(summary) = &model.workspace else {
-            ui.label(RichText::new("Waiting for sigy-service workspace summary...").color(palette.warn));
-            return;
-        };
-
-        ui.group(|ui| {
-            ui.label(RichText::new("Service & Coexistence").strong());
-            ui.label(format!(
-                "IPC v{} | Schema v{} | SQLite {} | Event cursor #{}",
-                summary.protocol_version,
-                summary.schema_version,
-                summary.sqlite_version,
-                summary.event_cursor
-            ));
-            ui.label(format!(
-                "Captures: {} active, {} scheduled, {} interrupted, {} terminal | Dispatch available: {}",
-                summary.captures.active,
-                summary.captures.scheduled,
-                summary.captures.interrupted,
-                summary.captures.terminal,
-                summary.captures.dispatch_available
-            ));
-            ui.label(format!(
-                "DVR quota: {} bytes | charged: {} bytes | reserved: {} bytes | retention: {} days",
-                summary.dvr.quota_bytes,
-                summary.dvr.charged_bytes,
-                summary.dvr.reserved_bytes,
-                summary.dvr.retention_days
-            ));
-        });
-
-        ui.add_space(8.0);
-        ui.group(|ui| {
-            ui.label(RichText::new("Preflight Doctor Checks").strong());
-            for check in &summary.doctor.checks {
-                let (badge, color) = match check.state {
-                    DoctorState::Ok => ("OK", palette.ok),
-                    DoctorState::Attention => ("ATTENTION", palette.warn),
-                    DoctorState::Blocked => ("BLOCKED", palette.danger),
-                };
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(format!("[{badge}]")).strong().color(color));
-                    ui.label(RichText::new(&check.name).strong());
-                    ui.label(&check.detail);
-                });
-            }
-        });
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui::{Context, RawInput, Rect, pos2};
+    use sigy_client::{
+        ArchiveField, ArchiveHit, ArchiveMedia, ArchivePage, ArchiveQuery, BundleKind, ClaimBasis,
+        ClaimBasisReason, ClaimEvidenceKind, ClaimEvidenceLink, ClaimSighting, ClaimTimeline,
+        ClaimView, CueDiff, CueDiffKind, DiagnosticComponent, DiagnosticEvent, DiagnosticsPage,
+        DiagnosticsStatus, FindingOriginal, FindingPage, MonitorCoverage, MonitorMatches,
+        MonitorView, PassageMatch, PlanStepView, PlannerProfileView, RecognitionCue,
+        ReportBundleManifest, RevisionComparison, RevisionDependencies, RevisionMeta, SchedulePage,
+        ScheduleRuleView, SourceCoverage, TaskPlanView, TaskSpec, TaskView, TranscriptCuePage,
+        TranscriptSummary, TranslationPage, TranslationPairView, VerifiedReportBundle,
+    };
+    use sigy_service::monitor::{
+        MonitorCaptureUsage, MonitorProcessing, MonitorSpec, MonitorTerm, MonitorVersion,
+    };
 
-    #[test]
-    fn headless_ui_renders_every_tab_and_theme_mode_without_display_server() {
-        let ctx = Context::default();
+    fn populated_model() -> DesktopModel {
         let mut model = DesktopModel::new(
             "desktop-headless-test".into(),
             "/tmp/sigy-headless".into(),
             ThemeMode::Light,
         );
+        seed_reader_fixture(&mut model);
+        seed_reader_diff_fixture(&mut model);
+        seed_watch_fixture(&mut model);
+        seed_tasks_fixture(&mut model);
+        seed_system_fixture(&mut model);
+        model
+    }
+
+    fn seed_reader_fixture(model: &mut DesktopModel) {
+        model.reader.transcript = Some(TranscriptCuePage {
+            transcript: TranscriptSummary {
+                id: "pin-ar-1".into(),
+                revision: 2,
+                analysis_revision: 1,
+                recording_id: "rec-1".into(),
+                media_sha256: "a".repeat(64),
+                kind: "correction".into(),
+                outcome: "text".into(),
+                parent_revision: Some(1),
+                profile: "whisper-local".into(),
+                profile_sha256: Some("b".repeat(64)),
+                job_id: Some("job-1".into()),
+                job_generation: Some(1),
+                cue_count: 2,
+                text_bytes: 96,
+                created_ms: 1_700_000_000_000,
+                amount_usd: "0.000000".into(),
+                wording: "uncertain".into(),
+            },
+            coverages: Vec::new(),
+            cues: vec![RecognitionCue {
+                ordinal: 0,
+                start_us: 1_000_000,
+                end_us: 4_500_000,
+                script: "أخبار المياه العذبة من القاهرة".into(),
+            }],
+            next_after_ordinal: None,
+            stale_translation_of: Some(1),
+            stale_language_of: None,
+        });
+        model.reader.translation = Some(TranslationPage {
+            transcript_id: "pin-ar-1".into(),
+            transcript_revision: 1,
+            revision: 1,
+            job_id: "tr-1".into(),
+            profile: "llama-local".into(),
+            profile_sha256: "c".repeat(64),
+            target: "fr-CA".into(),
+            cue_count: 1,
+            translated_count: 1,
+            amount_usd: "0.000000".into(),
+            created_ms: 1_700_000_001_000,
+            pairs: vec![TranslationPairView {
+                ordinal: 0,
+                start_us: 1_000_000,
+                end_us: 4_500_000,
+                original: "أخبار المياه العذبة من القاهرة".into(),
+                state: "translated".into(),
+                english: Some("Nouvelles sur l'eau douce du Caire".into()),
+                reason: None,
+            }],
+            next_after_ordinal: None,
+            stale: Some(true),
+        });
+        model.reader.archive_page = Some(ArchivePage {
+            query: ArchiveQuery::new("المياه"),
+            hits: vec![ArchiveHit {
+                source: "src-1".into(),
+                recording_id: "rec-1".into(),
+                capture_start_ms: 1_700_000_000_000,
+                transcript_id: "pin-ar-1".into(),
+                transcript_revision: 2,
+                transcript_kind: "correction".into(),
+                cue_ordinal: 0,
+                start_us: 1_000_000,
+                end_us: 4_500_000,
+                field: ArchiveField::Original,
+                original: "أخبار المياه العذبة من القاهرة".into(),
+                translation_revision: Some(1),
+                translation_target: Some("fr-CA".into()),
+                english: Some("Nouvelles sur l'eau douce du Caire".into()),
+                untranslated_reason: None,
+                stale_transcript: false,
+                stale_translation: true,
+                media: ArchiveMedia::Retained,
+                languages: Vec::new(),
+                more_languages: false,
+            }],
+            transcripts_scanned: 1,
+            rows_scanned: 2,
+            language_rows_scanned: 0,
+            stopped: None,
+            next: None,
+        });
+    }
+
+    fn seed_reader_diff_fixture(model: &mut DesktopModel) {
+        model.reader.comparison = Some(RevisionComparison {
+            input_id: "pin-ar-1".into(),
+            scope: "transcript".into(),
+            transcript_revision: None,
+            target: None,
+            left: RevisionMeta {
+                revision: 1,
+                parent_revision: None,
+                kind: "recognition".into(),
+                profile: "whisper-local".into(),
+                profile_sha256: None,
+                target: None,
+                job_id: None,
+                job_generation: None,
+                amount_micros: 0,
+                created_ms: 1_700_000_000_000,
+            },
+            right: RevisionMeta {
+                revision: 2,
+                parent_revision: Some(1),
+                kind: "correction".into(),
+                profile: "user".into(),
+                profile_sha256: None,
+                target: None,
+                job_id: None,
+                job_generation: None,
+                amount_micros: 0,
+                created_ms: 1_700_000_002_000,
+            },
+            changed_cues: 1,
+            unchanged_cues: 0,
+            diffs: vec![CueDiff {
+                ordinal: 0,
+                kind: CueDiffKind::Changed,
+                start_us: Some(1_000_000),
+                end_us: Some(4_500_000),
+                left_text: Some("أخبار المياه".into()),
+                right_text: Some("أخبار المياه العذبة من القاهرة".into()),
+                left_reason: None,
+                right_reason: None,
+            }],
+            truncated: false,
+        });
+        model.reader.dependencies = Some(RevisionDependencies {
+            input_id: "pin-ar-1".into(),
+            transcript_revision: 1,
+            latest_transcript_revision: 2,
+            stale: true,
+            media: ArchiveMedia::Retained,
+            translations: Vec::new(),
+            findings: Vec::new(),
+            briefings: Vec::new(),
+            claims: Vec::new(),
+            truncated: false,
+        });
+    }
+
+    fn seed_watch_fixture(model: &mut DesktopModel) {
+        let spec = MonitorSpec {
+            name: "Freshwater supply".into(),
+            goal: "Track regional water reports".into(),
+            terms: vec![MonitorTerm {
+                language: "ar".into(),
+                text: "المياه".into(),
+            }],
+            sources: vec!["src-1".into()],
+            candidate_sources: Vec::new(),
+            schedules: Vec::new(),
+            daily_audio_seconds: 3_600,
+            total_audio_seconds: 14_400,
+            recognition_profile: None,
+            translation_profile: None,
+            translation_target: None,
+            capture: None,
+        };
+        model.watch.monitor_ids = vec!["water".into()];
+        model.watch.selected_monitor_id = Some("water".into());
+        model.watch.monitor = Some(MonitorView {
+            id: "water".into(),
+            version: MonitorVersion {
+                monitor_id: "water".into(),
+                version: 1,
+                spec,
+                spec_sha256: "d".repeat(64),
+                created_ms: 1_700_000_000_000,
+            },
+            paused: false,
+            active_sources: vec!["src-1".into()],
+            actions: 0,
+            processing: MonitorProcessing::default(),
+            capture_usage: MonitorCaptureUsage::default(),
+        });
+        model.watch.coverage = Some(MonitorCoverage {
+            id: "water".into(),
+            version: 1,
+            from_ms: 0,
+            to_ms: 86_400_000,
+            daily_audio_seconds: 3_600,
+            sources: vec![SourceCoverage {
+                source: "src-1".into(),
+                captures: 2,
+                published: 2,
+                recorded_us: 120_000_000,
+                gaps: 0,
+                gap_us: 0,
+                pinned: 2,
+                transcribed: 2,
+                transcribed_us: 120_000_000,
+                no_text: 0,
+                no_text_us: 0,
+                translated_cues: 4,
+                untranslated_cues: 0,
+                cues_without_translation: 0,
+                untranslated_reasons: Vec::new(),
+                truncated: false,
+            }],
+            schedules: Vec::new(),
+        });
+        model.watch.matches = Some(MonitorMatches {
+            id: "water".into(),
+            version: 1,
+            from_ms: 0,
+            to_ms: 86_400_000,
+            transcripts_scanned: 2,
+            matches: vec![PassageMatch {
+                source: "src-1".into(),
+                recording_id: "rec-1".into(),
+                capture_start_ms: 1_700_000_000_000,
+                transcript_id: "pin-ar-1".into(),
+                transcript_revision: 2,
+                cue_ordinal: 0,
+                start_us: 1_000_000,
+                end_us: 4_500_000,
+                term_language: "ar".into(),
+                term: "المياه".into(),
+                field: "original".into(),
+                original: "أخبار المياه العذبة من القاهرة".into(),
+                translation_revision: Some(1),
+                translation_target: Some("fr-CA".into()),
+                english: Some("Nouvelles sur l'eau douce du Caire".into()),
+            }],
+            more: false,
+        });
+        seed_claim_fixture(model);
+    }
+
+    fn seed_claim_fixture(model: &mut DesktopModel) {
+        model.watch.finding = Some(FindingPage {
+            monitor_id: "water".into(),
+            id: "f-1".into(),
+            transcript_id: "pin-ar-1".into(),
+            transcript_revision: 1,
+            translation_revision: 1,
+            translation_target: Some("fr-CA".into()),
+            cue_ordinal: 0,
+            original: FindingOriginal::Retained,
+            recording_id: "rec-1".into(),
+            start_us: Some(1_000_000),
+            end_us: Some(4_500_000),
+            original_script: "أخبار المياه العذبة".into(),
+            english: Some("Freshwater news".into()),
+            untranslated_reason: None,
+            stale_transcript: Some(true),
+            stale_translation: None,
+        });
+        model.watch.claim_ids = vec!["claim-1".into()];
+        model.watch.selected_claim_id = Some("claim-1".into());
+        model.watch.claim = Some(ClaimView {
+            id: "claim-1".into(),
+            created_ms: 1_700_000_000_000,
+            text_revision: 1,
+            text: "Canal flow resumed in the morning broadcast.".into(),
+            revisions: Vec::new(),
+            timeline: ClaimTimeline {
+                searched: ClaimTimeline::SEARCHED.into(),
+                library_search: false,
+                languages: ClaimTimeline::LANGUAGES.into(),
+                window: "1.0s-4.5s".into(),
+                gaps: ClaimTimeline::GAPS.into(),
+            },
+            sightings: vec![ClaimSighting {
+                id: "s-1".into(),
+                monitor_id: Some("water".into()),
+                finding_id: Some("f-1".into()),
+                recording_id: "rec-1".into(),
+                source_revision: "src-1".into(),
+                source_name: Some("Cairo Stream".into()),
+                original: FindingOriginal::Retained,
+                start_us: Some(1_000_000),
+                end_us: Some(4_500_000),
+                time_basis: "recording-media".into(),
+                stale_transcript: Some(true),
+                stale_translation: None,
+                transcript_id: None,
+                transcript_revision: None,
+                translation_revision: None,
+                translation_target: None,
+                cue_ordinal: None,
+            }],
+            evidence: vec![ClaimEvidenceLink {
+                id: "ev-1".into(),
+                sighting_id: "s-1".into(),
+                kind: ClaimEvidenceKind::Supports,
+                origin: "user".into(),
+                note: "Verified against retained recording.".into(),
+                relation: "unspecified".into(),
+            }],
+            status: "corroborated".into(),
+            status_label: "corroborated".into(),
+            status_revision: 1,
+            status_setter: Some("user".into()),
+            status_evidence: Some("ev-1".into()),
+            basis: ClaimBasis {
+                state: "review".into(),
+                evidence_id: Some("ev-1".into()),
+                sighting_id: Some("s-1".into()),
+                finding_id: Some("f-1".into()),
+                reasons: vec![ClaimBasisReason::Correction],
+            },
+            carriers: Vec::new(),
+        });
+    }
+
+    fn seed_tasks_fixture(model: &mut DesktopModel) {
+        model.tasks.task_ids = vec!["task-1".into()];
+        model.tasks.selected_task_id = Some("task-1".into());
+        model.tasks.task = Some(TaskView {
+            id: "task-1".into(),
+            template: "monitor-observation-v1".into(),
+            paid_allowance_usd: "0.000000".into(),
+            spec: TaskSpec {
+                goal: "Check regional water broadcasts".into(),
+                monitor_id: "water".into(),
+                monitor_version: 1,
+                monitor_actions: 0,
+                from_ms: 0,
+                to_ms: 86_400_000,
+            },
+            scope_sha256: "e".repeat(64),
+            monitor_spec_sha256: "d".repeat(64),
+            created_ms: 1_700_000_000_000,
+            checkpoint: 1,
+            snapshots: 1,
+            scope_current: true,
+            latest_checkpoint: None,
+        });
+        model.tasks.planner_profiles = vec![PlannerProfileView {
+            id: "plan-prof-1".into(),
+            engine: "llama.cpp".into(),
+            executable: "llama-cli".into(),
+            runtime_sha256: "1".repeat(64),
+            model_sha256: "2".repeat(64),
+            skill_id: "monitor-observation-plan-v1".into(),
+            skill_version: "1".into(),
+            skill_sha256: "3".repeat(64),
+            threads: 4,
+            memory_bytes: 512 * 1024 * 1024,
+            wall_ms: 15_000,
+            max_output_bytes: 8_192,
+            profile_sha256: "4".repeat(64),
+            created_ms: 1_700_000_000_000,
+        }];
+        model.tasks.task_plan = Some(TaskPlanView {
+            id: "plan-1".into(),
+            task_id: "task-1".into(),
+            request_id: "req-1".into(),
+            planner_profile_id: "plan-prof-1".into(),
+            profile_sha256: "4".repeat(64),
+            skill_id: "monitor-observation-plan-v1".into(),
+            skill_sha256: "3".repeat(64),
+            scope_sha256: "e".repeat(64),
+            max_steps: 4,
+            max_calls: 4,
+            max_no_progress: 2,
+            paid_allowance_usd: "0.000000".into(),
+            generation: 1,
+            state: "completed".into(),
+            no_progress_streak: 0,
+            started_ms: 1_700_000_000_000,
+            completed_ms: Some(1_700_000_005_000),
+            summary: Some("Frozen snapshot verified".into()),
+            failure: None,
+            steps: vec![PlanStepView {
+                ordinal: 0,
+                generation: 1,
+                request_id: "step-0".into(),
+                context_sha256: "5".repeat(64),
+                state_before_sha256: "6".repeat(64),
+                state_after_sha256: "7".repeat(64),
+                proposal_kind: "freeze_evidence".into(),
+                proposal_json: "{}".into(),
+                validation_outcome: "applied".into(),
+                refusal_reason: None,
+                dispatched_operation: Some("freeze_evidence".into()),
+                effect_id: Some("snap-1".into()),
+                recorded_ms: 1_700_000_001_000,
+            }],
+        });
+    }
+
+    fn seed_system_fixture(model: &mut DesktopModel) {
+        model.tasks.schedules = Some(SchedulePage {
+            rules: vec![ScheduleRuleView {
+                id: "daily-news".into(),
+                source_revision: "src-1".into(),
+                zone: "UTC".into(),
+                recurrence: "daily".into(),
+                civil_date: None,
+                weekday: None,
+                hour: 8,
+                minute: 0,
+                second: 0,
+                duration_seconds: 300,
+                maximum_bytes: 16 * 1024 * 1024,
+                revision: 1,
+                monitor_owner: None,
+                task_owned: false,
+            }],
+            occurrences: Vec::new(),
+            next_after: None,
+            newly_created: None,
+        });
+        model.tasks.verified_bundle = Some(Ok(VerifiedReportBundle {
+            manifest: ReportBundleManifest {
+                format: "sigy-report-bundle-v1".into(),
+                schema_version: 59,
+                created_ms: 1_700_000_000_000,
+                bundle_kind: BundleKind::MonitorBriefing,
+                catalog: false,
+                authority: "none".into(),
+                redacted: true,
+                include_audio: false,
+                note: "Offline verified redacted bundle.".into(),
+                files: Vec::new(),
+            },
+            verified_files: 2,
+            verified_findings: 1,
+            verified_audio_files: 0,
+            verified_media_bytes: 0,
+        }));
+        model.system.diagnostics = Some(DiagnosticsPage {
+            status: DiagnosticsStatus {
+                files: 1,
+                bytes: 512,
+                max_bytes: 1_048_576,
+                events_readable: 1,
+                corrupt_lines: 0,
+                dropped_events: 0,
+                fault: None,
+            },
+            events: vec![DiagnosticEvent {
+                ts_ms: 1_700_000_000_000,
+                seq: 1,
+                component: DiagnosticComponent::Control,
+                stage: "ipc".into(),
+                outcome: "ok".into(),
+                error_class: None,
+                entity_id: None,
+                duration_ms: Some(2),
+                count: None,
+            }],
+            cleared_files: None,
+        });
+    }
+
+    #[test]
+    fn headless_ui_renders_every_tab_and_theme_mode_without_display_server() {
+        let ctx = Context::default();
+        let mut model = populated_model();
 
         let theme_modes = [
             ThemeMode::System,
@@ -649,18 +1073,13 @@ mod tests {
             ThemeMode::HighContrastLight,
             ThemeMode::HighContrastDark,
         ];
-        let tabs = [
-            WorkspaceTab::WorldDesk,
-            WorkspaceTab::RadioDvr,
-            WorkspaceTab::SystemStatus,
-        ];
 
         for mode in theme_modes {
             model.theme_mode = mode;
-            for tab in tabs {
+            for tab in WorkspaceTab::ALL {
                 model.tab = tab;
                 let input = RawInput {
-                    screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 820.0))),
+                    screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1360.0, 860.0))),
                     ..RawInput::default()
                 };
                 let mut output = ctx.run_ui(input, |ui| {
