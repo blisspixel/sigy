@@ -43,9 +43,7 @@ impl DesktopApp {
         let bridge = DesktopBridge::start(data_dir, repaint_ctx)?;
         let mut model = DesktopModel::new(bridge.client_id().to_owned(), display, theme_mode);
         model.queue_refresh_all();
-        for cmd in model.take_commands() {
-            bridge.send(cmd);
-        }
+        dispatch_pending(&mut model, &bridge);
         Ok(Self { model, bridge })
     }
 
@@ -66,9 +64,7 @@ impl DesktopApp {
         for event in self.bridge.drain_events() {
             self.model.apply_event(event);
         }
-        for cmd in self.model.take_commands() {
-            self.bridge.send(cmd);
-        }
+        dispatch_pending(&mut self.model, &self.bridge);
     }
 
     /// Cleanly detach only this desktop window's playback sessions on exit.
@@ -85,13 +81,19 @@ impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pump();
         ui::render_ui(&mut self.model, ui);
-        for cmd in self.model.take_commands() {
-            self.bridge.send(cmd);
-        }
+        dispatch_pending(&mut self.model, &self.bridge);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.shutdown();
+    }
+}
+
+fn dispatch_pending(model: &mut DesktopModel, bridge: &DesktopBridge) {
+    for command in model.take_commands() {
+        if let Err(rejected) = bridge.send(command) {
+            model.note_unsent_command(&rejected);
+        }
     }
 }
 

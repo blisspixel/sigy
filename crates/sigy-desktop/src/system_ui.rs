@@ -253,7 +253,7 @@ fn render_release_contract_card(ui: &mut Ui, palette: &DesktopPalette) {
         ));
         ui.label(
             RichText::new(
-                "Zero automatic background phone-home checks. Run `sigy update --check --release` explicitly to verify published releases against embedded root keys.",
+                "Zero automatic background phone-home checks. `sigy update --release --check` reports availability and does not verify signatures. `sigy update --release` checks the embedded roots before install.",
             )
             .size(11.5)
             .color(palette.text_muted),

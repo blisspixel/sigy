@@ -4,11 +4,7 @@
 use eframe::egui::{self, CentralPanel, Panel, RichText, ScrollArea, Ui};
 use sigy_client::{ArchiveFields, ArchiveMedia, ArchiveRevisions, CueDiffKind};
 
-use crate::{
-    state::{DesktopCommand, DesktopModel},
-    theme::DesktopPalette,
-    timeline::micros_to_secs,
-};
+use crate::{state::DesktopModel, theme::DesktopPalette, timeline::micros_to_secs};
 
 /// Render the Reader & Revision Diffs workstation tab.
 pub fn render_reader_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -148,16 +144,7 @@ fn render_diff_controls(model: &mut DesktopModel, ui: &mut Ui) {
             model.queue_compare_revisions();
         }
         if ui.button("Inspect Dependents").clicked() {
-            let id = model.reader.transcript_id_input.trim().to_owned();
-            if !id.is_empty() {
-                let rev = model.reader.revision_input.trim().parse::<i64>().ok();
-                model
-                    .pending_commands
-                    .push(DesktopCommand::LoadDependencies {
-                        id,
-                        transcript_revision: rev,
-                    });
-            }
+            model.queue_load_dependencies();
         }
     });
 }

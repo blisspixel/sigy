@@ -88,11 +88,13 @@ pub enum DesktopCommand {
     RefreshAll {
         filter: StationFilter,
         favorites_only: bool,
+        generation: u64,
     },
     SearchStations {
         filter: StationFilter,
         favorites_only: bool,
         after: Option<String>,
+        generation: u64,
     },
     SetFavorite {
         id: String,
@@ -172,7 +174,14 @@ pub enum DesktopCommand {
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     WorkspaceLoaded(Box<WorkspaceSummary>),
-    StationsLoaded(Box<OrderedStationPage>),
+    StationsLoaded {
+        page: Box<OrderedStationPage>,
+        generation: u64,
+    },
+    StationsFailed {
+        message: String,
+        generation: u64,
+    },
     RecordingsLoaded(Box<RecordingPage>),
     PlaybackUpdated(PlaybackView),
     PlaybackSessionsLoaded(Vec<PlaybackView>),
@@ -374,6 +383,8 @@ pub struct DesktopModel {
     pub station_page: Option<OrderedStationPage>,
     pub station_after: Option<String>,
     pub station_cursor_history: Vec<Option<String>>,
+    station_load_generation: u64,
+    station_cursor_checkpoint: Option<(Option<String>, Vec<Option<String>>)>,
     pub selected_station_id: Option<String>,
     pub show_help: bool,
 
@@ -431,6 +442,8 @@ impl DesktopModel {
             station_page: None,
             station_after: None,
             station_cursor_history: Vec::new(),
+            station_load_generation: 0,
+            station_cursor_checkpoint: None,
             selected_station_id: None,
             show_help: false,
             recordings: Vec::new(),
@@ -533,20 +546,29 @@ impl DesktopModel {
     /// Queue a full refresh of workspace summary, stations, recordings, monitors, claims,
     /// tasks, schedules, and redacted diagnostics.
     pub fn queue_refresh_all(&mut self) {
+        let generation = self.start_station_request();
+        self.station_after = None;
+        self.station_cursor_history.clear();
         self.pending_commands.push(DesktopCommand::RefreshAll {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
+            generation,
         });
     }
 
     /// Queue a cached station search from page 1 using the current filters (zero remote network fetch).
+    ///
+    /// Page 1 is required after a favorite write because that write advances the catalog revision
+    /// and invalidates every cursor from the previous revision.
     pub fn queue_station_search(&mut self) {
+        let generation = self.start_station_request();
         self.station_after = None;
         self.station_cursor_history.clear();
         self.pending_commands.push(DesktopCommand::SearchStations {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
             after: None,
+            generation,
         });
     }
 
@@ -559,17 +581,23 @@ impl DesktopModel {
         else {
             return;
         };
+        let generation = self.start_station_request();
         let previous = self.station_after.replace(next.clone());
         self.station_cursor_history.push(previous);
         self.pending_commands.push(DesktopCommand::SearchStations {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
             after: Some(next),
+            generation,
         });
     }
 
     /// Return to the previous cached station page in cursor history.
     pub fn prev_station_page(&mut self) {
+        if self.station_cursor_history.is_empty() {
+            return;
+        }
+        let generation = self.start_station_request();
         let Some(previous) = self.station_cursor_history.pop() else {
             return;
         };
@@ -578,6 +606,7 @@ impl DesktopModel {
             filter: self.build_station_filter(),
             favorites_only: self.favorites_only,
             after: previous,
+            generation,
         });
     }
 
@@ -596,12 +625,24 @@ impl DesktopModel {
             id,
             favorite: !currently_favorite,
         });
-        // Reload the current page after the write so the favorite mark matches the catalog.
-        self.pending_commands.push(DesktopCommand::SearchStations {
-            filter: self.build_station_filter(),
-            favorites_only: self.favorites_only,
-            after: self.station_after.clone(),
-        });
+        self.queue_station_search();
+    }
+
+    /// Record that the background queue did not accept `command`.
+    pub fn note_unsent_command(&mut self, command: &DesktopCommand) {
+        match command {
+            DesktopCommand::RefreshAll { generation, .. }
+            | DesktopCommand::SearchStations { generation, .. } => {
+                self.fail_station_load(
+                    "The desktop command queue is full. Retry the station search.".into(),
+                    *generation,
+                );
+            }
+            _ => {
+                self.last_error =
+                    Some("The desktop command queue is full. Retry the action.".into());
+            }
+        }
     }
 
     /// Queue loading one transcript revision, optional translation target, and revision dependencies.
@@ -628,6 +669,30 @@ impl DesktopModel {
             revision,
             target,
         });
+    }
+
+    /// Queue dependent translations, findings, briefings, and claims for the Reader revision field.
+    pub fn queue_load_dependencies(&mut self) {
+        let id = self.reader.transcript_id_input.trim().to_owned();
+        if id.is_empty() {
+            self.last_error = Some("Enter a transcript/analysis ID to open.".into());
+            return;
+        }
+        let rev_raw = self.reader.revision_input.trim();
+        let transcript_revision = if rev_raw.is_empty() {
+            None
+        } else if let Ok(parsed) = rev_raw.parse::<i64>() {
+            Some(parsed)
+        } else {
+            self.last_error = Some("Transcript revision must be a positive integer.".into());
+            return;
+        };
+        self.last_error = None;
+        self.pending_commands
+            .push(DesktopCommand::LoadDependencies {
+                id,
+                transcript_revision,
+            });
     }
 
     /// Queue a bounded literal archive search using the Reader search fields.
@@ -908,13 +973,24 @@ impl DesktopModel {
 
     /// Queue relative delta seek (`+/- 10s`) on the active client-owned playback session.
     pub fn seek_relative_us(&mut self, delta_us: i64) {
-        let Some(play) = self.active_playback() else {
+        let Some(session_id) = self.active_playback().map(|view| view.id.clone()) else {
             return;
         };
-        let next_us = if delta_us < 0 {
-            play.playhead_us.saturating_sub(delta_us.unsigned_abs())
-        } else {
-            play.playhead_us.saturating_add(delta_us.unsigned_abs())
+        let next_us = {
+            let Some(play) = self
+                .playback_sessions
+                .iter_mut()
+                .find(|view| view.id == session_id)
+            else {
+                return;
+            };
+            let next_us = if delta_us < 0 {
+                play.playhead_us.saturating_sub(delta_us.unsigned_abs())
+            } else {
+                play.playhead_us.saturating_add(delta_us.unsigned_abs())
+            };
+            play.playhead_us = next_us;
+            next_us
         };
         self.seek_active_playback(next_us);
     }
@@ -944,7 +1020,15 @@ impl DesktopModel {
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::WorkspaceLoaded(summary) => self.apply_workspace_loaded(*summary),
-            BackendEvent::StationsLoaded(page) => self.apply_stations_loaded(*page),
+            BackendEvent::StationsLoaded { page, generation } => {
+                self.apply_stations_loaded(*page, generation);
+            }
+            BackendEvent::StationsFailed {
+                message,
+                generation,
+            } => {
+                self.fail_station_load(message, generation);
+            }
             BackendEvent::RecordingsLoaded(page) => self.apply_recordings_loaded(*page),
             BackendEvent::PlaybackUpdated(view) => self.apply_playback_updated(&view),
             BackendEvent::PlaybackSessionsLoaded(sessions) => {
@@ -1115,7 +1199,12 @@ impl DesktopModel {
         self.status_banner = Some("Connected to shared local sigy-service.".into());
     }
 
-    fn apply_stations_loaded(&mut self, page: OrderedStationPage) {
+    fn apply_stations_loaded(&mut self, page: OrderedStationPage, generation: u64) {
+        if !self.accept_station_generation(generation) {
+            return;
+        }
+        self.station_cursor_checkpoint = None;
+        self.last_error = None;
         if self
             .selected_station_id
             .as_deref()
@@ -1127,6 +1216,41 @@ impl DesktopModel {
             self.selected_station_id = page.entries.first().map(|s| s.id.clone());
         }
         self.station_page = Some(page);
+    }
+
+    fn fail_station_load(&mut self, message: String, generation: u64) {
+        if !self.accept_station_generation(generation) {
+            return;
+        }
+        if let Some((after, history)) = self.station_cursor_checkpoint.take() {
+            self.station_after = after;
+            self.station_cursor_history = history;
+        }
+        self.last_error = Some(message);
+    }
+
+    fn start_station_request(&mut self) -> u64 {
+        if self.station_cursor_checkpoint.is_none() {
+            self.station_cursor_checkpoint = Some((
+                self.station_after.clone(),
+                self.station_cursor_history.clone(),
+            ));
+        }
+        self.station_load_generation = self.station_load_generation.wrapping_add(1);
+        self.station_load_generation
+    }
+
+    /// Whether a cached station page request is still in flight.
+    ///
+    /// The cursor checkpoint exists only until the newest request settles, so the
+    /// sidebar can avoid presenting the previous page as the page just requested.
+    #[must_use]
+    pub const fn stations_loading(&self) -> bool {
+        self.station_cursor_checkpoint.is_some()
+    }
+
+    const fn accept_station_generation(&self, generation: u64) -> bool {
+        generation == self.station_load_generation
     }
 
     fn apply_recordings_loaded(&mut self, page: RecordingPage) {
@@ -1450,6 +1574,19 @@ mod tests {
             model.take_commands().as_slice(),
             [DesktopCommand::LoadTranscript { id, revision: Some(2), .. }] if id == "pin-1"
         ));
+        model.reader.revision_input = "not-a-num".into();
+        model.queue_load_dependencies();
+        assert!(model.last_error.is_some());
+        assert_eq!(model.take_commands(), Vec::new());
+        model.reader.revision_input.clear();
+        model.queue_load_dependencies();
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::LoadDependencies {
+                transcript_revision: None,
+                ..
+            }]
+        ));
 
         model.queue_archive_search();
         assert!(model.last_error.is_some());
@@ -1545,8 +1682,40 @@ mod tests {
             Some(DesktopCommand::SearchStations { after: None, .. })
         ));
         assert_eq!(commands.len(), 4);
+        assert!(model.stations_loading());
+        if let Some(page) = model.station_page.clone() {
+            let generation = model.station_load_generation;
+            model.apply_event(BackendEvent::StationsLoaded {
+                page: Box::new(page),
+                generation,
+            });
+        }
+        assert!(!model.stations_loading());
+        let saved_after = model.station_after.clone();
+        model.queue_station_search();
+        assert!(model.stations_loading());
+        assert!(model.station_after.is_none());
+        let generation = model.station_load_generation;
+        model.apply_event(BackendEvent::StationsFailed {
+            message: "ordered station cursor scope changed; restart search".into(),
+            generation,
+        });
+        assert!(!model.stations_loading());
+        assert_eq!(model.station_after, saved_after);
+        let rejected = model.take_commands();
+        assert_eq!(rejected.len(), 1);
+        model.note_unsent_command(&rejected[0]);
+        assert!(!model.stations_loading());
+        assert!(model.last_error.is_some());
+    }
 
-        // Playback pause / seek relative / live / detach + close update.
+    #[test]
+    fn playback_controls_queue_seek_pause_and_detach() {
+        let mut model = DesktopModel::new(
+            "desktop-cov".into(),
+            "/tmp/sigy-cov".into(),
+            ThemeMode::Light,
+        );
         model.apply_event(BackendEvent::PlaybackUpdated(PlaybackView {
             id: "s1".into(),
             client_id: Some("desktop-cov".into()),
