@@ -151,6 +151,7 @@ const ENTER: &[Act] = &[Act::Enter];
 const TAB: &[Act] = &[Act::Tab];
 const SPIN: &[Act] = &[Act::Char('s')];
 const MAP: &[Act] = &[Act::Char('m')];
+const NEWS_LAYER: &[Act] = &[Act::Char('N')];
 const TURN: &[Act] = &[
     Act::Char('h'),
     Act::Char('l'),
@@ -1084,6 +1085,7 @@ fn globe() -> Vec<Action> {
             SPIN_OFF,
         ),
         row(MAP, "m map", Group::View, "  m map", Show::Always),
+        row(NEWS_LAYER, "", Group::View, "  N news layer", Show::Always),
         row(ZOOM, "z zoom", Group::View, "  z zoom", Show::Always),
         row(RELOAD, "r reload", Group::View, "  r reload", Show::Always),
         slot(

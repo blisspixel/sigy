@@ -98,6 +98,11 @@ pub(super) enum Message {
         source_id: String,
         result: Result<crate::storage::news_items::NewsRefreshCommit>,
     },
+    NewsTranslationFinished {
+        source_id: String,
+        item_id: String,
+        result: Result<crate::storage::news_items::NewsItemTranslationInput>,
+    },
     Schedules,
     ListenReady {
         id: String,
@@ -159,6 +164,7 @@ struct Actor {
     podcast_worker: Option<Worker>,
     text_worker: Option<Worker>,
     news_worker: Option<Worker>,
+    news_translation_worker: Option<Worker>,
     validation_worker: Option<Worker>,
     planner_worker: Option<(String, Worker)>,
     diagnostics: crate::diagnostics::DiagnosticSink,
@@ -221,7 +227,8 @@ impl Actor {
                     | super::PodcastOperation::Text { .. },
             }
             | Operation::News {
-                command: super::NewsOperation::Refresh { .. },
+                command:
+                    super::NewsOperation::Refresh { .. } | super::NewsOperation::TranslateItem { .. },
             } => self.stage_network_operation(operation)?,
             Operation::Record { command }
                 if matches!(
@@ -331,6 +338,26 @@ impl Actor {
                 self.start_news_refresh(&id, force)?;
                 Ok(Operation::News {
                     command: super::NewsOperation::ShowSource { id },
+                })
+            }
+            Operation::News {
+                command:
+                    super::NewsOperation::TranslateItem {
+                        source_id,
+                        item_id,
+                        revision,
+                        profile,
+                        target,
+                    },
+            } => {
+                let item_rev =
+                    self.start_news_translation(&source_id, &item_id, revision, &profile, &target)?;
+                Ok(Operation::News {
+                    command: super::NewsOperation::ListTranslations {
+                        source_id,
+                        item_id,
+                        revision: Some(item_rev),
+                    },
                 })
             }
             other => Ok(other),
@@ -1103,6 +1130,9 @@ impl Actor {
         if let Some(worker) = &self.news_worker {
             worker.stop.send_replace(true);
         }
+        if let Some(worker) = &self.news_translation_worker {
+            worker.stop.send_replace(true);
+        }
         if let Some(worker) = &self.validation_worker {
             worker.stop.send_replace(true);
         }
@@ -1127,6 +1157,7 @@ impl Actor {
             && self.podcast_worker.is_none()
             && self.text_worker.is_none()
             && self.news_worker.is_none()
+            && self.news_translation_worker.is_none()
             && self.validation_worker.is_none()
             && self.planner_worker.is_none()
             && self.pool.is_empty()
@@ -1168,6 +1199,7 @@ pub(super) fn spawn(
         podcast_worker: None,
         text_worker: None,
         news_worker: None,
+        news_translation_worker: None,
         validation_worker: None,
         planner_worker: None,
         diagnostics: crate::diagnostics::DiagnosticSink::new(diagnostics_dir),
@@ -1456,6 +1488,20 @@ fn dispatch_analysis_worker_event(actor: &mut Actor, message: Message) -> bool {
                 "news_refresh",
             )
         }
+        Message::NewsTranslationFinished {
+            source_id,
+            item_id,
+            result,
+        } => {
+            let ok = actor.finish_news_translation(result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::AnalysisChanged,
+                &format!("{source_id}:{item_id}"),
+                "news_translate",
+            )
+        }
         _ => false,
     }
 }
@@ -1667,6 +1713,16 @@ fn news_mutation_event(
         super::NewsOperation::Refresh { id, .. } => Some((
             super::events::ServiceEventKind::SourceChanged,
             Some(id.clone()),
+        )),
+        super::NewsOperation::TranslateItem {
+            source_id, item_id, ..
+        } => Some((
+            super::events::ServiceEventKind::AnalysisChanged,
+            Some(format!("{source_id}:{item_id}")),
+        )),
+        super::NewsOperation::PublishFinding { spec } => Some((
+            super::events::ServiceEventKind::MonitorChanged,
+            Some(spec.monitor_id.clone()),
         )),
         _ => None,
     }

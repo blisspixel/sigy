@@ -31,6 +31,7 @@ mod languages;
 mod listen;
 mod mcp;
 mod monitor;
+mod music;
 mod news;
 mod panel;
 mod play;
@@ -40,6 +41,7 @@ mod radio;
 mod report;
 mod schedule;
 mod service;
+mod signal;
 mod sources;
 mod style;
 mod task;
@@ -192,6 +194,16 @@ enum Command {
     Anomaly {
         #[command(subcommand)]
         command: anomaly::AnomalyCommand,
+    },
+    /// Record and inspect receive-only music airplay.
+    Music {
+        #[command(subcommand)]
+        command: music::MusicCommand,
+    },
+    /// Inspect receive-only RF, band, and packet artifacts.
+    Signal {
+        #[command(subcommand)]
+        command: signal::SignalCommand,
     },
     /// Initialize and inspect local durable storage.
     Library {
@@ -437,6 +449,10 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
             command.operation()?
         } else if let Command::Anomaly { command } = &cli.command {
             command.operation()
+        } else if let Command::Music { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Signal { command } = &cli.command {
+            command.operation()?
         } else if let Command::Provider { command } = &cli.command {
             command.operation()
         } else if let Command::Diagnostics { command } = &cli.command {
@@ -765,6 +781,10 @@ fn render_library_snapshot(
         news::render(stdout, news_snap)?;
     } else if let Some(anomaly_snap) = &view.anomaly {
         anomaly::render(stdout, anomaly_snap)?;
+    } else if let Some(music_snap) = &view.music {
+        music::render(stdout, music_snap)?;
+    } else if let Some(signal_snap) = &view.signal {
+        signal::render(stdout, signal_snap)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {

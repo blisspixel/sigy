@@ -19,8 +19,11 @@ use crate::{
     sources::{NetworkScope, RedirectPolicy},
 };
 
+mod extensions;
 #[cfg(test)]
 mod tests;
+
+pub use extensions::NewsItemTranslationInput;
 
 const MAX_NEWS_SOURCES: i64 = 64;
 const MAX_ITEMS_PER_SOURCE: usize = 500;
@@ -95,6 +98,7 @@ pub(super) fn migrate_064(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v64 -> v63 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_064_for_tests(connection: &Connection) -> Result<()> {
+    super::signals::revert_065_for_tests(connection)?;
     let tables = [
         "news_sources",
         "news_politeness",

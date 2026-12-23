@@ -435,6 +435,68 @@ pub struct NewsItemView {
     pub body_text: String,
 }
 
+/// Append-only NMT/LLM translation revision bound to one immutable [`NewsItemView`] revision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsItemTranslationView {
+    pub source_id: String,
+    pub item_id: String,
+    pub item_revision: i64,
+    pub target: String,
+    pub revision: i64,
+    pub latest: bool,
+    pub profile_id: String,
+    pub profile_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_language: Option<String>,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translated_body: Option<String>,
+    pub created_ms: i64,
+}
+
+/// Request to bind a literal monitor finding onto a stored news item revision (and optional translation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsFindingSpec {
+    pub monitor_id: String,
+    pub finding_id: String,
+    pub source_id: String,
+    pub item_id: String,
+    pub item_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_revision: Option<i64>,
+    pub matched_term: String,
+}
+
+/// Immutable monitor finding bound to an article revision and reporting live staleness flags.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewsFindingView {
+    pub monitor_id: String,
+    pub id: String,
+    pub source_id: String,
+    pub item_id: String,
+    pub item_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_revision: Option<i64>,
+    pub stale_item: bool,
+    pub stale_translation: bool,
+    pub matched_term: String,
+    pub excerpt: String,
+    pub created_ms: i64,
+}
+
 /// Bounded IPC snapshot returned by `Operation::News`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -447,4 +509,10 @@ pub struct NewsSnapshot {
     pub selected_item: Option<NewsItemView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub translations: Vec<NewsItemTranslationView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<NewsFindingView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<NewsFindingView>,
 }

@@ -94,6 +94,7 @@ fn actor(root: &Path, sender: &mpsc::Sender<Message>) -> Result<Actor> {
         podcast_worker: None,
         text_worker: None,
         news_worker: None,
+        news_translation_worker: None,
         validation_worker: None,
         planner_worker: None,
         diagnostics: crate::diagnostics::DiagnosticSink::new(diag_dir),

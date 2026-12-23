@@ -114,6 +114,41 @@ pub fn header_lines(model: &Explorer, width: usize, prefix: &str) -> Vec<Line<'s
         "on this page"
     };
     let available = width.saturating_sub(ratatui::text::Span::raw(prefix).width());
+    if model.show_news_layer() {
+        let news_total = model.news_markers().len();
+        let news_mapped = model
+            .news_markers()
+            .iter()
+            .filter(|marker| marker.coordinates.and_then(place).is_some())
+            .count();
+        let candidates = [
+            format!(
+                "{view} | geometric night at {utc} | {} of {} stations {context} (approx) | +{news_mapped}/{news_total} news (source-declared)",
+                counts.mapped, counts.total,
+            ),
+            format!(
+                "{view} | night {utc} | {}/{} stations | +{news_mapped}/{news_total} news (source-declared)",
+                counts.mapped, counts.total,
+            ),
+            format!(
+                "{view} | {}/{} stations | +{news_mapped}/{news_total} news",
+                counts.mapped, counts.total,
+            ),
+        ];
+        let text = candidates
+            .into_iter()
+            .find(|candidate| ratatui::text::Span::raw(candidate.as_str()).width() <= available)
+            .unwrap_or_else(|| {
+                clip_words(
+                    &format!(
+                        "{view} | {}/{} | +{news_mapped}/{news_total} news",
+                        counts.mapped, counts.total
+                    ),
+                    available,
+                )
+            });
+        return vec![Line::from(text)];
+    }
     let candidates = [
         format!(
             "{view} | geometric night at {utc} | {} of {} stations {context} have directory coordinates (approximate)",
@@ -284,6 +319,9 @@ impl Widget for GlobeWidget<'_> {
                 }
                 ctx.layer();
                 draw_stations(ctx, model, &view, palette);
+                if model.show_news_layer() {
+                    draw_news_markers(ctx, model, &view, palette);
+                }
                 if model.flourish_wordmark() {
                     ctx.print(
                         0.0,
@@ -539,6 +577,39 @@ fn draw_stations(ctx: &mut Context<'_>, model: &Explorer, view: &MapView, palett
             cluster.point.x,
             cluster.point.y,
             Span::styled(cluster.shown(lit), style),
+        );
+    }
+}
+
+fn draw_news_markers(ctx: &mut Context<'_>, model: &Explorer, view: &MapView, palette: MapPalette) {
+    let mut cells = std::collections::BTreeSet::<(u16, u16)>::new();
+    for marker in model.news_markers() {
+        let Some(coords) = marker.coordinates.and_then(place) else {
+            continue;
+        };
+        let point = if view.flat {
+            Some(equirectangular(coords))
+        } else {
+            view.projection.and_then(|proj| proj.project(coords))
+        };
+        let Some(point) = point else {
+            continue;
+        };
+        let Some(cell) = view.cell(point) else {
+            continue;
+        };
+        if !cells.insert(cell) {
+            continue;
+        }
+        ctx.print(
+            point.x,
+            point.y,
+            Span::styled(
+                "+",
+                Style::default()
+                    .fg(palette.live)
+                    .add_modifier(Modifier::BOLD),
+            ),
         );
     }
 }
@@ -1009,5 +1080,83 @@ mod tests {
         assert!(lines.iter().all(|line| line.len() >= 2));
         let points: usize = lines.iter().map(Vec::len).sum();
         assert!(points > 4_000, "{points}");
+    }
+
+    #[test]
+    fn news_layer_toggle_emits_effect_leaves_off_unchanged_and_renders_source_declared_header() {
+        use ratatui::layout::Rect;
+        use sigy_service::news::NewsGeoOrigin;
+
+        let mut model = Explorer::new(
+            Modes {
+                reduced_motion: true,
+                linear: false,
+                monochrome: true,
+                emphasis: crate::explorer::state::Emphasis::Standard,
+            },
+            1_709_164_800_000,
+        );
+        model.handle(Key::Char('7'));
+        let off_header = header_lines(&model, 80, "");
+        let area = Rect::new(0, 0, 80, 24);
+        let mut off_buf = Buffer::empty(area);
+        GlobeWidget::new(&model, false).render(area, &mut off_buf);
+        assert!(!model.show_news_layer());
+
+        let wide_off_header = header_lines(
+            &{
+                let mut m = model.clone();
+                m.handle(Key::Char('m'));
+                assert_eq!(m.handle(Key::Char('N')), Effect::NewsLayerLoad);
+                m
+            },
+            120,
+            "",
+        )[0]
+        .to_string();
+        assert!(wide_off_header.contains("+0/0 news"), "{wide_off_header}");
+
+        // Toggling 'N' on Globe requests news markers; toggling again turns OFF cleanly.
+        assert_eq!(model.handle(Key::Char('N')), Effect::NewsLayerLoad);
+        assert!(model.show_news_layer());
+        let empty_on_narrow = header_lines(&model, 80, "")[0].to_string();
+        assert!(empty_on_narrow.contains("+0/0 news"), "{empty_on_narrow}");
+
+        model.load_news_markers(vec![
+            super::super::state::NewsGlobeMarker {
+                id: "swiss-wire".into(),
+                name: "Swiss Wire".into(),
+                country_code: "CH".into(),
+                city: Some("Geneva".into()),
+                coordinates: Some(Coordinates {
+                    latitude: 46.2,
+                    longitude: 6.14,
+                }),
+                geo_origin: NewsGeoOrigin::SourceDeclared,
+            },
+            super::super::state::NewsGlobeMarker {
+                id: "no-coords".into(),
+                name: "National Only".into(),
+                country_code: "FR".into(),
+                city: None,
+                coordinates: None,
+                geo_origin: NewsGeoOrigin::SourceDeclared,
+            },
+        ]);
+        let narrow = header_lines(&model, 80, "")[0].to_string();
+        assert!(narrow.contains("+1/2 news"), "{narrow}");
+        let wide = header_lines(&model, 120, "")[0].to_string();
+        assert!(wide.contains("+1/2 news (source-declared)"), "{wide}");
+
+        let mut on_buf = Buffer::empty(area);
+        GlobeWidget::new(&model, false).render(area, &mut on_buf);
+        assert!(on_buf.content.iter().any(|c| c.symbol() == "+"));
+
+        // Turning OFF restores baseline render and header byte-for-byte.
+        assert_eq!(model.handle(Key::Char('N')), Effect::None);
+        assert_eq!(header_lines(&model, 80, ""), off_header);
+        let mut restored_buf = Buffer::empty(area);
+        GlobeWidget::new(&model, false).render(area, &mut restored_buf);
+        assert_eq!(off_buf.content, restored_buf.content);
     }
 }

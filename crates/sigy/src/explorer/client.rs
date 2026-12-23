@@ -128,6 +128,7 @@ pub async fn perform(directory: &Path, model: &mut Explorer, effect: &Effect) ->
         | Effect::JobCaptureShow { .. }
         | Effect::JobScheduleShow { .. }
         | Effect::JobTaskShow { .. } => perform_job(directory, model, effect).await,
+        Effect::NewsLayerLoad => perform_news_layer(directory, model).await,
         Effect::Search(query) => {
             adopt_search(
                 model,
@@ -164,6 +165,19 @@ pub async fn perform(directory: &Path, model: &mut Explorer, effect: &Effect) ->
             Ok(())
         }
     }
+}
+
+#[cfg(test)]
+async fn perform_news_layer(directory: &Path, model: &mut Explorer) -> Result<(), Error> {
+    let result = fetch(
+        directory,
+        Operation::News {
+            command: sigy_service::control::NewsOperation::ListSources {},
+        },
+    )
+    .await;
+    adopt_news_layer(model, result);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -279,6 +293,9 @@ pub fn operations_for(effect: &Effect, model: &Explorer) -> Vec<Operation> {
         }],
         Effect::JobTaskShow { id } => vec![Operation::Task {
             command: TaskOperation::Show { id: id.clone() },
+        }],
+        Effect::NewsLayerLoad => vec![Operation::News {
+            command: sigy_service::control::NewsOperation::ListSources {},
         }],
         Effect::Reload => vec![
             Operation::Status {},
@@ -773,6 +790,41 @@ fn manage(directory: Option<&str>, verb: &str, id: &str) -> String {
         &format!("sigy {verb} {}", sigy_service::guidance::shell_quote(id)),
         directory,
     )
+}
+
+pub(super) fn adopt_news_layer(model: &mut Explorer, result: Result<(bool, Snapshot), Error>) {
+    match result {
+        Ok((_, snapshot)) => {
+            let Some(news) = snapshot.news else {
+                model.fail_news_layer("News layer unavailable.");
+                return;
+            };
+            let markers = news
+                .sources
+                .into_iter()
+                .map(|src| {
+                    let coordinates =
+                        src.coverage
+                            .lat_e5
+                            .zip(src.coverage.lon_e5)
+                            .map(|(lat, lon)| super::state::Coordinates {
+                                latitude: f64::from(lat) / 100_000.0,
+                                longitude: f64::from(lon) / 100_000.0,
+                            });
+                    super::state::NewsGlobeMarker {
+                        id: src.id,
+                        name: src.name,
+                        country_code: src.coverage.country_code,
+                        city: src.coverage.city,
+                        coordinates,
+                        geo_origin: src.coverage.geo_origin,
+                    }
+                })
+                .collect();
+            model.load_news_markers(markers);
+        }
+        Err(error) => report(model, &error),
+    }
 }
 
 pub(super) fn adopt_job_capture_show(
@@ -1439,6 +1491,23 @@ mod tests {
                     | sigy_service::control::NewsOperation::ListItems { .. }
                     | sigy_service::control::NewsOperation::ShowItem { .. }
                     | sigy_service::control::NewsOperation::MatchPassages { .. }
+                    | sigy_service::control::NewsOperation::ListTranslations { .. }
+                    | sigy_service::control::NewsOperation::ShowFinding { .. }
+                    | sigy_service::control::NewsOperation::ListFindings { .. }
+            ),
+            Operation::Music { command } => !matches!(
+                command,
+                sigy_service::control::MusicOperation::ListObservations { .. }
+                    | sigy_service::control::MusicOperation::WeeklyReport { .. }
+            ),
+            Operation::Signal { command } => !matches!(
+                command,
+                sigy_service::control::SignalOperation::ListArtifacts { .. }
+                    | sigy_service::control::SignalOperation::ShowArtifact { .. }
+                    | sigy_service::control::SignalOperation::ListBands {}
+                    | sigy_service::control::SignalOperation::InspectLoraFrame { .. }
+                    | sigy_service::control::SignalOperation::RenderWaterfall { .. }
+                    | sigy_service::control::SignalOperation::RfiCheck { .. }
             ),
             Operation::Anomaly { command } => !matches!(
                 command,

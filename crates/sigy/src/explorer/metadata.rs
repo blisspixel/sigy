@@ -60,6 +60,7 @@ enum Kind {
     JobTaskShow {
         id: String,
     },
+    NewsLayer,
 }
 
 struct Job {
@@ -144,6 +145,10 @@ enum ReadOutcome {
     JobTaskShow {
         epoch: u64,
         id: String,
+        result: Attempt<(bool, Snapshot)>,
+    },
+    NewsLayer {
+        epoch: u64,
         result: Attempt<(bool, Snapshot)>,
     },
 }
@@ -308,6 +313,7 @@ impl Reads {
             | Effect::JobCaptureShow { .. }
             | Effect::JobScheduleShow { .. }
             | Effect::JobTaskShow { .. } => self.enqueue_job(runtime, directory, model, effect),
+            Effect::NewsLayerLoad => self.enqueue(runtime, directory, model, Kind::NewsLayer),
             Effect::SetFavorite { .. } | Effect::ProtectInterval { .. } => {
                 self.submit_write(runtime, directory, model, effect);
             }
@@ -774,6 +780,18 @@ async fn execute(directory: &Path, epoch: u64, kind: Kind) -> ReadOutcome {
             job_show_outcome(directory, epoch, id, JobRead::Schedule).await
         }
         Kind::JobTaskShow { id } => job_show_outcome(directory, epoch, id, JobRead::Task).await,
+        Kind::NewsLayer => ReadOutcome::NewsLayer {
+            epoch,
+            result: finish(
+                client::fetch(
+                    directory,
+                    sigy_service::control::Operation::News {
+                        command: sigy_service::control::NewsOperation::ListSources {},
+                    },
+                )
+                .await,
+            ),
+        },
     }
 }
 
@@ -905,6 +923,10 @@ fn closed_read(epoch: u64, kind: &Kind) -> ReadOutcome {
             id: id.clone(),
             result: Attempt::Closed,
         },
+        Kind::NewsLayer => ReadOutcome::NewsLayer {
+            epoch,
+            result: Attempt::Closed,
+        },
     }
 }
 
@@ -982,6 +1004,10 @@ fn adopt_read(model: &mut Explorer, outcome: ReadOutcome) {
         | ReadOutcome::JobCaptureShow { .. }
         | ReadOutcome::JobScheduleShow { .. }
         | ReadOutcome::JobTaskShow { .. }) => adopt_job_read(model, other),
+        ReadOutcome::NewsLayer { result, .. } => match result {
+            Attempt::Closed => model.note_message(UNRESOLVED),
+            Attempt::Finished(result) => client::adopt_news_layer(model, *result),
+        },
     }
 }
 
@@ -1051,7 +1077,8 @@ fn epoch_of(outcome: &ReadOutcome) -> u64 {
         | ReadOutcome::JobsList { epoch, .. }
         | ReadOutcome::JobCaptureShow { epoch, .. }
         | ReadOutcome::JobScheduleShow { epoch, .. }
-        | ReadOutcome::JobTaskShow { epoch, .. } => *epoch,
+        | ReadOutcome::JobTaskShow { epoch, .. }
+        | ReadOutcome::NewsLayer { epoch, .. } => *epoch,
     }
 }
 

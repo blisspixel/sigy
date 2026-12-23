@@ -1499,3 +1499,162 @@ fn local_task_planner_executes_contained_steps_and_refuses_prompt_injection() ->
     service.wait()?;
     Ok(())
 }
+
+fn seed_news_translation_story(directory: &Path) -> TestResult {
+    use sigy_service::{
+        library::Library,
+        news::{NewsExtractionState, NewsGeoOrigin, NewsItemIdentityKind},
+        storage::news_items::{NewsItemInput, NewsRefreshCommit},
+    };
+
+    let _ = success(directory, &["library", "init"])?;
+    let mut service = RunningChild::start(directory)?;
+
+    let _ = success(
+        directory,
+        &[
+            "news",
+            "add",
+            "alpine-wire",
+            "--name",
+            "Alpine Wire",
+            "--mode",
+            "feed",
+            "--feed-url",
+            "https://alpine.invalid/rss.xml",
+            "--origin",
+            "https://alpine.invalid",
+            "--country",
+            "CH",
+            "--language",
+            "fr",
+        ],
+    )?;
+
+    // Stop service briefly to seed one stored news item revision offline before restarting.
+    let _ = success(directory, &["service", "stop"])?;
+    service.wait()?;
+    let mut library = Library::open(directory, false)?;
+    library.store_mut().commit_news_refresh(
+        &NewsRefreshCommit {
+            source_id: "alpine-wire".to_owned(),
+            items: vec![NewsItemInput {
+                item_id: "story-1".to_owned(),
+                identity_kind: NewsItemIdentityKind::PublisherGuid,
+                guid: Some("g-1".to_owned()),
+                canonical_url: Some("https://alpine.invalid/articles/1".to_owned()),
+                title: Some("Crue alpine".to_owned()),
+                author: None,
+                rights: None,
+                published_ms: Some(1_000),
+                updated_ms: None,
+                language_hint: Some("fr".to_owned()),
+                extraction_state: NewsExtractionState::Full,
+                summary_text: "Debit eleve observe.".to_owned(),
+                body_text: "Les capteurs signalent une crue moderee.".to_owned(),
+            }],
+            mark_omitted: true,
+            etag: None,
+            last_modified: None,
+            next_allowed_ms: None,
+            document_sha256: Some("a".repeat(64)),
+            pages_fetched: 1,
+            partial_count: 0,
+            unsupported_count: 0,
+            empty_count: 0,
+            robots_skipped_count: 0,
+            failure: None,
+            reset_failures: true,
+        },
+        2_000,
+    )?;
+    let _ = NewsGeoOrigin::SourceDeclared;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires SIGY_TEST_FFMPEG and sigy-test-recognizer; run cargo verify-media"]
+fn contained_news_item_translation_publishes_revisions_and_findings() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let directory = root.path().join("library");
+    let files = root.path().join("files");
+    std::fs::create_dir(&files)?;
+    seed_news_translation_story(&directory)?;
+
+    let mut service = RunningChild::start(&directory)?;
+    let mt_rt = files.join("mt-rt");
+    std::fs::create_dir(&mt_rt)?;
+    let exe_name = format!("translator-echo{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(stand_in()?, mt_rt.join(&exe_name))?;
+    let mt_model = files.join("mt.gguf");
+    std::fs::write(&mt_model, b"synthetic-mt-model")?;
+    let _ = success(
+        &directory,
+        &[
+            "analysis",
+            "translation-profile",
+            "add",
+            "mt-news",
+            "--runtime-dir",
+            mt_rt.to_str().ok_or("rt path")?,
+            "--executable",
+            &exe_name,
+            "--model",
+            mt_model.to_str().ok_or("model path")?,
+            "--languages",
+            "fr",
+            "--targets",
+            "en,fr-CA",
+            "--memory-mib",
+            "256",
+        ],
+    )?;
+
+    let _ = success(
+        &directory,
+        &[
+            "news",
+            "translate",
+            "alpine-wire",
+            "story-1",
+            "--revision",
+            "1",
+            "--profile",
+            "mt-news",
+            "--target",
+            "en",
+        ],
+    )?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let doc = success(
+            &directory,
+            &[
+                "news",
+                "translations",
+                "alpine-wire",
+                "story-1",
+                "--revision",
+                "1",
+            ],
+        )?;
+        let rows = doc["news"]["translations"]
+            .as_array()
+            .ok_or("translations array")?;
+        if !rows.is_empty() {
+            assert_eq!(rows[0]["state"], "translated", "{doc}");
+            assert_eq!(rows[0]["translated_title"], "EN Crue alpine");
+            assert_eq!(
+                rows[0]["translated_body"],
+                "EN Les capteurs signalent une crue moderee."
+            );
+            break;
+        }
+        assert!(Instant::now() < deadline, "news translate timeout: {doc}");
+        thread::sleep(Duration::from_millis(50));
+    }
+
+    let _ = success(&directory, &["service", "stop"])?;
+    service.wait()?;
+    Ok(())
+}

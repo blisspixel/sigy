@@ -415,7 +415,8 @@ impl Audio {
             | Effect::JobsList
             | Effect::JobCaptureShow { .. }
             | Effect::JobScheduleShow { .. }
-            | Effect::JobTaskShow { .. } => {}
+            | Effect::JobTaskShow { .. }
+            | Effect::NewsLayerLoad => {}
         }
     }
 
