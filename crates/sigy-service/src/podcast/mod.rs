@@ -1,12 +1,13 @@
 //! One RSS 2.0 or Atom document. Feed text does not grant a fetch, a recording, or playback.
 
-mod date;
+pub(crate) mod date;
 mod identity;
 mod rss;
 mod text;
 
 use crate::{Error, Result, sources::HttpSource};
-pub(crate) use identity::{EpisodeIdentity, document_sha256, normalize_http_url};
+pub(crate) use date::{parse_pub_date, parse_rfc3339};
+pub(crate) use identity::{EpisodeIdentity, document_sha256, normalize_http_url, resolve_http_url};
 pub(crate) use rss::{AssetRef, ParsedEpisode, ParsedFeed, parse};
 pub(crate) use text::{PublisherCue, TextKind, normalize_text_type};
 

@@ -23,6 +23,7 @@ pub mod monitor;
 #[cfg(target_os = "linux")]
 pub mod native;
 pub mod native_macos;
+pub mod news;
 mod podcast;
 pub(crate) mod processing;
 mod providers;

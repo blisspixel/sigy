@@ -12,6 +12,7 @@ use sigy_service::{
 };
 
 mod analysis;
+mod anomaly;
 mod audio;
 mod backup;
 mod changes;
@@ -30,6 +31,7 @@ mod languages;
 mod listen;
 mod mcp;
 mod monitor;
+mod news;
 mod panel;
 mod play;
 mod podcast;
@@ -180,6 +182,16 @@ enum Command {
     Worker {
         #[command(subcommand)]
         command: worker::WorkerCommand,
+    },
+    /// Store and poll bounded news outlets.
+    News {
+        #[command(subcommand)]
+        command: news::NewsCommand,
+    },
+    /// Manage opt-in anomaly lens checks.
+    Anomaly {
+        #[command(subcommand)]
+        command: anomaly::AnomalyCommand,
     },
     /// Initialize and inspect local durable storage.
     Library {
@@ -421,6 +433,10 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
             command.operation()?
         } else if let Command::Worker { command } = &cli.command {
             command.operation()?
+        } else if let Command::News { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Anomaly { command } = &cli.command {
+            command.operation()
         } else if let Command::Provider { command } = &cli.command {
             command.operation()
         } else if let Command::Diagnostics { command } = &cli.command {
@@ -745,6 +761,10 @@ fn render_library_snapshot(
         monitor::render_context_envelope(stdout, context)?;
     } else if let Some(worker_view) = &view.worker {
         worker::render(stdout, worker_view)?;
+    } else if let Some(news_snap) = &view.news {
+        news::render(stdout, news_snap)?;
+    } else if let Some(anomaly_snap) = &view.anomaly {
+        anomaly::render(stdout, anomaly_snap)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {

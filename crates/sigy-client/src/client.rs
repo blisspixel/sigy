@@ -14,18 +14,21 @@ use sigy_service::{
     archive::{ArchivePage, ArchiveQuery},
     claim::ClaimView,
     control::{
-        self, AnalysisOperation, ClaimOperation, ClaimPage, DiagnosticsOperation, DiagnosticsPage,
-        DirectoryOperation, DoctorReport, DvrOperation, EventBatch, ListenOperation, ListenView,
-        MonitorOperation, MonitorPage, Operation, OrderedStationPage, PlaybackOperation,
-        PlaybackView, RecognitionView, RecordingOperation, RecordingPage, ScheduleOperation,
-        SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage, WorkerOperation,
+        self, AnalysisOperation, AnomalyOperation, ClaimOperation, ClaimPage, DiagnosticsOperation,
+        DiagnosticsPage, DirectoryOperation, DoctorReport, DvrOperation, EventBatch,
+        ListenOperation, ListenView, MonitorOperation, MonitorPage, NewsOperation, Operation,
+        OrderedStationPage, PlaybackOperation, PlaybackView, RecognitionView, RecordingOperation,
+        RecordingPage, ScheduleOperation, SchedulePage, Snapshot, SourcePage, TaskOperation,
+        TaskPage, WorkerOperation,
     },
     discovery::{RefreshRequest, StationFilter},
     monitor::{BriefingPage, FindingPage, MonitorCoverage, MonitorMatches},
+    news::{NewsSnapshot, NewsSourceSpec},
     recognition::TranscriptCuePage,
     remote_tls::RemoteTlsClientConfig,
     sources::{NetworkScope, RedirectPolicy},
     storage::{
+        anomaly::AnomalySnapshot,
         discovery::RefreshStatus,
         dvr::{DvrStatus, Retention},
         revisions::{RevisionComparison, RevisionDependencies},
@@ -1334,6 +1337,191 @@ impl SigyClient {
             sessions,
             doctor,
         ))
+    }
+
+    /// List registered bounded news outlet sources without issuing network requests.
+    ///
+    /// # Errors
+    /// Returns IPC, remote mTLS, or protocol errors if `news` is missing.
+    pub async fn news_list_sources(&self) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ListSources {},
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Inspect one registered bounded news source and extraction health counters.
+    ///
+    /// # Errors
+    /// Returns IPC, not-found, or protocol errors if `news` is missing.
+    pub async fn news_show_source(&self, id: &str) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ShowSource { id: id.to_owned() },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Register or deterministically replay one immutable news outlet source.
+    ///
+    /// # Errors
+    /// Returns validation, idempotency conflict, IPC, or mTLS errors.
+    pub async fn news_add_source(&self, spec: NewsSourceSpec) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .control_request(Operation::News {
+                command: NewsOperation::AddSource {
+                    spec: Box::new(spec),
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Trigger a polite news source refresh obeying `robots.txt` and conditional GET validators.
+    ///
+    /// # Errors
+    /// Returns politeness cooldown, IPC, or protocol errors if `news` is missing.
+    pub async fn news_refresh(&self, id: &str, force: bool) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .control_request(Operation::News {
+                command: NewsOperation::Refresh {
+                    id: id.to_owned(),
+                    force,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// List latest revisions of stored news items, optionally scoped to one outlet.
+    ///
+    /// # Errors
+    /// Returns IPC, not-found, or protocol errors if `news` is missing.
+    pub async fn news_list_items(
+        &self,
+        source_id: Option<&str>,
+        limit: u32,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ListItems {
+                    source_id: source_id.map(str::to_owned),
+                    limit,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Inspect one stored news item at latest or explicit immutable revision.
+    ///
+    /// # Errors
+    /// Returns IPC, not-found, or protocol errors if `news` is missing.
+    pub async fn news_show_item(
+        &self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ShowItem {
+                    source_id: source_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                    revision,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Match a literal monitor term against stored news items without creating findings.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors if `news` is missing.
+    pub async fn news_match_passages(&self, term: &str, limit: u32) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::MatchPassages {
+                    term: term.to_owned(),
+                    limit,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Inspect the opt-in anomaly lens switch and recorded signals.
+    ///
+    /// # Errors
+    /// Returns IPC, remote mTLS, or protocol errors if `anomaly` is missing.
+    pub async fn anomaly_status(&self) -> Result<AnomalySnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Anomaly {
+                command: AnomalyOperation::Status {},
+            })
+            .await?;
+        snapshot
+            .anomaly
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("anomaly snapshot missing from response"))
+    }
+
+    /// Explicitly enable or disable the isolated opt-in anomaly lens.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors if `anomaly` is missing.
+    pub async fn anomaly_set_enabled(&self, enabled: bool) -> Result<AnomalySnapshot> {
+        let command = if enabled {
+            AnomalyOperation::Enable {}
+        } else {
+            AnomalyOperation::Disable {}
+        };
+        let snapshot = self.control_request(Operation::Anomaly { command }).await?;
+        snapshot
+            .anomaly
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("anomaly snapshot missing from response"))
+    }
+
+    /// Evaluate keyword + trailing 28-day baseline outliers when the opt-in lens is ON.
+    ///
+    /// # Errors
+    /// Fails closed if the lens is OFF or keywords exceed bounds.
+    pub async fn anomaly_evaluate(&self, keywords: Vec<String>) -> Result<AnomalySnapshot> {
+        let snapshot = self
+            .control_request(Operation::Anomaly {
+                command: AnomalyOperation::Evaluate { keywords },
+            })
+            .await?;
+        snapshot
+            .anomaly
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("anomaly snapshot missing from response"))
     }
 
     async fn playback_single(&self, command: PlaybackOperation) -> Result<PlaybackView> {

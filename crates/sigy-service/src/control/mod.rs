@@ -77,7 +77,7 @@ pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 67;
+pub const PROTOCOL_VERSION: u32 = 68;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -212,6 +212,14 @@ pub enum Operation {
     Worker {
         command: WorkerOperation,
     },
+    /// Register, poll, and inspect bounded news outlet sources and revisions (schema v64, Wave 18A).
+    News {
+        command: NewsOperation,
+    },
+    /// Configure and query the isolated opt-in anomaly lens (OFF by default, schema v64, Wave 18A).
+    Anomaly {
+        command: AnomalyOperation,
+    },
 }
 
 /// Temporal topic projection and frozen task-context operations (IPC v66, Wave 16C).
@@ -291,6 +299,50 @@ pub enum WorkerOperation {
     MemoClear {},
 }
 
+/// Bounded news outlet management and local search operations (IPC v68, Wave 18A).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum NewsOperation {
+    ListSources {},
+    ShowSource {
+        id: String,
+    },
+    AddSource {
+        spec: Box<crate::news::NewsSourceSpec>,
+    },
+    Refresh {
+        id: String,
+        #[serde(default)]
+        force: bool,
+    },
+    ListItems {
+        #[serde(default)]
+        source_id: Option<String>,
+        limit: u32,
+    },
+    ShowItem {
+        source_id: String,
+        item_id: String,
+        #[serde(default)]
+        revision: Option<i64>,
+    },
+    MatchPassages {
+        term: String,
+        limit: u32,
+    },
+}
+
+/// Isolated opt-in anomaly lens operations (OFF by default, never coupled to claims; IPC v68).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnomalyOperation {
+    Status {},
+    Enable {},
+    Disable {},
+    List { limit: u32 },
+    Evaluate { keywords: Vec<String> },
+}
+
 impl std::fmt::Debug for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self {
@@ -322,6 +374,8 @@ impl std::fmt::Debug for Operation {
             Self::Storage { .. } => "storage",
             Self::Knowledge { .. } => "knowledge",
             Self::Worker { .. } => "worker",
+            Self::News { .. } => "news",
+            Self::Anomaly { .. } => "anomaly",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -457,6 +511,12 @@ pub struct Snapshot {
     /// Worker registry, lease occupancy, and bounded translation memo view (Wave 17, IPC v67).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worker: Option<Box<crate::worker_lease::WorkerSnapshot>>,
+    /// Bounded news outlet sources, items, and extraction health (Wave 18A, IPC v68).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub news: Option<Box<crate::news::NewsSnapshot>>,
+    /// Opt-in isolated anomaly lens status and unverified signals (Wave 18A, IPC v68).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anomaly: Option<Box<crate::storage::anomaly::AnomalySnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -561,6 +621,8 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Storage { command } => return apply_storage(store, command),
         Operation::Knowledge { command } => return apply_knowledge(store, command),
         Operation::Worker { command } => return apply_worker(store, command),
+        Operation::News { command } => return apply_news(store, command),
+        Operation::Anomaly { command } => return apply_anomaly(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -763,6 +825,72 @@ fn apply_worker(store: &mut Store, command: WorkerOperation) -> Result<Snapshot>
     Ok(view)
 }
 
+fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
+    let mut news_snap = crate::news::NewsSnapshot {
+        sources: Vec::new(),
+        selected_source: None,
+        items: Vec::new(),
+        selected_item: None,
+        refresh_outcome: None,
+    };
+    match command {
+        NewsOperation::ListSources {} => {
+            news_snap.sources = store.list_news_sources()?;
+        }
+        NewsOperation::ShowSource { id } => {
+            news_snap.selected_source = Some(store.show_news_source(&id)?);
+        }
+        NewsOperation::AddSource { spec } => {
+            let selected = store.register_news_source(&spec, Store::clock_ms()?)?;
+            news_snap.sources = store.list_news_sources()?;
+            news_snap.selected_source = Some(selected);
+        }
+        NewsOperation::Refresh { .. } => {
+            return Err(Error::ServiceRequired);
+        }
+        NewsOperation::ListItems { source_id, limit } => {
+            news_snap.items = store.list_news_items(source_id.as_deref(), limit)?;
+        }
+        NewsOperation::ShowItem {
+            source_id,
+            item_id,
+            revision,
+        } => {
+            news_snap.selected_item = Some(store.show_news_item(&source_id, &item_id, revision)?);
+        }
+        NewsOperation::MatchPassages { term, limit } => {
+            news_snap.items = store.match_news_passages(&term, limit)?;
+        }
+    }
+    let mut view = snapshot(store)?;
+    view.news = Some(Box::new(news_snap));
+    Ok(view)
+}
+
+fn apply_anomaly(store: &mut Store, command: AnomalyOperation) -> Result<Snapshot> {
+    let anomaly_snap = match command {
+        AnomalyOperation::Status {} => crate::storage::anomaly::AnomalySnapshot {
+            status: store.anomaly_status()?,
+            signals: Vec::new(),
+        },
+        AnomalyOperation::Enable {} => {
+            let _ = store.set_anomaly_enabled(true, Store::clock_ms()?)?;
+            store.list_anomaly_signals(32)?
+        }
+        AnomalyOperation::Disable {} => {
+            let _ = store.set_anomaly_enabled(false, Store::clock_ms()?)?;
+            store.list_anomaly_signals(32)?
+        }
+        AnomalyOperation::List { limit } => store.list_anomaly_signals(limit)?,
+        AnomalyOperation::Evaluate { keywords } => {
+            store.evaluate_news_anomalies(&keywords, Store::clock_ms()?)?
+        }
+    };
+    let mut view = snapshot(store)?;
+    view.anomaly = Some(Box::new(anomaly_snap));
+    Ok(view)
+}
+
 fn apply_register_source(
     store: &mut Store,
     revision_id: &str,
@@ -879,6 +1007,8 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         topic_projection: None,
         context_envelope: None,
         worker: None,
+        news: None,
+        anomaly: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

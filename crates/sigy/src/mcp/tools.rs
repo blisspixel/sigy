@@ -1003,6 +1003,48 @@ const TOOLS: &[Tool] = &[
         slots: &[pos("id", "Claim id.")],
         timeout: SHORT,
     },
+    Tool {
+        name: "news_list",
+        description: "List registered news outlet sources without making network requests.",
+        hints: HINT_QUERY,
+        words: &["news", "list"],
+        slots: &[],
+        timeout: SHORT,
+    },
+    Tool {
+        name: "news_items",
+        description: "List stored news items from the local catalog. Never polls or crawls feeds.",
+        hints: HINT_QUERY,
+        words: &["news", "items"],
+        slots: &[
+            text(
+                "source",
+                "--source",
+                false,
+                "Restrict to one news source id.",
+            ),
+            count("limit", "--limit", 1, 100, "Maximum items to return."),
+        ],
+        timeout: SHORT,
+    },
+    Tool {
+        name: "news_show",
+        description: "Read one stored news item revision and provenance offline.",
+        hints: HINT_QUERY,
+        words: &["news", "item"],
+        slots: &[
+            pos("source", "News source id."),
+            pos("item", "News item id."),
+            count(
+                "revision",
+                "--revision",
+                1,
+                1000,
+                "Optional revision ordinal.",
+            ),
+        ],
+        timeout: SHORT,
+    },
 ];
 
 const WINDOW: &[Slot] = &[
@@ -1728,6 +1770,33 @@ break"}),
             !tool.name.starts_with("claim_")
                 || tool.name == "claim_list"
                 || tool.name == "claim_show"
+        }));
+        Ok(())
+    }
+
+    #[test]
+    fn news_and_anomaly_remain_strictly_read_only_in_mcp() -> Result<(), String> {
+        for (name, args, expected) in [
+            ("news_list", json!({}), vec!["news", "list"]),
+            (
+                "news_items",
+                json!({"source": "swiss-wire", "limit": 10}),
+                vec!["news", "items", "--source", "swiss-wire", "--limit", "10"],
+            ),
+            (
+                "news_show",
+                json!({"source": "swiss-wire", "item": "story-1", "revision": 2}),
+                vec!["news", "item", "swiss-wire", "story-1", "--revision", "2"],
+            ),
+        ] {
+            let tool = TOOLS.iter().find(|t| t.name == name).ok_or(name)?;
+            assert_eq!(tool.hints, HINT_QUERY);
+            assert_eq!(argv(tool, args.as_object().ok_or("obj")?)?, expected);
+        }
+        assert!(TOOLS.iter().all(|t| {
+            (!t.name.starts_with("news_")
+                || matches!(t.name, "news_list" | "news_items" | "news_show"))
+                && !t.name.starts_with("anomaly_")
         }));
         Ok(())
     }

@@ -269,3 +269,92 @@ fn mcp_sep3415_events_list_and_poll_stay_read_only_and_identity_only() -> TestRe
     assert_eq!(poll_bad["error"]["code"], -32602);
     Ok(())
 }
+
+#[test]
+fn news_mcp_tools_are_read_only_and_refuse_mutations_and_anomaly() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("library");
+    for args in [
+        vec!["library", "init"],
+        vec![
+            "news",
+            "add",
+            "basel-post",
+            "--name",
+            "Basel Post",
+            "--mode",
+            "feed",
+            "--feed-url",
+            "https://basel.invalid/rss.xml",
+            "--origin",
+            "https://basel.invalid",
+            "--country",
+            "CH",
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&library)
+            .arg("--json")
+            .args(&args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    for req in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"news_list","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"news_items","arguments":{"source":"basel-post","limit":10}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"news_add","arguments":{"id":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"news_refresh","arguments":{"id":"basel-post"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"anomaly_enable","arguments":{}}}"#,
+    ] {
+        stdin.write_all(req.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+    stdin.flush()?;
+    drop(stdin);
+    let replies = BufReader::new(stdout)
+        .lines()
+        .collect::<Result<Vec<_>, _>>()?;
+    let status = child.wait()?;
+    assert!(status.success());
+    assert_eq!(replies.len(), 5);
+
+    let list: serde_json::Value = serde_json::from_str(&replies[0])?;
+    assert_eq!(list["result"]["isError"], false, "{list}");
+    assert!(
+        list["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("text")?
+            .contains("basel-post")
+    );
+
+    let items: serde_json::Value = serde_json::from_str(&replies[1])?;
+    assert_eq!(items["result"]["isError"], false, "{items}");
+
+    for reply in &replies[2..5] {
+        let refused: serde_json::Value = serde_json::from_str(reply)?;
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("err")?
+                .contains("unknown tool")
+        );
+    }
+    Ok(())
+}

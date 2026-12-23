@@ -16,6 +16,7 @@ use crate::{
         TEXT_CHARS, TEXT_REVISION_LIMIT,
     },
     monitor::FindingOriginal,
+    news::dedup::{normalized_sha256, resolve_repetition_group, simhash64},
 };
 
 const ORIGIN: &str = "user";
@@ -723,7 +724,7 @@ fn load(connection: &rusqlite::Connection, id: &str) -> Result<ClaimView> {
         window: window_of(&sightings),
         gaps: ClaimTimeline::GAPS.to_owned(),
     };
-    let carriers = carriers_of(&sightings);
+    let carriers = carriers_of(connection, id, &sightings)?;
     let basis = basis_of(connection, id, current_status.evidence.as_deref())?;
     Ok(ClaimView {
         id: id.to_owned(),
@@ -950,7 +951,11 @@ fn window_of(sightings: &[ClaimSighting]) -> String {
     }
 }
 
-fn carriers_of(sightings: &[ClaimSighting]) -> Vec<ClaimCarrier> {
+fn carriers_of(
+    connection: &rusqlite::Connection,
+    claim_id: &str,
+    sightings: &[ClaimSighting],
+) -> Result<Vec<ClaimCarrier>> {
     let mut grouped: BTreeMap<&str, ClaimCarrier> = BTreeMap::new();
     for sighting in sightings {
         let carrier = grouped
@@ -964,7 +969,82 @@ fn carriers_of(sightings: &[ClaimSighting]) -> Vec<ClaimCarrier> {
             });
         carrier.sighting_ids.push(sighting.id.clone());
     }
-    grouped.into_values().collect()
+    let mut carriers: Vec<ClaimCarrier> = grouped.into_values().collect();
+    if carriers.len() >= 2 {
+        let texts = load_sighting_texts(connection, claim_id)?;
+        assign_repetition_groups(&mut carriers, &texts);
+    }
+    Ok(carriers)
+}
+
+fn load_sighting_texts(
+    connection: &rusqlite::Connection,
+    claim_id: &str,
+) -> Result<BTreeMap<String, String>> {
+    let mut statement = connection.prepare(
+        "SELECT s.id, COALESCE(NULLIF(trim(tc.english), ''), c.script)
+         FROM claim_sightings AS s
+         LEFT JOIN monitor_findings AS f
+           ON f.monitor_id = s.monitor_id AND f.id = s.finding_id
+         JOIN transcript_cues AS c
+           ON c.transcript_id = COALESCE(f.transcript_id, s.transcript_id)
+          AND c.revision = COALESCE(f.transcript_revision, s.transcript_revision)
+          AND c.ordinal = COALESCE(f.cue_ordinal, s.cue_ordinal)
+         JOIN translation_cues AS tc
+           ON tc.transcript_id = COALESCE(f.transcript_id, s.transcript_id)
+          AND tc.transcript_revision = COALESCE(f.transcript_revision, s.transcript_revision)
+          AND tc.revision = COALESCE(f.translation_revision, s.translation_revision)
+          AND tc.ordinal = COALESCE(f.cue_ordinal, s.cue_ordinal)
+         WHERE s.claim_id = ?1",
+    )?;
+    let mut texts = BTreeMap::new();
+    let rows = statement.query_map([claim_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (id, text) = row?;
+        texts.insert(id, text);
+    }
+    Ok(texts)
+}
+
+fn assign_repetition_groups(carriers: &mut [ClaimCarrier], texts: &BTreeMap<String, String>) {
+    let mut candidates: Vec<Option<String>> = vec![None; carriers.len()];
+    let mut seen: Vec<(String, u64, String)> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+
+    for (idx, carrier) in carriers.iter().enumerate() {
+        let combined = carrier
+            .sighting_ids
+            .iter()
+            .filter_map(|id| texts.get(id).map(String::as_str))
+            .filter(|t| !t.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if combined.is_empty() {
+            continue;
+        }
+        let norm = normalized_sha256(&combined);
+        let sim = simhash64(&combined);
+        let cand = {
+            let refs: Vec<(&str, u64, &str)> = seen
+                .iter()
+                .map(|(h, s, g)| (h.as_str(), *s, g.as_str()))
+                .collect();
+            resolve_repetition_group(&norm, sim, &refs)
+        };
+        *counts.entry(cand.clone()).or_insert(0) += 1;
+        seen.push((norm, sim, cand.clone()));
+        candidates[idx] = Some(cand);
+    }
+
+    for (carrier, candidate) in carriers.iter_mut().zip(candidates) {
+        if let Some(group) = candidate
+            && counts.get(&group).copied().unwrap_or(0) >= 2
+        {
+            carrier.repetition_group = group;
+        }
+    }
 }
 
 const fn time_basis(original: FindingOriginal) -> &'static str {
@@ -1060,5 +1140,54 @@ fn claim_error(error: rusqlite::Error) -> Error {
         Error::Analysis("claim-conflict")
     } else {
         Error::Database(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn carrier(source_revision: &str, sighting_id: &str) -> ClaimCarrier {
+        ClaimCarrier {
+            source_revision: source_revision.to_owned(),
+            source_name: Some(source_revision.to_owned()),
+            sighting_ids: vec![sighting_id.to_owned()],
+            repetition_group: "unknown".to_owned(),
+            independence: "unknown".to_owned(),
+        }
+    }
+
+    #[test]
+    fn syndicated_carriers_group_together_while_single_and_distinct_stay_unknown() {
+        let wire_text = "Hydrology engineers reported that heavy alpine snowmelt filled the \
+            northern valley reservoir throughout Thursday morning before spillway gates opened \
+            smoothly under scheduled supervision from regional water authorities. Downstream \
+            gauging stations across three rural townships recorded steady river levels today.";
+        let syndicated = format!("{wire_text} Read full bulletin at localwire.");
+        let distinct = "Municipal transit commissioners voted unanimously Tuesday evening to \
+            expand weekend bus corridors across eastern neighborhoods after budget hearings \
+            concluded with revised maintenance allocations.";
+
+        let mut single = vec![carrier("src:one", "s1")];
+        let mut texts = BTreeMap::new();
+        texts.insert("s1".to_owned(), wire_text.to_owned());
+        assign_repetition_groups(&mut single, &texts);
+        assert_eq!(single[0].repetition_group, "unknown");
+        assert_eq!(single[0].independence, "unknown");
+
+        let mut multi = vec![
+            carrier("src:alpha", "sa"),
+            carrier("src:beta", "sb"),
+            carrier("src:gamma", "sc"),
+        ];
+        texts.insert("sa".to_owned(), wire_text.to_owned());
+        texts.insert("sb".to_owned(), syndicated);
+        texts.insert("sc".to_owned(), distinct.to_owned());
+        assign_repetition_groups(&mut multi, &texts);
+
+        assert!(multi[0].repetition_group.starts_with("rep:"));
+        assert_eq!(multi[0].repetition_group, multi[1].repetition_group);
+        assert_eq!(multi[2].repetition_group, "unknown");
+        assert!(multi.iter().all(|c| c.independence == "unknown"));
     }
 }

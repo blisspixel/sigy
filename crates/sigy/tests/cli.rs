@@ -1248,3 +1248,83 @@ fn worker_commands_and_container_spec_render_roundtrip() -> TestResult {
     assert_eq!(revoke_doc["worker"]["workers"][0]["state"], "revoked");
     Ok(())
 }
+
+#[test]
+fn news_and_anomaly_cli_offline_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let add = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "news",
+                "add",
+                "alpine-wire",
+                "--name",
+                "Alpine Wire",
+                "--mode",
+                "feed",
+                "--feed-url",
+                "https://alpine.invalid/rss.xml",
+                "--origin",
+                "https://alpine.invalid",
+                "--country",
+                "CH",
+                "--city",
+                "Geneva",
+            ]),
+    )?;
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let add_doc: serde_json::Value = serde_json::from_slice(&add.stdout)?;
+    assert_eq!(add_doc["news"]["selected_source"]["id"], "alpine-wire");
+
+    let list = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "news", "list"]),
+    )?;
+    assert!(list.status.success());
+    let list_doc: serde_json::Value = serde_json::from_slice(&list.stdout)?;
+    assert_eq!(
+        list_doc["news"]["sources"][0]["coverage"]["country_code"],
+        "CH"
+    );
+
+    let anom_off = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "anomaly", "status"]),
+    )?;
+    assert!(anom_off.status.success());
+    let anom_doc: serde_json::Value = serde_json::from_slice(&anom_off.stdout)?;
+    assert_eq!(anom_doc["anomaly"]["status"]["enabled"], false);
+
+    // Evaluate fails closed while opt-in anomaly lens is disabled.
+    let eval_refused = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "anomaly", "evaluate", "--keyword", "port"]),
+    )?;
+    assert!(!eval_refused.status.success());
+    Ok(())
+}

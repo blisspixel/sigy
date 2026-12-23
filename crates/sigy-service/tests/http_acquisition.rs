@@ -649,3 +649,97 @@ async fn a_stream_edge_that_prefills_before_headers_is_not_a_connection_failure(
     server.await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn conditional_document_handles_304_retry_after_xrobots_oversize_and_private_redirect()
+-> TestResult {
+    use sigy_service::sources::http::ConditionalFetch;
+
+    // 1. 304 Not Modified sends conditional headers + Sigy User-Agent.
+    let mut f304 = Fixture::new(
+        b"HTTP/1.1 304 Not Modified\r\nETag: \"v1\"\r\nLast-Modified: Tue, 22 Dec 2026 00:00:00 GMT\r\n\r\n".to_vec(),
+        false,
+    )
+    .await?;
+    let res304 = HttpAcquirer::default()
+        .conditional_document(
+            &f304.source()?,
+            limits(1024)?,
+            "application/xml",
+            Some("\"v1\""),
+            Some("Tue, 22 Dec 2026 00:00:00 GMT"),
+        )
+        .await?;
+    assert!(matches!(res304, ConditionalFetch::NotModified { .. }));
+    let req_bytes = (&mut f304.request).await?;
+    let req_str = String::from_utf8_lossy(&req_bytes).to_ascii_lowercase();
+    assert!(req_str.contains("if-none-match: \"v1\""));
+    assert!(req_str.contains("user-agent: sigy/"));
+
+    // 2. 429 Too Many Requests surfaces Retry-After without failing the caller.
+    let f429 = Fixture::new(
+        b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 42\r\n\r\n".to_vec(),
+        false,
+    )
+    .await?;
+    let res429 = HttpAcquirer::default()
+        .conditional_document(&f429.source()?, limits(1024)?, "text/html", None, None)
+        .await?;
+    assert_eq!(
+        res429,
+        ConditionalFetch::RateLimited {
+            status: 429,
+            retry_after_secs: Some(42),
+        }
+    );
+
+    // 3. 200 OK captures X-Robots-Tag and body within ceiling.
+    let f200 = Fixture::new(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-Robots-Tag: noindex, noarchive\r\nContent-Length: 5\r\n\r\nhello".to_vec(),
+        false,
+    )
+    .await?;
+    let res200 = HttpAcquirer::default()
+        .conditional_document(&f200.source()?, limits(1024)?, "text/html", None, None)
+        .await?;
+    let ConditionalFetch::Ok {
+        x_robots_tag,
+        bytes,
+        ..
+    } = res200
+    else {
+        return Err("expected 200 Ok conditional fetch".into());
+    };
+    assert_eq!(x_robots_tag.as_deref(), Some("noindex, noarchive"));
+    assert_eq!(bytes, b"hello");
+
+    // 4. Oversize body fails closed.
+    let fbig = Fixture::new(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 500\r\n\r\nhello".to_vec(),
+        false,
+    )
+    .await?;
+    assert!(
+        HttpAcquirer::default()
+            .conditional_document(&fbig.source()?, limits(100)?, "text/html", None, None)
+            .await
+            .is_err()
+    );
+
+    // 5. Private/cross-origin redirect denied by RedirectPolicy::SameOrigin.
+    let fredir = Fixture::new(
+        b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/private\r\n\r\n".to_vec(),
+        false,
+    )
+    .await?;
+    let same_origin = fredir
+        .source()?
+        .with_redirects(sigy_service::sources::RedirectPolicy::SameOrigin)?;
+    assert!(
+        HttpAcquirer::default()
+            .conditional_document(&same_origin, limits(1024)?, "text/html", None, None)
+            .await
+            .is_err()
+    );
+    Ok(())
+}

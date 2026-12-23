@@ -4,7 +4,7 @@ This is the command reference for the current checkout. Examples use `sigy` afte
 
 Commands use a per-user library by default. Windows and macOS use `~/.sigy/library` (`%USERPROFILE%\.sigy\library` on Windows). A new Linux library uses `$XDG_DATA_HOME/sigy/library` when that value is absolute, otherwise `$HOME/.local/share/sigy/library`. An existing `$HOME/.sigy/library` on Linux stays until `sigy init --move-xdg`. `--data-dir PATH` selects another library and works before or after a subcommand. Use a private directory outside the checkout. MCP requires an explicit `--data-dir`; help, version, updates and backup verification or restore do not need a library. `--json` emits one structured response for automation. Every argument in `--help` states its meaning, unit or accepted range. Page sizes outside the service bounds are refused before any request, for example `radio search --limit` accepts 1 to 16. Common failures add the next command: a missing recording names `sigy record list`, `service status` without a running service says so, a service-only command says to run `sigy service start`, and an unresolved `--decoder` asks for an absolute ffmpeg path. Amounts in JSON are exact decimal USD strings. Displayed origins omit paths and queries. Full URLs stay in the private catalog in plaintext. Do not put access credentials in source URLs.
 
-Catalog schema is v62 and local IPC is v66. Stop an older service with its existing binary before replacing that binary, then start it again. `service run` keeps the controller in the foreground. `service start` detaches it from the client. `service unit` renders read-only user-level OS service templates (`systemd --user`, `launchd`, or Windows Task Scheduler) without modifying OS service managers automatically. The service holds the library lock. CLI, `sigy tui`, and `sigy-desktop` all reconnect concurrently over `sigy-client` IPC v66 while it is running.
+Catalog schema is v64 and local IPC is v68. Stop an older service with its existing binary before replacing that binary, then start it again. `service run` keeps the controller in the foreground. `service start` detaches it from the client. `service unit` renders read-only user-level OS service templates (`systemd --user`, `launchd`, or Windows Task Scheduler) without modifying OS service managers automatically. The service holds the library lock. CLI, `sigy tui`, and `sigy-desktop` all reconnect concurrently over `sigy-client` IPC v68 while it is running.
 
 ## Exit codes
 
@@ -497,7 +497,35 @@ sigy --data-dir PATH_TO_LIBRARY claim candidates --term feria --history
 
 Unverified means no status row exists. `status` requires an evidence link you already stored. `--expected-revision` is how many status rows you last saw, and zero means none. The setter is `user`. `retracted` is shown as "retracted or corrected by source". A later status appends. Nothing sets a status for you. `show` then prints whether that decision's basis is `none`, `current`, or `review`. Review names a later correction, a newer recognition or translation, missing media, or retention expiry for that citation. The stored status stays as you set it. See [claim status basis](decisions/0109-claim-status-basis.md).
 
-`show` prints the timeline before any sighting. The timeline says this page searched linked findings and stored cues, did not search the library, did not assess languages outside the cited cues, and names the cited window or `none`. Gaps say material outside the linked findings and stored cues was not examined. Each sighting names its time basis. Carriers group sightings that share a source revision. Repetition and independence stay unknown. That grouping is not corroboration. The page has no truth or credibility score. `claim_list` and `claim_show` are the only MCP tools, and both only read. See [manual claims](decisions/0104-manual-claims.md).
+`show` prints the timeline before any sighting. The timeline says this page searched linked findings and stored cues, did not search the library, did not assess languages outside the cited cues, and names the cited window or `none`. Gaps say material outside the linked findings and stored cues was not examined. Each sighting names its time basis. Carriers group sightings by source revision and collapse two or more exact or syndicated wire copies (`<= SIMHASH_MAX_DISTANCE`) into one shared `rep:<16-hex>` repetition group while leaving single/distinct carriers and all `independence` values as `unknown`. That grouping is not corroboration. The page has no truth or credibility score and keeps no anomaly fields or scores. `claim_list` and `claim_show` are the only MCP tools, and both only read. See [manual claims](decisions/0104-manual-claims.md) and [Decision 0148](decisions/0148-news-sources-and-claim-corroboration.md).
+
+## News sources
+
+```text
+sigy --data-dir PATH_TO_LIBRARY news add alpine-wire --name "Alpine Wire" --mode feed --feed-url https://alpine.invalid/rss.xml --origin https://alpine.invalid --country CH --city Zurich
+sigy --data-dir PATH_TO_LIBRARY news list
+sigy --data-dir PATH_TO_LIBRARY news show alpine-wire
+sigy --data-dir PATH_TO_LIBRARY news refresh alpine-wire [--force]
+sigy --data-dir PATH_TO_LIBRARY news items [--source alpine-wire] [--limit 25]
+sigy --data-dir PATH_TO_LIBRARY news item alpine-wire STORY_ID [--revision 1]
+sigy --data-dir PATH_TO_LIBRARY news match --term "alpine snowmelt" [--limit 25]
+```
+
+`news add` stores an immutable outlet specification (validated offline CLDR 2-letter `--country`, optional `--city`/`--lat-e5`/`--lon-e5`/`--radius-km`, `--mode feed|scrape|both`, `--listing-url`, `--article-prefix`, `--pin-address`, and `--redirects`) without resolving DNS or opening sockets. Declared coordinates keep `geo_origin = source_declared`.
+
+`news refresh` runs asynchronously in the running service over the shared `HttpAcquirer`: it enforces an automatic 30-minute poll floor (`--force` bypasses only that automatic poll floor while keeping `Retry-After` cooldowns and single in-flight per host active), fetches and enforces RFC 9309 `robots.txt` (`Allow`/`Disallow`/`Crawl-delay`/`Sitemap:`; `4xx` allows, `5xx` or unreachable fails closed), sends conditional `If-None-Match`/`If-Modified-Since` headers (`304 Not Modified` updates validators without duplicating or deleting items), skips `X-Robots-Tag` or `<meta name="robots">` `noindex`/`noarchive` pages, parses RSS 2.0/Atom and XML sitemaps inside Decision 0018 bounds, restricts scraping to depth-1 same-origin listing links (`<= 50` pages, `<= 2 MiB`/page), and records `Full`/`Partial` (anonymously visible paywalled text without circumvention)/`Unsupported` (script-gated empty pages) plus append-only revisions (`news_item_revisions`), cross-outlet `rep:<16-hex>` deduplication groups, and omission retention (`in_latest_feed = 0`). Respect each publisher's terms, prefer feeds, and do not circumvent paywalls or access controls. Read-only MCP tools `news_list`, `news_items`, and `news_show` inspect stored catalog data offline. See [Decision 0148](decisions/0148-news-sources-and-claim-corroboration.md).
+
+## Isolated anomaly lens
+
+```text
+sigy --data-dir PATH_TO_LIBRARY anomaly status
+sigy --data-dir PATH_TO_LIBRARY anomaly enable
+sigy --data-dir PATH_TO_LIBRARY anomaly disable
+sigy --data-dir PATH_TO_LIBRARY anomaly evaluate --keyword reservoir
+sigy --data-dir PATH_TO_LIBRARY anomaly list --limit 32
+```
+
+The Stage 9 statistical outlier lens is **OFF by default** and stays strictly isolated from `claims*` tables and claim evaluation. `anomaly evaluate` refuses to run until `anomaly enable` is executed explicitly; when enabled, it evaluates keyword and trailing 28-day baseline counts over stored `news_item_revisions` using exact integer milli-scores, records the denominator (`baseline=N/28d vs recent_24h=M`), lists `signals_fired` and provenance, and always enforces `status = "unverified"` (never `"confirmed"`). See [Decision 0148](decisions/0148-news-sources-and-claim-corroboration.md).
 
 ## Tasks
 
@@ -755,7 +783,7 @@ sigy --data-dir PATH_TO_LIBRARY panel stop
 
 ## Agents
 
-`sigy mcp` speaks MCP 2026-07-28 on stdio. The portable package is `agent-plugin/`, in the Agent Plugins 1.0.0 layout. The server library is the `--data-dir` from startup. A tool cannot point at another directory, change a budget, or run a shell command. Discovery tools include read-only `radio_places` (offline GeoNames lookup) and radius slots on `radio_search`. Analysis tools let an agent queue local recognition and translation with profiles you configured (accepting optional canonical `target` tags on `analysis_translate`, `analysis_translation`, and `analysis_search`), then read the results; no tool adds a profile or a paid provider. `analysis_search` reads stored text across the library with the same bounds as `analysis search` and publishes nothing. Monitor tools read monitors, coverage and matches and record proposals as `model`; no tool creates or revises a monitor. Source maintenance mutations, local task planner mutations, and diagnostics mutations stay off MCP. See [agent plugin](decisions/0021-agent-plugin.md).
+`sigy mcp` speaks MCP 2026-07-28 on stdio. The portable package is `agent-plugin/`, in the Agent Plugins 1.0.0 layout. The server library is the `--data-dir` from startup. A tool cannot point at another directory, change a budget, or run a shell command. Discovery tools include read-only `radio_places` (offline GeoNames lookup) and radius slots on `radio_search`. News inspection tools `news_list`, `news_items`, and `news_show` read stored catalog entries only and never add sources, fetch feeds, or access the opt-in anomaly lens. Analysis tools let an agent queue local recognition and translation with profiles you configured (accepting optional canonical `target` tags on `analysis_translate`, `analysis_translation`, and `analysis_search`), then read the results; no tool adds a profile or a paid provider. `analysis_search` reads stored text across the library with the same bounds as `analysis search` and publishes nothing. Monitor tools read monitors, coverage and matches and record proposals as `model`; no tool creates or revises a monitor. Source maintenance mutations, local task planner mutations, and diagnostics mutations stay off MCP. See [agent plugin](decisions/0021-agent-plugin.md).
 
 `listen_file` accepts an optional bounded `request` replay ID. `listen_reader_show` and `listen_reader_list` inspect its durable receipts without new work. No reader-stop tool is added; the existing library and finite tool-process limits remain in force.
 
