@@ -26,6 +26,18 @@ pub enum AnomalyCommand {
         #[arg(long = "keyword", required = true)]
         keywords: Vec<String>,
     },
+    /// Evaluate place-scoped 28-day baseline outliers with minimum count guard (`>= 2`, lens ON).
+    EvaluatePlace {
+        /// 2-letter CLDR country code, city name, or `geonames:<id>` place filter.
+        #[arg(long)]
+        place: String,
+        /// Literal keyword(s) to evaluate within the filtered place baseline.
+        #[arg(long = "keyword", required = true)]
+        keywords: Vec<String>,
+        /// Minimum 24h count before emitting a baseline outlier signal (`2..=100`).
+        #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u64).range(2..=100))]
+        min_count: u64,
+    },
 }
 
 impl AnomalyCommand {
@@ -38,6 +50,15 @@ impl AnomalyCommand {
             Self::List { limit } => AnomalyOperation::List { limit: *limit },
             Self::Evaluate { keywords } => AnomalyOperation::Evaluate {
                 keywords: keywords.clone(),
+            },
+            Self::EvaluatePlace {
+                place,
+                keywords,
+                min_count,
+            } => AnomalyOperation::EvaluatePlace {
+                place: place.clone(),
+                keywords: keywords.clone(),
+                min_count: *min_count,
             },
         };
         Operation::Anomaly { command }

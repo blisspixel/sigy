@@ -185,6 +185,185 @@ impl Reference {
         exact.extend(substring);
         exact
     }
+
+    pub(super) fn extract_from_text(
+        &self,
+        text: &str,
+        outlet_country: Option<&str>,
+        max_results: usize,
+    ) -> Result<Vec<super::PlaceTextMatch>> {
+        if text.trim().is_empty() || max_results == 0 {
+            return Ok(Vec::new());
+        }
+        let clipped = clip_to_bytes(text, 262_144);
+        let folded = countries::fold_key(clipped)?;
+        if folded.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut by_alias: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            for alias in &entry.aliases {
+                let script = classify_script(&alias.label);
+                if !alias_long_enough(&alias.key, script) {
+                    continue;
+                }
+                if folded.contains(&alias.key) && has_match_in_text(&folded, &alias.key, script) {
+                    by_alias.entry(alias.key.clone()).or_default().push(idx);
+                }
+            }
+        }
+        Ok(rank_alias_matches(
+            &self.entries,
+            by_alias,
+            outlet_country,
+            max_results,
+        ))
+    }
+}
+
+fn clip_to_bytes(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+fn rank_alias_matches(
+    entries: &[Entry],
+    by_alias: BTreeMap<String, Vec<usize>>,
+    outlet_country: Option<&str>,
+    max_results: usize,
+) -> Vec<super::PlaceTextMatch> {
+    let mut chosen: BTreeMap<String, super::PlaceTextMatch> = BTreeMap::new();
+    for (alias_key, mut indices) in by_alias {
+        indices.sort_unstable();
+        indices.dedup();
+        let ambiguous = indices.len() > 1;
+        indices.sort_by(|a, b| {
+            rank_key(&entries[*a], outlet_country).cmp(&rank_key(&entries[*b], outlet_country))
+        });
+        let Some(&best_idx) = indices.first() else {
+            continue;
+        };
+        let entry = &entries[best_idx];
+        let matched_label = entry
+            .aliases
+            .iter()
+            .find(|a| a.key == alias_key)
+            .map_or_else(|| entry.name.clone(), |a| a.label.clone());
+        let matched_script = classify_script(&matched_label).to_owned();
+        let country_hit = outlet_country.is_some_and(|cc| cc == entry.country);
+        let (basis, confidence_milli) = match (ambiguous, country_hit) {
+            (false, true) => ("exact_unique_outlet_country", 920_u16),
+            (false, false) => ("exact_unique", 850_u16),
+            (true, true) => ("outlet_country_disambiguated", 720_u16),
+            (true, false) => ("ambiguous_ranked", 450_u16),
+        };
+        let candidate = super::PlaceTextMatch {
+            place_id: entry.id.clone(),
+            place_name: entry.name.clone(),
+            country_code: entry.country.clone(),
+            lat_e5: crate::discovery::quantize_e5(entry.lat, -90.0..=90.0).unwrap_or(0),
+            lon_e5: crate::discovery::quantize_e5(entry.lon, -180.0..=180.0).unwrap_or(0),
+            matched_text: matched_label,
+            matched_script,
+            ambiguous,
+            disambiguation_basis: basis.to_owned(),
+            confidence_milli,
+        };
+        match chosen.get(&candidate.place_id) {
+            Some(prev) if prev.confidence_milli >= candidate.confidence_milli => {}
+            _ => {
+                chosen.insert(candidate.place_id.clone(), candidate);
+            }
+        }
+    }
+    let mut ranked = chosen.into_values().collect::<Vec<_>>();
+    ranked.sort_by(|a, b| {
+        b.confidence_milli
+            .cmp(&a.confidence_milli)
+            .then_with(|| a.place_id.cmp(&b.place_id))
+    });
+    ranked.truncate(max_results);
+    ranked
+}
+
+fn rank_key<'a>(entry: &'a Entry, outlet_country: Option<&'a str>) -> (u8, u8, &'a str) {
+    let country_rank = u8::from(outlet_country != Some(entry.country.as_str()));
+    let feature_rank = match entry.kind.as_str() {
+        "PPLC" => 0,
+        "PPLA" => 1,
+        "PPLA2" => 2,
+        "PPL" => 3,
+        _ => 4,
+    };
+    (country_rank, feature_rank, entry.id.as_str())
+}
+
+fn classify_script(label: &str) -> &'static str {
+    for ch in label.chars() {
+        if !ch.is_alphabetic() {
+            continue;
+        }
+        let cp = ch as u32;
+        return match cp {
+            0x4E00..=0x9FFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF => "cjk",
+            0x0600..=0x06FF | 0x0750..=0x077F => "arabic",
+            0x0900..=0x097F => "devanagari",
+            0x0400..=0x052F => "cyrillic",
+            0x0370..=0x03FF => "greek",
+            _ if ch.is_ascii_alphabetic() || (0x00C0..=0x024F).contains(&cp) => "latin",
+            _ => "other",
+        };
+    }
+    "other"
+}
+
+fn alias_long_enough(key: &str, script: &str) -> bool {
+    let chars = key.chars().count();
+    match script {
+        "cjk" => chars >= 2,
+        "latin" => chars >= 4,
+        _ => chars >= 3,
+    }
+}
+
+fn is_token_interior(ch: char) -> bool {
+    ch.is_alphanumeric()
+        || matches!(
+            ch as u32,
+            0x0300..=0x036F
+                | 0x064B..=0x065F
+                | 0x0670
+                | 0x0900..=0x0903
+                | 0x093A..=0x094F
+                | 0x0951..=0x0957
+                | 0x0962..=0x0963
+        )
+}
+
+fn has_match_in_text(folded_text: &str, needle: &str, script: &str) -> bool {
+    if script == "cjk" {
+        return folded_text.contains(needle);
+    }
+    for (idx, _) in folded_text.match_indices(needle) {
+        let before_ok = folded_text[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !is_token_interior(c));
+        let after_ok = folded_text[idx + needle.len()..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_token_interior(c));
+        if before_ok && after_ok {
+            return true;
+        }
+    }
+    false
 }
 
 impl Entry {

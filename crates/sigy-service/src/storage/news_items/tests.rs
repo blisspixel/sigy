@@ -271,3 +271,267 @@ fn zero_network_register_replay_conflict_revisions_omitted_and_syndication() -> 
     );
     Ok(())
 }
+
+#[test]
+fn schema_v67_geotag_multiscript_disambiguation_and_rollback_cycle() -> TestResult {
+    let dir = tempdir()?;
+    let db = dir.path().join("catalog.db");
+    let store = Store::open(&db)?;
+    drop(store);
+
+    let raw = rusqlite::Connection::open(&db)?;
+    super::revert_067_for_tests(&raw)?;
+    let downgraded: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(downgraded, 66);
+    drop(raw);
+
+    let mut store = Store::open(&db)?;
+    let upgraded: u32 = store
+        .connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(upgraded, SCHEMA_VERSION);
+
+    let spec_ve = sample_spec("outlet-ve", "https://ve.invalid", "VE", "Caracas");
+    store.register_news_source(&spec_ve, 1_000)?;
+    let article = story_input(
+        "geo-multi",
+        NewsItemIdentityKind::PublisherGuid,
+        "https://ve.invalid/articles/1",
+        "Barcelona flood alert alongside Budapester transit note",
+        "Reports from القاهرة today, 北京与東京 port updates, and नई दिल्ली hydrology dispatch.",
+    );
+    store.commit_news_refresh(&feed_commit("outlet-ve", vec![article], 'a', 0), 2_000)?;
+
+    let tags = store.geotag_news_item("outlet-ve", "geo-multi", None, 3_000)?;
+    let src_after = store.show_news_source("outlet-ve")?;
+    assert_eq!(src_after.coverage.geo_origin, NewsGeoOrigin::SourceDeclared);
+    assert_eq!(src_after.coverage.country_code, "VE");
+    assert_eq!(
+        store
+            .show_news_item("outlet-ve", "geo-multi", None)?
+            .geo_origin,
+        NewsGeoOrigin::SourceDeclared
+    );
+
+    let barc = tags
+        .iter()
+        .find(|t| t.place_name == "Barcelona")
+        .ok_or("missing Barcelona geotag")?;
+    assert_eq!(barc.country_code, "VE");
+    assert!(barc.ambiguous);
+    assert_eq!(barc.disambiguation_basis, "outlet_country_disambiguated");
+    assert_eq!(barc.geo_origin, NewsGeoOrigin::TextInferred);
+
+    assert!(
+        tags.iter()
+            .any(|t| t.place_id == "geonames:360630" && t.matched_script == "arabic")
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.place_id == "geonames:1816670" && t.matched_script == "cjk")
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.place_id == "geonames:1850147" && t.matched_script == "cjk")
+    );
+    assert!(
+        tags.iter()
+            .any(|t| t.place_id == "geonames:1261481" && t.matched_script == "devanagari")
+    );
+    assert!(!tags.iter().any(|t| t.place_name == "Budapest"));
+    assert_eq!(
+        store.list_news_geo_inferences("outlet-ve", "geo-multi", None)?,
+        tags
+    );
+    Ok(())
+}
+
+fn link_egyptian_station_for_corroboration(dir: &std::path::Path, store: &mut Store) -> TestResult {
+    let dummy = dir.join("ffmpeg-stub");
+    std::fs::write(&dummy, b"stub")?;
+    store.configure_dvr(
+        100 * 1024 * 1024,
+        64 * 1024 * 1024,
+        14,
+        &dummy.display().to_string(),
+    )?;
+    let station_id = "12345678-1234-1234-1234-123456789abc";
+    let body = serde_json::json!([{
+        "stationuuid": station_id,
+        "name": "Cairo Radio Desk",
+        "url": "https://radio.example/cairo",
+        "countrycode": "EG",
+        "language": "arabic",
+        "tags": "news",
+        "lastcheckok": 1
+    }]);
+    let refresh_req = crate::discovery::RefreshRequest {
+        filter: crate::discovery::StationFilter::default(),
+        limit: 10,
+        offset: 0,
+        mirror: None,
+        network: NetworkScope::PublicInternet {},
+    };
+    store.begin_refresh_at("dir-cairo-1", &refresh_req, 1)?;
+    let batch = crate::discovery::radio_browser::parse(
+        &serde_json::to_vec(&body)?,
+        10,
+        "https://directory.example".into(),
+    )?;
+    store.finish_refresh("dir-cairo-1", batch)?;
+    store.add_station_source(
+        station_id,
+        "radio:cairo-v1",
+        crate::sources::RedirectPolicy::Deny,
+    )?;
+    Ok(())
+}
+
+fn seed_audio_transcript_for_corroboration(
+    dir: &std::path::Path,
+    store: &mut Store,
+    script: &str,
+) -> TestResult {
+    use crate::{
+        recognition::{
+            LocalAsrOutcome, LocalAsrRequest, ReapedLocalAsr, RecognitionCoverage, RecognitionCue,
+            RecognitionOutput, sha256_hex,
+        },
+        sources::HttpHop,
+        storage::dvr::{Publication, Retention},
+    };
+
+    link_egyptian_station_for_corroboration(dir, store)?;
+    let job = store
+        .admit_recording(
+            "rec-cairo-1",
+            "radio:cairo-v1",
+            60,
+            1_000_000,
+            Retention::Temporary,
+            false,
+        )?
+        .ok_or("missing rec job")?;
+    let media_bytes = b"RIFF-cairo-audio";
+    let media_sha = sha256_hex(media_bytes);
+    store.publish_recording(
+        &job.version,
+        &Publication {
+            bytes: media_bytes.len() as u64,
+            sha256: media_sha.clone(),
+            format: "wav",
+            decoded_microseconds: 2_000_000,
+            end_reason: "end_of_body",
+            http_route: vec![HttpHop {
+                origin: "https://radio.example".into(),
+                peer: ([8, 8, 8, 8], 443).into(),
+                status: 200,
+            }],
+            observations: Vec::new(),
+            segments_sealed: false,
+            gap: None,
+        },
+    )?;
+    let rec = store.recording("rec-cairo-1")?;
+    crate::recordings::checked_directory(dir, true)?;
+    std::fs::write(
+        crate::recordings::media_path(dir, &rec.intervals[0].object_key)?,
+        media_bytes,
+    )?;
+    store.admit_analysis("pin-c1", "rec-cairo-1", false, 90)?;
+    store.publish_analysis("pin-c1", 1)?;
+    let (_, work) = store.admit_local_asr(
+        &LocalAsrRequest {
+            id: "asr-c1".into(),
+            analysis_id: "pin-c1".into(),
+            analysis_revision: 1,
+            profile: "synth".into(),
+            profile_sha256: "b".repeat(64),
+            parent_revision: 0,
+        },
+        100,
+    )?;
+    let work = work.ok_or("missing work")?;
+    let out = RecognitionOutput {
+        profile_sha256: work.job.request.profile_sha256.clone(),
+        manifest_sha256: work.job.manifest_sha256.clone(),
+        coverages: vec![RecognitionCoverage {
+            ordinal: 0,
+            interval_ordinal: 0,
+            start_us: 0,
+            end_us: 2_000_000,
+            source_sha256: media_sha,
+            decoded_sha256: "c".repeat(64),
+            sample_rate: 16_000,
+            sample_count: 32_000,
+        }],
+        cues: vec![RecognitionCue {
+            ordinal: 0,
+            start_us: 0,
+            end_us: 2_000_000,
+            script: script.into(),
+        }],
+    };
+    let proof = ReapedLocalAsr::synthetic_fixture(&work, LocalAsrOutcome::Succeeded(out));
+    store.finish_local_asr(&work, &proof, 101)?;
+    Ok(())
+}
+
+#[test]
+fn cross_source_corroboration_collapses_syndicated_news_and_stays_unresolved() -> TestResult {
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir.path().join("catalog.db"))?;
+    let now_ms = crate::storage::now_ms()?;
+
+    for (id, cc, city) in [
+        ("out-1", "EG", "Cairo"),
+        ("out-2", "EG", "Cairo"),
+        ("out-3", "EG", "Alexandria"),
+    ] {
+        store.register_news_source(
+            &sample_spec(id, &format!("https://{id}.invalid"), cc, city),
+            100,
+        )?;
+    }
+
+    let wire = "Cairo reservoir authorities confirmed planned spillway maintenance across three agricultural canals.";
+    for (src, iid, text) in [
+        ("out-1", "n1", wire.to_owned()),
+        ("out-2", "n2", format!("{wire} Syndicated wire edition.")),
+        (
+            "out-3",
+            "n3",
+            "Independent Cairo correspondent noticed reservoir level changes downstream."
+                .to_owned(),
+        ),
+    ] {
+        let mut article = story_input(
+            iid,
+            NewsItemIdentityKind::PublisherGuid,
+            &format!("https://{src}.invalid/{iid}"),
+            "Cairo reservoir note",
+            &text,
+        );
+        article.published_ms = Some(now_ms - 60_000);
+        store.commit_news_refresh(&feed_commit(src, vec![article], 'b', 0), now_ms)?;
+        store.geotag_news_item(src, iid, None, now_ms)?;
+    }
+
+    seed_audio_transcript_for_corroboration(
+        dir.path(),
+        &mut store,
+        "Cairo reservoir watch announced on air.",
+    )?;
+
+    let query_now_ms = crate::storage::now_ms()?;
+    let report =
+        store.corroborate_cross_source("reservoir", Some("Cairo"), Some("EG"), 24, query_now_ms)?;
+    assert_eq!(report.status, "unresolved");
+    assert_eq!(report.independence, "unknown");
+    assert!(!report.summary.to_ascii_lowercase().contains("confirmed"));
+    assert_eq!(report.outlet_count, 3);
+    assert_eq!(report.distinct_repetition_group_count, 2);
+    assert_eq!(report.station_count, 1);
+    assert_eq!(report.audio_matches.len(), 1);
+    Ok(())
+}

@@ -1064,6 +1064,24 @@ const TOOLS: &[Tool] = &[
         timeout: SHORT,
     },
     Tool {
+        name: "news_geo",
+        description: "List stored text_inferred offline place tags for a news item revision without altering source_declared fields.",
+        hints: HINT_QUERY,
+        words: &["news", "geo"],
+        slots: &[
+            pos("source", "News source id."),
+            pos("item", "News item id."),
+            count(
+                "revision",
+                "--revision",
+                1,
+                1000,
+                "Optional revision ordinal.",
+            ),
+        ],
+        timeout: SHORT,
+    },
+    Tool {
         name: "music_summary",
         description: "List receive-only music observations recorded in the local catalog offline.",
         hints: HINT_QUERY,
@@ -1871,6 +1889,11 @@ break"}),
                 ],
             ),
             (
+                "news_geo",
+                json!({"source": "swiss-wire", "item": "story-1", "revision": 2}),
+                vec!["news", "geo", "swiss-wire", "story-1", "--revision", "2"],
+            ),
+            (
                 "music_summary",
                 json!({"recording": "rec-1", "limit": 12}),
                 vec!["music", "list", "--recording", "rec-1", "--limit", "12"],
@@ -1891,7 +1914,7 @@ break"}),
             (!t.name.starts_with("news_")
                 || matches!(
                     t.name,
-                    "news_list" | "news_items" | "news_show" | "news_translations"
+                    "news_list" | "news_items" | "news_show" | "news_translations" | "news_geo"
                 ))
                 && !t.name.contains("finding")
                 && (!t.name.starts_with("music_") || t.name == "music_summary")

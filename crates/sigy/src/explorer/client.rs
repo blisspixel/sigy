@@ -1456,6 +1456,8 @@ mod tests {
                     | NewsOperation::ListTranslations { .. }
                     | NewsOperation::ShowFinding { .. }
                     | NewsOperation::ListFindings { .. }
+                    | NewsOperation::ListGeoInferences { .. }
+                    | NewsOperation::Corroborate { .. }
             ),
             Operation::Music { command } => !matches!(
                 command,

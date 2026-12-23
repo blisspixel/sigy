@@ -60,9 +60,11 @@ pub use sigy_service::{
         MusicRankingEntry, MusicSnapshot, MusicWeeklyReport,
     },
     news::{
+        AudioCorroborationRef, CrossSourceCorroborationReport, NewsCorroborationRef,
         NewsCoverageArea, NewsExtractionHealth, NewsExtractionState, NewsFindingSpec,
-        NewsFindingView, NewsGeoOrigin, NewsItemIdentityKind, NewsItemTranslationView,
-        NewsItemView, NewsMode, NewsScrapePolicy, NewsSnapshot, NewsSourceSpec, NewsSourceView,
+        NewsFindingView, NewsGeoInferenceView, NewsGeoOrigin, NewsItemIdentityKind,
+        NewsItemTranslationView, NewsItemView, NewsMode, NewsScrapePolicy, NewsSnapshot,
+        NewsSourceSpec, NewsSourceView,
     },
     recognition::{RecognitionCue, TranscriptCuePage, TranscriptSummary},
     recordings::audio::{

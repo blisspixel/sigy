@@ -65,7 +65,7 @@ pub(crate) mod withdrawals;
 pub mod workbench;
 pub mod worker_leases;
 
-pub const SCHEMA_VERSION: u32 = 66;
+pub const SCHEMA_VERSION: u32 = 67;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -171,6 +171,7 @@ impl Store {
         store.audit_news_and_anomaly()?;
         store.audit_v65_extensions()?;
         store.audit_v66_extensions()?;
+        store.audit_v67_extensions()?;
         Ok(store)
     }
 
@@ -427,6 +428,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=65).contains(&version) {
         crypto::migrate_066(transaction)?;
+    }
+    if (0..=66).contains(&version) {
+        news_items::migrate_067(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,
