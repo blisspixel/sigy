@@ -101,6 +101,31 @@ impl Store {
                 finished,
                 reason.unwrap_or(state),
             )?;
+            let origin =
+                crate::storage::publication_log::job_origin(&tx, "recognition", &job.request.id)?;
+            let committed_at_us = crate::storage::publication_log::ms_to_us(finished);
+            if state == "succeeded" {
+                let revision = job.request.parent_revision + 1;
+                crate::storage::publication_log::append_in_tx(
+                    &tx,
+                    crate::storage::publication_log::PublicationKind::TranscriptRevision,
+                    &job.request.analysis_id,
+                    &revision.to_string(),
+                    &work.input.recording_id,
+                    origin,
+                    committed_at_us,
+                )?;
+            } else if state == "failed" {
+                crate::storage::publication_log::append_in_tx(
+                    &tx,
+                    crate::storage::publication_log::PublicationKind::JobFailed,
+                    &job.request.id,
+                    &job.generation.to_string(),
+                    &job.request.analysis_id,
+                    origin,
+                    committed_at_us,
+                )?;
+            }
         }
         if changed != 1 {
             return Err(Error::StorageIntegrity);

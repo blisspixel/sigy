@@ -71,7 +71,7 @@ pub use server::{request, run};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 63;
+pub const PROTOCOL_VERSION: u32 = 64;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -176,13 +176,23 @@ pub enum Operation {
     Diagnostics {
         command: DiagnosticsOperation,
     },
-    /// Read bounded live service change events since a monotonic cursor (IPC v63).
+    /// Read bounded live service change events since a monotonic cursor (IPC v64).
     Events {
         since_cursor: u64,
+        #[serde(default)]
+        expected_epoch: Option<u64>,
         #[serde(default)]
         max_events: Option<u16>,
         #[serde(default)]
         wait_ms: Option<u16>,
+    },
+    /// Read bounded durable identity-only publication changes across restarts (schema v60, #88).
+    Changes {
+        #[serde(default)]
+        since: Option<String>,
+        limit: u32,
+        #[serde(default)]
+        allow_truncated: bool,
     },
 }
 
@@ -213,6 +223,7 @@ impl std::fmt::Debug for Operation {
             Self::SourceMaintenance { .. } => "source_maintenance",
             Self::Diagnostics { .. } => "diagnostics",
             Self::Events { .. } => "events",
+            Self::Changes { .. } => "changes",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -288,7 +299,11 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_cursor: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub events: Option<EventBatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::storage::publication_log::ChangesPage>,
     pub podcast_page: Option<PodcastPage>,
     pub podcast_feed: Option<PodcastFeedView>,
     #[serde(default)]
@@ -419,6 +434,16 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Retained { command } => return retained::apply(store, command),
         Operation::Playback { .. } | Operation::Events { .. } => {
             return Err(Error::ServiceRequired);
+        }
+        Operation::Changes {
+            since,
+            limit,
+            allow_truncated,
+        } => {
+            let page = store.read_changes(since.as_deref(), limit, allow_truncated)?;
+            let mut view = snapshot(store)?;
+            view.changes = Some(page);
+            return Ok(view);
         }
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
@@ -588,7 +613,9 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         playback: None,
         playback_sessions: None,
         event_cursor: None,
+        event_epoch: None,
         events: None,
+        changes: None,
         podcast_page: None,
         podcast_feed: None,
         publisher_text: None,

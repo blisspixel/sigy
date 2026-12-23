@@ -65,6 +65,7 @@ fn panel_status_and_bar_render_offline_state_and_safe_json() -> TestResult {
     assert_eq!(doc["session_hint"], "absent");
     assert_eq!(doc["directory"]["freshness"], "empty");
     assert_eq!(doc["directory"]["cached_stations"], 0);
+    assert_eq!(doc["unseen_publications"]["total"], 0);
 
     // Waybar bar output
     let bar_out = common::output(

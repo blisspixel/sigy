@@ -86,6 +86,14 @@ fn service_class(error: &ServiceError, command: &Command) -> Classified {
                 remote_class(code)
             }
         }
+        ServiceError::CursorExpired => Classified {
+            code: "cursor_expired",
+            exit: 1,
+        },
+        ServiceError::CursorOtherEpoch => Classified {
+            code: "cursor_other_epoch",
+            exit: 1,
+        },
         _ => Classified {
             code: "failure",
             exit: 1,
@@ -104,6 +112,14 @@ fn service_probe(command: &Command) -> bool {
 
 fn remote_class(code: &str) -> Classified {
     match code {
+        "cursor_expired" => Classified {
+            code: "cursor_expired",
+            exit: 1,
+        },
+        "cursor_other_epoch" => Classified {
+            code: "cursor_other_epoch",
+            exit: 1,
+        },
         "provider_refused"
         | "destination_denied"
         | "capacity"
@@ -204,6 +220,27 @@ mod tests {
             &refresh,
         );
         assert_eq!(remote.exit, 4);
+        let expired = classify(&ServiceError::CursorExpired, &refresh);
+        assert_eq!((expired.code, expired.exit), ("cursor_expired", 1));
+        assert_eq!(
+            next_command(&ServiceError::CursorExpired.to_string()).as_deref(),
+            Some("sigy changes --json")
+        );
+        let other_epoch = classify(
+            &ServiceError::remote(
+                "cursor_other_epoch",
+                ServiceError::CursorOtherEpoch.to_string(),
+            ),
+            &refresh,
+        );
+        assert_eq!(
+            (other_epoch.code, other_epoch.exit),
+            ("cursor_other_epoch", 1)
+        );
+        assert_eq!(
+            next_command(&ServiceError::CursorOtherEpoch.to_string()).as_deref(),
+            Some("sigy changes --json")
+        );
         let next = next_command("Start it with `sigy service start`, then repeat");
         assert_eq!(next.as_deref(), Some("sigy service start"));
         assert_eq!(next_command("no command here"), None);

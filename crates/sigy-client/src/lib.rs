@@ -1,6 +1,6 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v63 exchanges, per-client playback session isolation,
+//! `sigy-client` owns typed IPC v64 exchanges, per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
 //! It never opens a SQLite catalog or library lock directly; all durable authority stays
@@ -26,13 +26,13 @@ pub use sigy_service::{
     },
     control::{
         AnalysisOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage, DoctorReport,
-        DoctorState, EVENT_RING_CAPACITY, EventBatch, MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS,
-        MonitorPage, OrderedStationPage, PROTOCOL_VERSION, PlaybackView, RecognitionView,
-        RecordingPage, ScheduleOccurrenceView, SchedulePage, ScheduleRuleView, ServiceEvent,
-        ServiceEventKind, ServiceView, Snapshot, SourcePage, TaskPage,
+        DoctorState, EVENT_RING_CAPACITY, EventBatch, ListenView, MAX_EVENT_BATCH,
+        MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION, PlaybackView,
+        RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage, ScheduleRuleView,
+        ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage, TaskPage,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
-    discovery::StationFilter,
+    discovery::{RefreshRequest, StationFilter},
     lifecycle::{RenderedServiceUnit, ServicePlatform, ServiceUnitSpec},
     monitor::{
         BriefingExport, BriefingMember, BriefingPage, FindingOriginal, FindingPage,
@@ -46,7 +46,9 @@ pub use sigy_service::{
     report_bundle::{BundleKind, ReportBundleManifest, VerifiedReportBundle},
     sources::{NetworkScope, RedirectPolicy},
     storage::{
-        dvr::DvrStatus,
+        discovery::RefreshStatus,
+        dvr::{DvrStatus, Retention},
+        publication_log::{ChangesPage, PublicationEntry, PublicationKind, PublicationOrigin},
         revisions::{
             CueDiff, CueDiffKind, DependentBriefing, DependentClaim, DependentFinding,
             DependentTranslation, RevisionComparison, RevisionDependencies, RevisionMeta,

@@ -4,16 +4,20 @@
 //! ambient tray summaries, OS service lifecycle unit previews, and backend event ingestion
 //! live here so they are 100% deterministic and unit-testable without a GPU or display server.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::Path,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use sigy_client::{
-    ArchiveFields, ArchivePage, ArchiveQuery, ArchiveRevisions, BriefingPage, ClaimView,
-    DiagnosticsPage, DoctorState, EventUpdate, FindingPage, MeterFrame, MonitorCoverage,
-    MonitorMatches, MonitorView, OrderedStationPage, PROTOCOL_VERSION, PlannerProfileView,
-    PlaybackView, RecordingPage, RenderedServiceUnit, RevisionComparison, RevisionDependencies,
-    SchedulePage, ServiceEventKind, ServicePlatform, ServiceUnitSpec, StationFilter,
-    TaskEvidenceView, TaskPlanView, TaskView, TranscriptCuePage, TranslationPage,
-    VerifiedReportBundle, WorkspaceSummary,
+    ArchiveFields, ArchivePage, ArchiveQuery, ArchiveRevisions, BriefingPage, ChangesPage,
+    ClaimView, DiagnosticsPage, DoctorState, EventUpdate, FindingPage, ListenView, MeterFrame,
+    MonitorCoverage, MonitorMatches, MonitorView, OrderedStationPage, PROTOCOL_VERSION,
+    PlannerProfileView, PlaybackView, RecordingPage, RefreshRequest, RefreshStatus,
+    RenderedServiceUnit, Retention, RevisionComparison, RevisionDependencies, SchedulePage,
+    ServiceEventKind, ServicePlatform, ServiceUnitSpec, StationFilter, TaskEvidenceView,
+    TaskPlanView, TaskView, TranscriptCuePage, TranslationPage, VerifiedReportBundle,
+    WorkspaceSummary,
 };
 use sigy_service::{
     discovery::{
@@ -22,6 +26,7 @@ use sigy_service::{
         places::{self, Place},
     },
     lifecycle::render_unit,
+    sources::NetworkScope,
     storage::dvr::Recording,
 };
 
@@ -34,6 +39,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WorkspaceTab {
     #[default]
+    Home,
     WorldDesk,
     RadioDvr,
     Reader,
@@ -43,8 +49,9 @@ pub enum WorkspaceTab {
 }
 
 impl WorkspaceTab {
-    /// Ordered navigation list matching keyboard shortcuts `1` through `6`.
-    pub const ALL: [Self; 6] = [
+    /// Ordered navigation list matching keyboard shortcuts `0` through `6`.
+    pub const ALL: [Self; 7] = [
+        Self::Home,
         Self::WorldDesk,
         Self::RadioDvr,
         Self::Reader,
@@ -57,12 +64,72 @@ impl WorkspaceTab {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
             Self::WorldDesk => "World Desk",
             Self::RadioDvr => "Radio DVR",
             Self::Reader => "Reader & Diffs",
             Self::Watch => "Watch & Claims",
             Self::Tasks => "Tasks & Bundles",
             Self::SystemStatus => "System & Doctor",
+        }
+    }
+}
+
+/// Explicit user-confirmed actions covering Stories 1-3 (#83).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PendingAction {
+    InitLibrary,
+    StartService,
+    RefreshDirectory,
+    PlayStation {
+        station_id: String,
+        station_name: String,
+    },
+    StopListen {
+        listen_id: String,
+    },
+    StartRecording {
+        station_id: String,
+        station_name: String,
+        duration_seconds: u64,
+        retention: Retention,
+    },
+    StopRecording {
+        recording_id: String,
+    },
+}
+
+impl PendingAction {
+    /// Plain-language confirmation sentence explaining the exact action before dispatch.
+    #[must_use]
+    pub fn summary(&self, data_dir: &str) -> String {
+        match self {
+            Self::InitLibrary => format!(
+                "Initialize private Sigy library in {data_dir} via `sigy library init` (zero paid spending)."
+            ),
+            Self::StartService => {
+                format!("Start the shared local `sigy-service` process for {data_dir}.")
+            }
+            Self::RefreshDirectory => {
+                "Contact the public radio directory to fetch one bounded page of stations.".into()
+            }
+            Self::PlayStation { station_name, .. } => {
+                format!("Open an explicit network stream to listen to {station_name}.")
+            }
+            Self::StopListen { listen_id } => {
+                format!("Stop active live listen session {listen_id}. Recordings stay untouched.")
+            }
+            Self::StartRecording {
+                station_name,
+                duration_seconds,
+                retention,
+                ..
+            } => format!(
+                "Record {station_name} for {duration_seconds}s ({retention:?} retention, max 64 MiB)."
+            ),
+            Self::StopRecording { recording_id } => {
+                format!("Stop active recording {recording_id}. Sealed audio stays readable.")
+            }
         }
     }
 }
@@ -74,6 +141,7 @@ pub enum ConnectionState {
     Connecting,
     Connected {
         event_cursor: u64,
+        event_epoch: Option<u64>,
         service_pid: Option<u32>,
         uptime_seconds: Option<u64>,
     },
@@ -168,12 +236,44 @@ pub enum DesktopCommand {
     RefreshDiagnostics {
         limit: u32,
     },
+    InitLocalLibrary,
+    StartLocalService,
+    RefreshDirectory {
+        request: RefreshRequest,
+    },
+    StartStationListen {
+        station_id: String,
+        listen_id: String,
+        source_revision: String,
+    },
+    StopListen {
+        listen_id: String,
+    },
+    StartStationRecording {
+        station_id: String,
+        recording_id: String,
+        source_revision: String,
+        duration_seconds: u64,
+        maximum_bytes: u64,
+        retention: Retention,
+    },
+    StopRecording {
+        recording_id: String,
+    },
+    RefreshChanges,
 }
 
 /// Asynchronous events returned by the Tokio `SigyClient` bridge to the UI thread.
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
     WorkspaceLoaded(Box<WorkspaceSummary>),
+    ChangesLoaded(Box<ChangesPage>),
+    ListenUpdated(Box<ListenView>),
+    DirectoryRefreshed(Box<RefreshStatus>),
+    LocalLifecycleCompleted {
+        library_exists: bool,
+        notice: String,
+    },
     StationsLoaded {
         page: Box<OrderedStationPage>,
         generation: u64,
@@ -356,15 +456,47 @@ const fn default_service_executable(platform: ServicePlatform) -> &'static str {
     }
 }
 
+/// Whether the active tab was explicitly selected by the user or defaulted to Home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabSelection {
+    #[default]
+    Auto,
+    Explicit,
+}
+
+/// Read-only filesystem check of whether `catalog.sqlite3` exists in the data directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryPresence {
+    Missing,
+    Present,
+}
+
+impl LibraryPresence {
+    /// Returns `true` when `catalog.sqlite3` was observed on disk or connected via service.
+    #[must_use]
+    pub const fn is_present(self) -> bool {
+        matches!(self, Self::Present)
+    }
+}
+
 /// Complete UI-independent workstation state driven by `render_ui` and `DesktopBridge`.
 #[derive(Debug, Clone)]
 pub struct DesktopModel {
     pub client_id: String,
     pub data_dir_display: String,
     pub tab: WorkspaceTab,
+    pub tab_selection: TabSelection,
+    pub library_presence: LibraryPresence,
     pub theme_mode: ThemeMode,
     pub connection: ConnectionState,
     pub utc_unix_seconds: i64,
+    pub recent_changes: Option<ChangesPage>,
+    pub seen_changes_cursor: Option<String>,
+    pub active_listen: Option<ListenView>,
+    pub last_refresh: Option<RefreshStatus>,
+    pub pending_confirmation: Option<PendingAction>,
+    pub record_duration_seconds: u64,
+    pub record_retention: Retention,
 
     // World Listening Desk
     pub camera: GlobeCamera,
@@ -418,14 +550,31 @@ impl DesktopModel {
     /// Initialize workstation state with offline country/place references and host service unit.
     #[must_use]
     pub fn new(client_id: String, data_dir_display: String, theme_mode: ThemeMode) -> Self {
+        let library_presence = if Path::new(&data_dir_display)
+            .join("catalog.sqlite3")
+            .exists()
+        {
+            LibraryPresence::Present
+        } else {
+            LibraryPresence::Missing
+        };
         let system = SystemState::new(&data_dir_display);
         let mut model = Self {
             client_id,
             data_dir_display,
-            tab: WorkspaceTab::WorldDesk,
+            tab: WorkspaceTab::Home,
+            tab_selection: TabSelection::Auto,
+            library_presence,
             theme_mode,
             connection: ConnectionState::Connecting,
             utc_unix_seconds: current_unix_seconds(),
+            recent_changes: None,
+            seen_changes_cursor: None,
+            active_listen: None,
+            last_refresh: None,
+            pending_confirmation: None,
+            record_duration_seconds: 600,
+            record_retention: Retention::Temporary,
             camera: GlobeCamera::default(),
             name_query: String::new(),
             country_query: String::new(),
@@ -515,6 +664,112 @@ impl DesktopModel {
         format!(
             "SIGY [{conn}] | captures:{captures} | playback:{playing} | doctor:{doctor_state} | paid:$0.00"
         )
+    }
+
+    /// Switch active workspace tab and record explicit user choice.
+    pub const fn select_tab(&mut self, tab: WorkspaceTab) {
+        self.tab = tab;
+        self.tab_selection = TabSelection::Explicit;
+    }
+
+    /// Stage one explicit user-confirmed Story 1-3 action without dispatching anything yet.
+    pub fn request_confirmation(&mut self, action: PendingAction) {
+        self.last_error = None;
+        self.pending_confirmation = Some(action);
+    }
+
+    /// Discard any staged confirmation without dispatching commands.
+    pub fn cancel_confirmation(&mut self) {
+        self.pending_confirmation = None;
+    }
+
+    /// Confirm and enqueue the staged action onto `pending_commands`.
+    pub fn confirm_pending_action(&mut self) {
+        let Some(action) = self.pending_confirmation.take() else {
+            return;
+        };
+        let seq = self.next_session_seq;
+        self.next_session_seq = self.next_session_seq.saturating_add(1);
+        match action {
+            PendingAction::InitLibrary => {
+                self.pending_commands.push(DesktopCommand::InitLocalLibrary);
+            }
+            PendingAction::StartService => {
+                self.pending_commands
+                    .push(DesktopCommand::StartLocalService);
+            }
+            PendingAction::RefreshDirectory => {
+                let request = RefreshRequest {
+                    filter: self.build_station_filter(),
+                    limit: 32,
+                    offset: 0,
+                    mirror: None,
+                    network: NetworkScope::PublicInternet {},
+                };
+                self.pending_commands
+                    .push(DesktopCommand::RefreshDirectory { request });
+            }
+            PendingAction::PlayStation { station_id, .. } => {
+                self.pending_commands
+                    .push(DesktopCommand::StartStationListen {
+                        source_revision: format!("station-{station_id}:v1"),
+                        listen_id: format!("{}-live-{seq}", self.client_id),
+                        station_id,
+                    });
+            }
+            PendingAction::StopListen { listen_id } => {
+                self.pending_commands
+                    .push(DesktopCommand::StopListen { listen_id });
+            }
+            PendingAction::StartRecording {
+                station_id,
+                duration_seconds,
+                retention,
+                ..
+            } => {
+                self.pending_commands
+                    .push(DesktopCommand::StartStationRecording {
+                        source_revision: format!("station-{station_id}:v1"),
+                        recording_id: format!("desk-rec-{}-{seq}", self.utc_unix_seconds.max(0)),
+                        station_id,
+                        duration_seconds,
+                        maximum_bytes: 64 * 1024 * 1024,
+                        retention,
+                    });
+            }
+            PendingAction::StopRecording { recording_id } => {
+                self.pending_commands
+                    .push(DesktopCommand::StopRecording { recording_id });
+            }
+        }
+    }
+
+    /// Count durable publications in the current page that occurred after `seen_changes_cursor`.
+    #[must_use]
+    pub fn unseen_changes_count(&self) -> usize {
+        let Some(page) = &self.recent_changes else {
+            return 0;
+        };
+        let Some(seen) = &self.seen_changes_cursor else {
+            return page.entries.len();
+        };
+        let Some((seen_epoch, seen_seq_raw)) = seen.split_once(':') else {
+            return page.entries.len();
+        };
+        if seen_epoch != page.log_epoch {
+            return page.entries.len();
+        }
+        let Ok(seen_seq) = seen_seq_raw.parse::<u64>() else {
+            return page.entries.len();
+        };
+        page.entries.iter().filter(|e| e.seq > seen_seq).count()
+    }
+
+    /// Mark all currently loaded publication changes as seen in this window session.
+    pub fn mark_changes_seen(&mut self) {
+        if let Some(page) = &self.recent_changes {
+            self.seen_changes_cursor = Some(page.latest_cursor.clone());
+        }
     }
 
     /// Build the exact validated [`StationFilter`] corresponding to current desk controls.
@@ -1020,6 +1275,35 @@ impl DesktopModel {
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
             BackendEvent::WorkspaceLoaded(summary) => self.apply_workspace_loaded(*summary),
+            BackendEvent::ChangesLoaded(page) => {
+                self.recent_changes = Some(*page);
+            }
+            BackendEvent::ListenUpdated(view) => {
+                let status = view.state.clone();
+                self.active_listen =
+                    if matches!(status.as_str(), "completed" | "failed" | "stopped") {
+                        None
+                    } else {
+                        Some(*view)
+                    };
+                self.status_banner = Some(format!("Listen status: {status}."));
+            }
+            BackendEvent::DirectoryRefreshed(status) => {
+                self.last_refresh = Some(*status);
+                self.queue_station_search();
+            }
+            BackendEvent::LocalLifecycleCompleted {
+                library_exists,
+                notice,
+            } => {
+                self.library_presence = if library_exists {
+                    LibraryPresence::Present
+                } else {
+                    LibraryPresence::Missing
+                };
+                self.status_banner = Some(notice);
+                self.last_error = None;
+            }
             BackendEvent::StationsLoaded { page, generation } => {
                 self.apply_stations_loaded(*page, generation);
             }
@@ -1181,8 +1465,10 @@ impl DesktopModel {
     }
 
     fn apply_workspace_loaded(&mut self, summary: WorkspaceSummary) {
+        self.library_presence = LibraryPresence::Present;
         self.connection = ConnectionState::Connected {
             event_cursor: summary.event_cursor,
+            event_epoch: summary.event_epoch,
             service_pid: summary.service.as_ref().map(|svc| svc.process_id),
             uptime_seconds: summary.service.as_ref().map(|svc| svc.uptime_seconds),
         };
@@ -1214,6 +1500,12 @@ impl DesktopModel {
         }
         if self.selected_station_id.is_none() {
             self.selected_station_id = page.entries.first().map(|s| s.id.clone());
+        }
+        if self.tab_selection == TabSelection::Auto
+            && self.tab == WorkspaceTab::Home
+            && !page.entries.is_empty()
+        {
+            self.tab = WorkspaceTab::WorldDesk;
         }
         self.station_page = Some(page);
     }
@@ -1331,11 +1623,17 @@ impl DesktopModel {
                         ServiceEventKind::TaskChanged | ServiceEventKind::ScheduleChanged => {
                             refresh_tasks = true;
                         }
+                        ServiceEventKind::AnalysisChanged => {
+                            self.pending_commands.push(DesktopCommand::RefreshChanges);
+                        }
                         ServiceEventKind::ServiceStopping => {
                             self.connection = ConnectionState::ServiceStopping;
                         }
                         _ => {}
                     }
+                }
+                if refresh_watch || refresh_tasks {
+                    self.pending_commands.push(DesktopCommand::RefreshChanges);
                 }
                 if refresh_recordings {
                     self.pending_commands
@@ -1475,6 +1773,7 @@ mod tests {
         );
         model.connection = ConnectionState::Connected {
             event_cursor: 1,
+            event_epoch: Some(1),
             service_pid: Some(42),
             uptime_seconds: Some(10),
         };
@@ -1519,6 +1818,7 @@ mod tests {
         assert_eq!(
             model.take_commands(),
             vec![
+                DesktopCommand::RefreshChanges,
                 DesktopCommand::RefreshRecordings,
                 DesktopCommand::RefreshMonitorsAndClaims,
                 DesktopCommand::RefreshTasksAndSchedules,
@@ -1743,5 +2043,65 @@ mod tests {
             open_tail: false,
         }));
         assert_eq!(model.playback_sessions.len(), 0);
+    }
+
+    #[test]
+    fn confirmation_gating_prevents_unconfirmed_dispatch_and_tracks_unseen_changes() {
+        let mut model = DesktopModel::new(
+            "desktop-gate".into(),
+            "/tmp/sigy-nonexistent-gate".into(),
+            ThemeMode::Light,
+        );
+        assert_eq!(model.tab, WorkspaceTab::Home);
+        assert!(!model.library_presence.is_present());
+
+        // Requesting actions stages confirmations without queueing commands.
+        model.request_confirmation(PendingAction::InitLibrary);
+        assert!(model.pending_confirmation.is_some());
+        assert_eq!(model.take_commands(), Vec::new());
+
+        model.cancel_confirmation();
+        assert!(model.pending_confirmation.is_none());
+        assert_eq!(model.take_commands(), Vec::new());
+
+        model.request_confirmation(PendingAction::PlayStation {
+            station_id: "st-9".into(),
+            station_name: "Radio Nine".into(),
+        });
+        assert!(
+            model
+                .pending_confirmation
+                .as_ref()
+                .is_some_and(|p| p.summary("/tmp/sigy").contains("Radio Nine"))
+        );
+        model.confirm_pending_action();
+        assert!(model.pending_confirmation.is_none());
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::StartStationListen { station_id, .. }] if station_id == "st-9"
+        ));
+
+        // Publication summary tracks unseen count across epochs cleanly.
+        model.apply_event(BackendEvent::ChangesLoaded(Box::new(ChangesPage {
+            log_epoch: "0123456789abcdef".into(),
+            entries: vec![sigy_client::PublicationEntry {
+                seq: 1,
+                cursor: "0123456789abcdef:1".into(),
+                committed_at_us: 1_000_000,
+                kind: sigy_client::PublicationKind::Finding,
+                entity_id: "find-1".into(),
+                revision: "1:1".into(),
+                parent_id: "mon-1".into(),
+                origin: sigy_client::PublicationOrigin::Monitor,
+            }],
+            next_cursor: "0123456789abcdef:1".into(),
+            earliest_cursor: "0123456789abcdef:0".into(),
+            latest_cursor: "0123456789abcdef:1".into(),
+            truncated: false,
+            counts_by_kind: std::collections::BTreeMap::from([("finding".to_owned(), 1)]),
+        })));
+        assert_eq!(model.unseen_changes_count(), 1);
+        model.mark_changes_seen();
+        assert_eq!(model.unseen_changes_count(), 0);
     }
 }

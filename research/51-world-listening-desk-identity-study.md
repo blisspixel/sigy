@@ -36,7 +36,7 @@ WCAG 2.1 contrast ratios verified by `external_phosphor_and_reference_palettes_m
 | Semantic role (ANSI slot) | Dark ANSI (`#0c0f12`) | Light ANSI (`#f7f8fa`) | External Amber Phosphor (`#0d0904`) | External Green Phosphor (`#060e08`) |
 | --- | --- | --- | --- | --- |
 | Text (default fg) | `#d9dfe7` (>= 4.5:1) | `#1a1f26` (>= 4.5:1) | `#ffb642` (>= 4.5:1) | `#52f27a` (>= 4.5:1) |
-| Accent (ANSI 6 cyan) | `#3a96dd` (>= 4.5:1) | `#005b7f` (>= 4.5:1) | `#ffd97d` (>= 4.5:1) | `#9cffb5` (>= 4.5:1) |
+| Accent (default fg, bold; zero cyan) | `#d9dfe7` (>= 4.5:1) | `#1a1f26` (>= 4.5:1) | `#ffb642` (>= 4.5:1) | `#52f27a` (>= 4.5:1) |
 | Ok / Live (ANSI 2 green) | `#16c60c` (>= 4.5:1) | `#11662b` (>= 4.5:1) | `#a3e635` (>= 4.5:1) | `#7aff99` (>= 4.5:1) |
 | Attention (ANSI 3 yellow, bold) | `#f9f1a5` (>= 4.5:1) | `#7a4f00` (>= 4.5:1) | `#ffcf40` (>= 4.5:1) | `#e8e864` (>= 4.5:1) |
 | Fail (ANSI 1 red) | `#e74856` (>= 4.5:1) | `#b42318` (>= 4.5:1) | `#ff6b4a` (>= 4.5:1) | `#ff7066` (>= 4.5:1) |

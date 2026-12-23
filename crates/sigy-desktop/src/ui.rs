@@ -6,12 +6,13 @@
 //! Operation 37 PCM meter), System & Doctor overview, and keyboard shortcuts.
 
 use eframe::egui::{self, CentralPanel, Key, Panel, RichText, ScrollArea, Ui};
-use sigy_client::PROTOCOL_VERSION;
+use sigy_client::{PROTOCOL_VERSION, Retention};
 
 use crate::{
     globe::show_globe,
+    home_ui::render_home_workspace,
     reader_ui::render_reader_workspace,
-    state::{ConnectionState, DesktopModel, WorkspaceTab},
+    state::{ConnectionState, DesktopModel, PendingAction, WorkspaceTab},
     system_ui::render_system_workspace,
     tasks_ui::render_tasks_workspace,
     theme::{DesktopPalette, ThemeMode, apply_theme},
@@ -29,11 +30,18 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
         render_top_bar(model, ui, &palette);
     });
 
+    if model.pending_confirmation.is_some() {
+        Panel::top("sigy_confirm_bar").show(ui, |ui| {
+            render_confirmation_bar(model, ui, &palette);
+        });
+    }
+
     Panel::bottom("sigy_status_bar").show(ui, |ui| {
         render_status_bar(model, ui, &palette);
     });
 
     CentralPanel::default().show(ui, |ui| match model.tab {
+        WorkspaceTab::Home => render_home_workspace(model, ui, &palette),
         WorkspaceTab::WorldDesk => render_world_desk(model, ui, &palette),
         WorkspaceTab::RadioDvr => render_radio_dvr(model, ui, &palette),
         WorkspaceTab::Reader => render_reader_workspace(model, ui, &palette),
@@ -47,6 +55,29 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
     }
 }
 
+fn render_confirmation_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
+    let Some(action) = model.pending_confirmation.clone() else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("Confirm action:")
+                .strong()
+                .color(palette.warn),
+        );
+        ui.label(action.summary(&model.data_dir_display));
+        if ui
+            .button(RichText::new("Confirm").strong().color(palette.accent))
+            .clicked()
+        {
+            model.confirm_pending_action();
+        }
+        if ui.button("Cancel (Esc)").clicked() {
+            model.cancel_confirmation();
+        }
+    });
+}
+
 fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &DesktopPalette) {
     let mut open = model.show_help;
     egui::Window::new("Keyboard Shortcuts & Controls")
@@ -54,16 +85,16 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(
-                RichText::new("Sigy Desktop operates strictly over sigy-client IPC v63 (zero SQLite handles).")
+                RichText::new("Sigy Desktop operates strictly over sigy-client IPC v64 (zero SQLite handles).")
                     .color(palette.text_muted),
             );
             ui.separator();
             for (keys, desc) in [
-                ("1 - 6", "Switch workspaces (World, DVR, Reader, Watch, Tasks, System)"),
+                ("0 - 6", "Switch workspaces (Home, World, DVR, Reader, Watch, Tasks, System)"),
                 ("T", "Cycle theme (System, Light, Dark, HC Light, HC Dark)"),
                 ("M", "Toggle orthographic globe vs flat day/night map (World Desk)"),
                 ("Arrow keys", "Pan globe/map center (World Desk)"),
-                ("R", "Refresh workspace summary, stations, recordings, monitors, tasks"),
+                ("R", "Refresh workspace summary, stations, recordings, monitors, tasks, changes"),
                 ("F", "Favorite or unfavorite the selected cached station (World Desk)"),
                 (
                     "PageUp / PageDown",
@@ -72,7 +103,7 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
                 ("Space", "Pause isolated desktop playback session (Radio DVR)"),
                 ("[ / ]", "Seek -10s / +10s within sealed retained intervals (Radio DVR)"),
                 ("F1", "Toggle this keyboard shortcuts reference"),
-                ("Esc", "Close help overlay or clear error banner"),
+                ("Esc", "Cancel staged confirmation, close help, or clear error banner"),
             ] {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(keys).monospace().strong().color(palette.accent));
@@ -82,7 +113,7 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
             ui.separator();
             ui.label(
                 RichText::new(
-                    "Theme, filters, copy, and favorite controls stay in the window. Copy stays on this machine.",
+                    "On Linux with winit 0.30.13, System appearance falls back cleanly to Dark; press T or pick Light/Dark from the Theme menu anytime. All station selection and library actions require confirmation before touching network, audio, or disk.",
                 )
                 .color(palette.text_muted),
             );
@@ -95,23 +126,32 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
     }
 }
 
+fn switch_tab(model: &mut DesktopModel, ctx: &egui::Context, tab: WorkspaceTab) {
+    model.select_tab(tab);
+    if let Some(focused) = ctx.memory(egui::Memory::focused) {
+        ctx.memory_mut(|mem| mem.surrender_focus(focused));
+    }
+}
+
 fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
-    if ctx.egui_wants_keyboard_input() {
+    if ctx.text_edit_focused() {
         return;
     }
-    ctx.input(|input| {
-        if input.key_pressed(Key::Num1) {
-            model.tab = WorkspaceTab::WorldDesk;
+    let switched = ctx.input(|input| {
+        if input.key_pressed(Key::Num0) {
+            return Some(WorkspaceTab::Home);
+        } else if input.key_pressed(Key::Num1) {
+            return Some(WorkspaceTab::WorldDesk);
         } else if input.key_pressed(Key::Num2) {
-            model.tab = WorkspaceTab::RadioDvr;
+            return Some(WorkspaceTab::RadioDvr);
         } else if input.key_pressed(Key::Num3) {
-            model.tab = WorkspaceTab::Reader;
+            return Some(WorkspaceTab::Reader);
         } else if input.key_pressed(Key::Num4) {
-            model.tab = WorkspaceTab::Watch;
+            return Some(WorkspaceTab::Watch);
         } else if input.key_pressed(Key::Num5) {
-            model.tab = WorkspaceTab::Tasks;
+            return Some(WorkspaceTab::Tasks);
         } else if input.key_pressed(Key::Num6) {
-            model.tab = WorkspaceTab::SystemStatus;
+            return Some(WorkspaceTab::SystemStatus);
         } else if input.key_pressed(Key::T) {
             model.theme_mode = model.theme_mode.next();
         } else if input.key_pressed(Key::M) && model.tab == WorkspaceTab::WorldDesk {
@@ -141,13 +181,19 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
         } else if input.key_pressed(Key::F1) {
             model.show_help = !model.show_help;
         } else if input.key_pressed(Key::Escape) {
-            if model.show_help {
+            if model.pending_confirmation.is_some() {
+                model.cancel_confirmation();
+            } else if model.show_help {
                 model.show_help = false;
             } else {
                 model.last_error = None;
             }
         }
+        None
     });
+    if let Some(tab) = switched {
+        switch_tab(model, ctx, tab);
+    }
 }
 
 fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -161,7 +207,7 @@ fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
         ui.separator();
         for tab in WorkspaceTab::ALL {
             if ui.selectable_label(model.tab == tab, tab.label()).clicked() {
-                model.tab = tab;
+                model.select_tab(tab);
             }
         }
         ui.separator();
@@ -225,7 +271,7 @@ fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette
         ui.separator();
         ui.label(
             RichText::new(
-                "Keys: 1-6 tabs | T theme | F favorite | PgUp/PgDn pages | M map | R refresh | F1 help",
+                "Keys: 0-6 tabs | T theme | F favorite | PgUp/PgDn pages | M map | R refresh | F1 help",
             )
             .size(11.0)
             .color(palette.text_muted),
@@ -375,6 +421,11 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
                 model.camera.focus(lon, lat);
             }
         }
+        if matches!(model.connection, ConnectionState::Connected { .. })
+            && ui.small_button("Fetch Directory Page...").clicked()
+        {
+            model.request_confirmation(PendingAction::RefreshDirectory);
+        }
     });
 
     ui.label(
@@ -442,6 +493,7 @@ fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
                 model.status_banner = Some("Copied station stream origin.".into());
             }
         });
+        render_station_controls(model, &station.id, &station.name, ui, palette);
         ui.label(format!(
             "Country: {} | Codec: {} ({} kbps) | HLS: {}",
             station.country, station.codec, station.bitrate_kbps, station.hls
@@ -462,6 +514,65 @@ fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
                 .size(11.0)
                 .color(palette.text_muted),
         );
+    });
+}
+
+fn render_station_controls(
+    model: &mut DesktopModel,
+    station_id: &str,
+    station_name: &str,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+) {
+    let active_listen_id = model
+        .active_listen
+        .as_ref()
+        .filter(|view| view.state == "running")
+        .map(|view| view.id.clone());
+    ui.horizontal_wrapped(|ui| {
+        if let Some(listen_id) = active_listen_id {
+            if ui
+                .button(RichText::new("Stop Listen...").color(palette.warn))
+                .clicked()
+            {
+                model.request_confirmation(PendingAction::StopListen { listen_id });
+            }
+        } else if ui
+            .button(RichText::new("Play Station...").color(palette.accent))
+            .clicked()
+        {
+            model.request_confirmation(PendingAction::PlayStation {
+                station_id: station_id.to_owned(),
+                station_name: station_name.to_owned(),
+            });
+        }
+        for (secs, label) in [(60_u64, "1m"), (600, "10m"), (1800, "30m")] {
+            if ui
+                .selectable_label(model.record_duration_seconds == secs, label)
+                .clicked()
+            {
+                model.record_duration_seconds = secs;
+            }
+        }
+        let keep = model.record_retention == Retention::Kept;
+        if ui.selectable_label(keep, "Keep").clicked() {
+            model.record_retention = if keep {
+                Retention::Temporary
+            } else {
+                Retention::Kept
+            };
+        }
+        if ui
+            .button(RichText::new("Record Station...").color(palette.ok))
+            .clicked()
+        {
+            model.request_confirmation(PendingAction::StartRecording {
+                station_id: station_id.to_owned(),
+                station_name: station_name.to_owned(),
+                duration_seconds: model.record_duration_seconds,
+                retention: model.record_retention,
+            });
+        }
     });
 }
 
@@ -631,11 +742,46 @@ fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
     });
 
     ui.separator();
+    render_dvr_transport(
+        model,
+        ui,
+        palette,
+        &recording.id,
+        &recording.state,
+        active_play.is_some(),
+    );
+
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new(if model.meter.active {
+            format!(
+                "Operation 37 PCM Activity ({} Hz, {} ch, peak {}/1000, clipped {})",
+                model.meter.sample_rate_hz,
+                model.meter.channels,
+                model.meter.peak_milli,
+                model.meter.clipped_samples
+            )
+        } else {
+            "Operation 37 PCM Activity: IDLE / SILENT (zero fabricated motion)".into()
+        })
+        .strong(),
+    );
+    show_pcm_meter(ui, model.meter, palette);
+    render_dvr_sessions(model, ui, palette);
+}
+
+fn render_dvr_transport(
+    model: &mut DesktopModel,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+    recording_id: &str,
+    recording_state: &str,
+    has_session: bool,
+) {
     ui.horizontal_wrapped(|ui| {
         if ui.button("Attach Session").clicked() {
             model.attach_selected_recording();
         }
-        let has_session = active_play.is_some();
         if ui
             .add_enabled(has_session, egui::Button::new("Pause"))
             .clicked()
@@ -666,25 +812,16 @@ fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
         {
             model.detach_active_playback();
         }
+        if recording_state == "running"
+            && ui
+                .button(RichText::new("Stop Recording...").color(palette.warn))
+                .clicked()
+        {
+            model.request_confirmation(PendingAction::StopRecording {
+                recording_id: recording_id.to_owned(),
+            });
+        }
     });
-
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(if model.meter.active {
-            format!(
-                "Operation 37 PCM Activity ({} Hz, {} ch, peak {}/1000, clipped {})",
-                model.meter.sample_rate_hz,
-                model.meter.channels,
-                model.meter.peak_milli,
-                model.meter.clipped_samples
-            )
-        } else {
-            "Operation 37 PCM Activity: IDLE / SILENT (zero fabricated motion)".into()
-        })
-        .strong(),
-    );
-    show_pcm_meter(ui, model.meter, palette);
-    render_dvr_sessions(model, ui, palette);
 }
 
 fn render_dvr_sessions(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -1247,11 +1384,14 @@ mod tests {
             output.textures_delta.clear();
         }
 
-        // Exercise keyboard shortcuts across tabs.
+        // Exercise keyboard shortcuts across all 7 tabs (`0..6`), Tab focus navigation on
+        // non-input controls, and Escape clearing overlays/focus cleanly.
         let key_sequence = [
             Key::Escape,
             Key::F1,
             Key::Escape,
+            Key::Num0,
+            Key::Tab,
             Key::Num1,
             Key::F,
             Key::PageDown,
@@ -1290,5 +1430,32 @@ mod tests {
         assert_eq!(model.tab, WorkspaceTab::SystemStatus);
         assert!(!model.show_help);
         assert_ne!(model.take_commands().len(), 0);
+    }
+
+    #[test]
+    fn headless_ui_scales_cleanly_at_100_150_and_200_percent_dpi() {
+        let mut model = populated_model();
+        model.request_confirmation(PendingAction::RefreshDirectory);
+        for scale in [1.0_f32, 1.5, 2.0] {
+            for mode in [
+                ThemeMode::Light,
+                ThemeMode::Dark,
+                ThemeMode::HighContrastDark,
+            ] {
+                model.theme_mode = mode;
+                for tab in WorkspaceTab::ALL {
+                    model.tab = tab;
+                    let ctx = Context::default();
+                    ctx.set_pixels_per_point(scale);
+                    let input = RawInput {
+                        screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 800.0))),
+                        ..RawInput::default()
+                    };
+                    let mut output = ctx.run_ui(input, |ui| render_ui(&mut model, ui));
+                    assert_ne!(output.shapes.len(), 0);
+                    output.textures_delta.clear();
+                }
+            }
+        }
     }
 }

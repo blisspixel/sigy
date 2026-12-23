@@ -103,7 +103,7 @@ impl Tone {
     const fn code(self) -> &'static str {
         match self {
             Self::Plain => "",
-            Self::Accent => "\u{1b}[1;36m",
+            Self::Accent => "\u{1b}[1m",
             Self::Ok | Self::Live => "\u{1b}[32m",
             Self::Attention => "\u{1b}[1;33m",
             Self::Fail => "\u{1b}[31m",
@@ -117,11 +117,10 @@ impl Tone {
     #[must_use]
     pub const fn ansi_slot(self) -> Option<u8> {
         match self {
-            Self::Plain => None,
+            Self::Plain | Self::Accent => None,
             Self::Fail => Some(1),
             Self::Ok | Self::Live => Some(2),
             Self::Attention => Some(3),
-            Self::Accent => Some(6),
             Self::Muted => Some(8),
             Self::Record => Some(9),
             Self::Favorite => Some(12),
@@ -136,15 +135,14 @@ pub const fn role_color(tone: Tone) -> Color {
         Some(1) => Color::Red,
         Some(2) => Color::Green,
         Some(3) => Color::Yellow,
-        Some(6) => Color::Cyan,
         Some(8) => Color::DarkGray,
         Some(9) => Color::LightRed,
         Some(12) => Color::LightBlue,
-        None | Some(0 | 4 | 5 | 7 | 10 | 11 | 13..=u8::MAX) => Color::Reset,
+        None | Some(0 | 4..=7 | 10 | 11 | 13..=u8::MAX) => Color::Reset,
     }
 }
 
-/// Globe canvas only. The rim is muted, not ANSI 7. Stations are not yellow.
+/// Globe canvas only. The rim is muted, not ANSI 7. Stations and selection use default foreground.
 #[must_use]
 pub const fn map_palette(color: bool) -> MapPalette {
     if color {
@@ -153,7 +151,7 @@ pub const fn map_palette(color: bool) -> MapPalette {
             night: Color::DarkGray,
             rim: Color::DarkGray,
             station: Color::Reset,
-            selected: Color::Cyan,
+            selected: Color::Reset,
             muted: role_color(Tone::Muted),
             live: role_color(Tone::Live),
         }
@@ -319,14 +317,46 @@ mod tests {
         ] {
             if let Some(slot) = tone.ansi_slot() {
                 assert!(
-                    !matches!(slot, 0 | 4 | 5 | 7 | 13 | 15),
+                    !matches!(slot, 0 | 4 | 5 | 6 | 7 | 13 | 14 | 15),
                     "{tone:?} uses ANSI {slot}"
                 );
             }
             let code = tone.code();
             assert!(!code.contains("[30m") && !code.contains(";30m"), "{tone:?}");
             assert!(!code.contains("[35m") && !code.contains("[95m"), "{tone:?}");
+            assert!(!code.contains("[36m") && !code.contains(";36m"), "{tone:?}");
+            assert!(!code.contains("[96m") && !code.contains(";96m"), "{tone:?}");
             assert!(!code.contains("[37m") && !code.contains("[97m"), "{tone:?}");
+            let role = super::role_color(tone);
+            assert!(
+                !matches!(
+                    role,
+                    ratatui::style::Color::Cyan | ratatui::style::Color::LightCyan
+                ),
+                "{tone:?} resolved to cyan"
+            );
+        }
+        assert_eq!(Tone::Accent.ansi_slot(), None);
+        assert_eq!(Tone::Accent.code(), "\u{1b}[1m");
+        for enabled in [false, true] {
+            let map = super::map_palette(enabled);
+            for color in [
+                map.coast,
+                map.night,
+                map.rim,
+                map.station,
+                map.selected,
+                map.muted,
+                map.live,
+            ] {
+                assert!(
+                    !matches!(
+                        color,
+                        ratatui::style::Color::Cyan | ratatui::style::Color::LightCyan
+                    ),
+                    "map palette uses cyan when color={enabled}"
+                );
+            }
         }
     }
 

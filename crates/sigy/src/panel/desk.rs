@@ -679,6 +679,7 @@ mod tests {
             recordings_truncated: false,
             listen: None,
             session_hint: "absent",
+            recent_publications: super::super::present::PublicationSummary::default(),
         }
     }
 

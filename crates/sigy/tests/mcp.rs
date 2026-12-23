@@ -163,3 +163,109 @@ fn mcp_radio_places_resolves_offline_without_creating_a_catalog() -> TestResult 
     assert!(!directory.path().join("catalog.sqlite").exists());
     Ok(())
 }
+
+#[test]
+fn mcp_sep3415_events_list_and_poll_stay_read_only_and_identity_only() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("library");
+    let canary = "SECRET_CLAIM_NOTE_MUST_NOT_LEAK_IN_MCP_EVENTS";
+    for args in [
+        vec!["library", "init"],
+        vec!["claim", "create", "claim-1", "--text", "Summary 1"],
+        vec![
+            "claim",
+            "revise",
+            "claim-1",
+            "--expected-revision",
+            "1",
+            "--text",
+            canary,
+        ],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&library)
+            .arg("--json")
+            .args(&args)
+            .output()?;
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    let mut lines = BufReader::new(stdout).lines();
+
+    for req in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":2,"method":"events/list","params":{}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":3,"method":"events/poll","params":{"limit":1}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":4,"method":"events/poll","params":{"limit":1,"cursor":"0000000000000000:1"}}"#.to_owned(),
+        r#"{"jsonrpc":"2.0","id":5,"method":"events/poll","params":{"data_dir":"elsewhere"}}"#.to_owned(),
+    ] {
+        stdin.write_all(req.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+    stdin.flush()?;
+
+    let discover: serde_json::Value = serde_json::from_str(&lines.next().ok_or("discover")??)?;
+    let list: serde_json::Value = serde_json::from_str(&lines.next().ok_or("list")??)?;
+    let poll1: serde_json::Value = serde_json::from_str(&lines.next().ok_or("poll1")??)?;
+    let poll_stale: serde_json::Value = serde_json::from_str(&lines.next().ok_or("stale")??)?;
+    let poll_bad: serde_json::Value = serde_json::from_str(&lines.next().ok_or("bad")??)?;
+
+    assert_eq!(discover["result"]["capabilities"]["events"]["list"], true);
+    assert_eq!(discover["result"]["capabilities"]["events"]["poll"], true);
+    assert_eq!(list["result"]["events"].as_array().map(Vec::len), Some(10));
+
+    let ev1 = &poll1["result"]["events"];
+    assert_eq!(ev1.as_array().map(Vec::len), Some(1));
+    assert_eq!(ev1[0]["name"], "publication.claim_revision");
+    assert_eq!(ev1[0]["data"]["entity_id"], "claim-1");
+    assert_eq!(poll1["result"]["truncated"], false);
+    let next_cursor = poll1["result"]["nextCursor"].as_str().ok_or("nextCursor")?;
+
+    // Paginate from nextCursor over the live session and assert zero text leakage.
+    let next_req = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "events/poll",
+        "params": { "cursor": next_cursor, "limit": 10 }
+    });
+    serde_json::to_writer(&mut stdin, &next_req)?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()?;
+    drop(stdin);
+
+    let poll2: serde_json::Value = serde_json::from_str(&lines.next().ok_or("poll2")??)?;
+    let _ = child.wait();
+
+    assert_eq!(poll2["result"]["events"].as_array().map(Vec::len), Some(1));
+    assert_eq!(poll2["result"]["events"][0]["data"]["entity_id"], "claim-1");
+    assert_eq!(poll2["result"]["events"][0]["data"]["seq"], 2);
+    assert!(!poll1.to_string().contains(canary));
+    assert!(!poll2.to_string().contains(canary));
+    assert!(!poll2.to_string().contains("Summary 1"));
+
+    // Cross-epoch cursor restarts cleanly with truncated=true.
+    assert_eq!(poll_stale["result"]["truncated"], true);
+    assert_eq!(
+        poll_stale["result"]["events"].as_array().map(Vec::len),
+        Some(1)
+    );
+
+    // Unknown parameter fails closed at -32602.
+    assert_eq!(poll_bad["error"]["code"], -32602);
+    Ok(())
+}

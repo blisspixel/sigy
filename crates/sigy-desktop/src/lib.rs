@@ -2,11 +2,13 @@
 //!
 //! Built directly on pure-Rust `eframe` / `egui` (`wgpu` + `glow`, `harfrust` + `skrifa` +
 //! `egui_system_font_provider` multilingual shaping, native OS Light/Dark/System/High-Contrast
-//! themes) over the shared toolkit-agnostic `sigy-client` IPC v63 SDK. Zero Electron, Tauri,
-//! `WebView`, or embedded browser wrappers; zero direct SQLite or `Library` handles.
+//! Native OS Light/Dark/System/High-Contrast themes over the shared toolkit-agnostic
+//! `sigy-client` IPC v64 SDK. Zero Electron, Tauri, `WebView`, or embedded browser wrappers;
+//! zero direct SQLite or `Library` handles.
 
 pub mod bridge;
 pub mod globe;
+pub mod home_ui;
 pub mod reader_ui;
 pub mod state;
 pub mod system_ui;
@@ -30,7 +32,7 @@ pub struct DesktopApp {
 }
 
 impl DesktopApp {
-    /// Create the native desktop application bound to `data_dir` via `sigy-client` IPC v63.
+    /// Create the native desktop application bound to `data_dir` via `sigy-client` IPC v64.
     ///
     /// # Errors
     /// Fails if the background Tokio bridge or OS client-ID randomness cannot initialize.

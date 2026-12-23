@@ -80,6 +80,14 @@ pub enum Error {
     CaptureTransition(#[from] sigy_core::capture::InvalidTransition),
     #[error("system clock cannot be represented: {0}")]
     Clock(#[from] std::time::SystemTimeError),
+    #[error(
+        "change cursor expired; run `sigy changes --json` to restart from earliest retained cursor"
+    )]
+    CursorExpired,
+    #[error(
+        "change cursor belongs to another library or restored backup; run `sigy changes --json` to resync"
+    )]
+    CursorOtherEpoch,
 }
 
 impl Error {

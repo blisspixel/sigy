@@ -69,6 +69,13 @@ fn render_service_and_doctor(model: &DesktopModel, ui: &mut Ui, palette: &Deskto
             summary.sqlite_version,
             summary.event_cursor
         ));
+        ui.label(
+            RichText::new(
+                "Appearance: Light, Dark, HC Light, HC Dark, or System (on Linux with winit 0.30.13, System follows Dark; toggle anytime with T).",
+            )
+            .size(11.5)
+            .color(palette.text_muted),
+        );
         ui.label(format!(
             "Captures: {} active, {} scheduled, {} interrupted, {} terminal | Dispatch available: {}",
             summary.captures.active,

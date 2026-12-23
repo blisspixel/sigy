@@ -1605,9 +1605,43 @@ fn home_lines(model: &Explorer, height: usize) -> Vec<Line<'static>> {
         rows.push(plain(""));
         rows.extend(welcome_lines());
     }
+    if let Some(summary_line) = recent_publications_line(model) {
+        rows.push(plain(""));
+        rows.push(summary_line);
+    }
     let window = height.max(1);
     let start = visible_start(model.home_index(), rows.len(), window);
     rows.into_iter().skip(start).take(window).collect()
+}
+
+fn recent_publications_line(model: &Explorer) -> Option<Line<'static>> {
+    let summary = model.recent_publications()?;
+    if summary.total == 0 {
+        return None;
+    }
+    let kinds = summary
+        .counts_by_kind
+        .iter()
+        .map(|(kind, count)| format!("{}={count}", sanitize(kind, 48)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if summary.truncated {
+        " (truncated window)"
+    } else {
+        ""
+    };
+    let text = if kinds.is_empty() {
+        format!(
+            "Since last visit: {} recent publication(s){suffix}; run `sigy changes`.",
+            summary.total
+        )
+    } else {
+        format!(
+            "Since last visit: {} recent publication(s) [{kinds}]{suffix}; run `sigy changes`.",
+            summary.total
+        )
+    };
+    Some(Line::from(paint(model, Tone::Ok, text)))
 }
 
 fn welcome_lines() -> Vec<Line<'static>> {
@@ -2159,6 +2193,7 @@ mod tests {
                 started_ms: 4_000,
                 completed_ms: None,
             }),
+            recent_publications: None,
         });
         model
     }
@@ -2466,6 +2501,30 @@ mod tests {
         assert!(!loaded.welcome_visible());
     }
 
+    #[test]
+    fn home_renders_read_only_since_last_visit_summary_when_present() {
+        let mut model = sample();
+        model.show_home();
+        let mut desk = sample_desk();
+        desk.recent_publications = Some(crate::explorer::state::RecentPublications {
+            total: 2,
+            counts_by_kind: std::collections::BTreeMap::from([(
+                "transcript_correction".to_owned(),
+                2,
+            )]),
+            latest_cursor: "0123456789abcdef:2".to_owned(),
+            truncated: false,
+        });
+        model.apply_desk(desk);
+        let (rendered, _) = frame(&model, 96, 24);
+        assert!(
+            rendered
+                .contains("Since last visit: 2 recent publication(s) [transcript_correction=2]"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("sigy changes"), "{rendered}");
+    }
+
     fn sample_desk_from(model: &Explorer) -> Desk {
         Desk {
             link: model.link().clone(),
@@ -2487,6 +2546,7 @@ mod tests {
             quota: model.quota(),
             recordings: model.recordings().to_vec(),
             playback: model.playback().cloned(),
+            recent_publications: model.recent_publications().cloned(),
         }
     }
 
@@ -3475,7 +3535,7 @@ mod tests {
         assert!(colored, "{text}");
         assert_eq!(fg_of(&model, "succeeded"), Some(Color::Green));
         assert_eq!(fg_of_within(&model, "> KTNN", "★"), Some(Color::LightBlue));
-        assert_eq!(fg_of(&model, "Sigy"), Some(Color::Cyan));
+        assert_eq!(fg_of(&model, "Sigy"), Some(Color::Reset));
         assert_eq!(fg_of(&model, "Help:"), Some(Color::Reset));
         assert!(!text.contains('\u{1b}'));
         let disconnected = Explorer::new(

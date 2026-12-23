@@ -33,3 +33,7 @@ Ratatui, ratatui-core, ratatui-termina, and ratatui-widgets are MIT. Termina is 
 ## Limits
 
 This is not a screen-reader test, not a globe, and not a support matrix. Idle redraw stays at zero because the client draws on input and on responses, not on a timer. Observation age therefore advances on the next input or response. Key-to-frame latency was not measured again. Hard kill still cannot restore terminal modes. Catalog schema stays v11 and local IPC stays v12. Stage 4 stays open.
+
+## Amendment (2026-12-22, #83)
+
+`Tone::Accent` and the selected globe marker no longer emit ANSI cyan (slots 6 and 14) or `Color::Cyan` / `Color::LightCyan`. Emphasis for brand, active workspace headers, and focused markers uses default terminal foreground with `BOLD` (and `BOLD | REVERSED` for selected non-live globe pins), preserving monochrome and high-contrast legibility across light and dark terminal palettes without cyan.

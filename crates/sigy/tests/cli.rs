@@ -775,3 +775,57 @@ fn exit_codes_separate_usage_failure_and_an_unavailable_service() -> TestResult 
     assert!(human_refresh_text.contains(next), "{human_refresh_text}");
     Ok(())
 }
+
+#[test]
+fn changes_command_renders_empty_view_and_enforces_limit_bounds() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let init = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(directory.path())
+            .args(["library", "init"]),
+    )?;
+    assert!(init.status.success());
+
+    let human = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(directory.path())
+            .env("NO_COLOR", "1")
+            .args(["changes"]),
+    )?;
+    assert!(
+        human.status.success(),
+        "{}",
+        String::from_utf8_lossy(&human.stderr)
+    );
+    let human_text = String::from_utf8(human.stdout)?;
+    assert!(
+        human_text.contains("Publication changes (epoch"),
+        "{human_text}"
+    );
+    assert!(
+        human_text.contains("No publication changes on this view."),
+        "{human_text}"
+    );
+
+    let json_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(directory.path())
+            .args(["--json", "changes", "--limit", "16"]),
+    )?;
+    assert!(json_out.status.success());
+    let doc: serde_json::Value = serde_json::from_slice(&json_out.stdout)?;
+    assert_eq!(doc["changes"]["entries"], serde_json::json!([]));
+    assert_eq!(doc["changes"]["truncated"], false);
+
+    let bad_limit = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(directory.path())
+            .args(["--json", "changes", "--limit", "65"]),
+    )?;
+    assert_eq!(bad_limit.status.code(), Some(2));
+    Ok(())
+}

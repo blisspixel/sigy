@@ -30,11 +30,12 @@ pub enum EventUpdate {
     Disconnected(String),
 }
 
-/// Cursor-tracking client subscription over IPC v63 `Operation::Events`.
+/// Cursor-tracking client subscription over IPC v64 `Operation::Events`.
 #[derive(Debug)]
 pub struct EventStream {
     client: SigyClient,
     cursor: u64,
+    epoch: Option<u64>,
     batch_size: u16,
 }
 
@@ -45,8 +46,16 @@ impl EventStream {
         Self {
             client,
             cursor: initial_cursor,
+            epoch: None,
             batch_size: MAX_EVENT_BATCH,
         }
+    }
+
+    /// Pin this stream to an observed service `instance_epoch` from a fresh snapshot.
+    #[must_use]
+    pub const fn with_epoch(mut self, epoch: Option<u64>) -> Self {
+        self.epoch = epoch;
+        self
     }
 
     /// Override the maximum number of events fetched per round-trip (clamped to `1..=64`).
@@ -62,9 +71,21 @@ impl EventStream {
         self.cursor
     }
 
+    /// Current observed service `instance_epoch`, if known.
+    #[must_use]
+    pub const fn epoch(&self) -> Option<u64> {
+        self.epoch
+    }
+
     /// Explicitly reset the cursor after reloading a fresh workspace snapshot.
     pub const fn reset_cursor(&mut self, cursor: u64) {
         self.cursor = cursor;
+    }
+
+    /// Explicitly reset both cursor and service `instance_epoch` after resyncing.
+    pub const fn reset_cursor_with_epoch(&mut self, cursor: u64, epoch: Option<u64>) {
+        self.cursor = cursor;
+        self.epoch = epoch;
     }
 
     /// Fetch the next bounded update, waiting up to `wait_ms` (clamped to `MAX_EVENT_WAIT_MS`).
@@ -72,10 +93,11 @@ impl EventStream {
         let clamped_wait = wait_ms.min(MAX_EVENT_WAIT_MS);
         match self
             .client
-            .poll_events(self.cursor, self.batch_size, clamped_wait)
+            .poll_events_with_epoch(self.cursor, self.epoch, self.batch_size, clamped_wait)
             .await
         {
             Ok(batch) => {
+                self.epoch = Some(batch.instance_epoch);
                 let stopping = batch
                     .events
                     .iter()

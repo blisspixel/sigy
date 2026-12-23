@@ -19,7 +19,7 @@ use crate::explorer::jobs::{CaptureJob, PageCursors, ScheduleJob, TaskJob};
 use crate::explorer::state::Effect;
 use crate::explorer::state::{
     BudgetLine, Desk, DirectoryView, Explorer, Health, Link, PlaybackView, QuotaView,
-    RecordingLine, RefreshView, SearchQuery, StationRow,
+    RecentPublications, RecordingLine, RefreshView, SearchQuery, StationRow,
 };
 use crate::explorer::text::sanitize;
 
@@ -45,7 +45,18 @@ pub async fn load_desk(
     }
     let (via_quota, quota) = fetch(directory, quota_operation()).await?;
     let (via_records, records) = fetch(directory, recording_operation()).await?;
-    Ok(assemble(
+    let changes = fetch(
+        directory,
+        Operation::Changes {
+            since: None,
+            limit: 32,
+            allow_truncated: true,
+        },
+    )
+    .await
+    .ok()
+    .and_then(|(_, snap)| snap.changes);
+    let mut desk = assemble(
         via_status || via_radio || via_search || via_quota || via_records,
         observed_ms,
         &status,
@@ -53,7 +64,9 @@ pub async fn load_desk(
         &search,
         &quota,
         &records,
-    ))
+    );
+    desk.recent_publications = changes.as_ref().map(recent_publications_from);
+    Ok(desk)
 }
 
 #[cfg(test)]
@@ -1075,6 +1088,22 @@ fn assemble(
             .as_ref()
             .or(search.listen.as_ref())
             .map(playback_from),
+        recent_publications: None,
+    }
+}
+
+fn recent_publications_from(
+    page: &sigy_service::storage::publication_log::ChangesPage,
+) -> RecentPublications {
+    RecentPublications {
+        total: page.entries.len(),
+        counts_by_kind: page
+            .counts_by_kind
+            .iter()
+            .map(|(kind, count)| (sanitize(kind, 64), *count))
+            .collect(),
+        latest_cursor: sanitize(&page.latest_cursor, 96),
+        truncated: page.truncated,
     }
 }
 
@@ -1391,7 +1420,8 @@ mod tests {
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }
             | Operation::Doctor {}
-            | Operation::Events { .. } => false,
+            | Operation::Events { .. }
+            | Operation::Changes { .. } => false,
         }
     }
 

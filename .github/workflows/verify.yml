@@ -128,10 +128,14 @@ jobs:
           cargo test --locked -p sigy --bin sigy update::release -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::events -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::actor::event_tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::publication_log -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::playback -- --test-threads=2
           cargo test --locked -p sigy-service --lib lifecycle -- --test-threads=2
           cargo test --locked -p sigy-service --lib recordings::audio::meter -- --test-threads=2
           cargo test --locked -p sigy --bin sigy service::tests -- --test-threads=2
+          cargo test --locked -p sigy --bin sigy style::tests -- --test-threads=2
+          cargo test --locked -p sigy --test mcp -- --test-threads=2
+          cargo test --locked -p sigy --test panel -- --test-threads=2
           cargo test --locked -p sigy-client -- --test-threads=2
           cargo test --locked -p sigy-desktop -- --test-threads=2
           cargo test --package sigy --test journey --locked -- --test-threads=2

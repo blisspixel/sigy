@@ -14,6 +14,7 @@ use sigy_service::{
 mod analysis;
 mod audio;
 mod backup;
+mod changes;
 mod claim;
 mod copy;
 #[cfg(target_os = "linux")]
@@ -216,6 +217,11 @@ enum Command {
     },
     /// Speak MCP 2026-07-28 on stdin and stdout for one configured library.
     Mcp,
+    /// Inspect durable identity-only publication changes across restarts.
+    Changes {
+        #[command(flatten)]
+        args: changes::ChangesArgs,
+    },
     /// Inspect or clear the private finite local diagnostics ring, or export a redacted support bundle.
     Diagnostics {
         #[command(subcommand)]
@@ -383,6 +389,12 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
             command
                 .operation()
                 .ok_or("diagnostics export runs directly against the library")?
+        } else if let Command::Changes { args } = &cli.command {
+            Operation::Changes {
+                since: args.since.clone(),
+                limit: args.limit,
+                allow_truncated: args.allow_truncated,
+            }
         } else if matches!(cli.command, Command::Doctor { .. }) {
             Operation::Doctor {}
         } else {
@@ -618,6 +630,8 @@ fn render_library_snapshot(
         provider::render(stdout, page)?;
     } else if let Some(page) = &view.diagnostics {
         diagnostics::render(stdout, page)?;
+    } else if let Some(page) = &view.changes {
+        changes::render(stdout, page)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {

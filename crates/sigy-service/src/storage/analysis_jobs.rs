@@ -280,13 +280,26 @@ impl Store {
             "UPDATE analysis_jobs SET state = ?3, reason = ?4, verified_bytes = ?5, finished_ms = ?6 WHERE id = ?1 AND generation = ?2 AND state IN ('running', 'cancelling')",
             params![id, generation, state, reason, verified, now.max(job.created_ms)])?;
         if changed == 1 {
+            let finished = now.max(job.created_ms);
             super::resources::release_in(
                 &transaction,
                 super::resources::WorkloadClass::Verification,
                 id,
-                now.max(job.created_ms),
+                finished,
                 reason.unwrap_or(state),
             )?;
+            if state == "failed" {
+                let origin = super::publication_log::job_origin(&transaction, "analysis", id)?;
+                super::publication_log::append_in_tx(
+                    &transaction,
+                    super::publication_log::PublicationKind::JobFailed,
+                    id,
+                    &generation.to_string(),
+                    &job.analysis_id,
+                    origin,
+                    super::publication_log::ms_to_us(finished),
+                )?;
+            }
         }
         transaction.commit()?;
         Ok(changed == 1)

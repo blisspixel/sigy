@@ -771,16 +771,16 @@ fn publish_translation(
 ) -> Result<()> {
     let finished =
         super::withdrawals::complete(tx, "translation", &job.request.id, job.generation, now)?;
-    let (state, reason) = match body {
-        _ if job.state == "cancelling" => ("cancelled", Some("cancelled")),
-        TranslationBody::Cancelled => ("cancelled", Some("cancelled")),
-        TranslationBody::Failed(reason) => ("failed", Some(*reason)),
+    let (state, reason, translation_revision) = match body {
+        _ if job.state == "cancelling" => ("cancelled", Some("cancelled"), None),
+        TranslationBody::Cancelled => ("cancelled", Some("cancelled"), None),
+        TranslationBody::Failed(reason) => ("failed", Some(*reason), None),
         TranslationBody::Succeeded(cues) if !cues_valid(work, cues) => {
-            ("failed", Some("invalid-worker-output"))
+            ("failed", Some("invalid-worker-output"), None)
         }
         TranslationBody::Succeeded(cues) => {
-            insert_translation(tx, job, cues, finished)?;
-            ("succeeded", None)
+            let revision = insert_translation(tx, job, cues, finished)?;
+            ("succeeded", None, Some(revision))
         }
     };
     let changed = tx.execute(
@@ -789,6 +789,32 @@ fn publish_translation(
     )?;
     if changed != 1 {
         return Err(Error::StorageIntegrity);
+    }
+    let origin = super::publication_log::job_origin(tx, "translation", &job.request.id)?;
+    let committed_at_us = super::publication_log::ms_to_us(finished);
+    if let Some(rev) = translation_revision {
+        super::publication_log::append_in_tx(
+            tx,
+            super::publication_log::PublicationKind::TranslationRevision,
+            &job.request.transcript_id,
+            &format!(
+                "{}:{}:{}",
+                job.request.transcript_revision, rev, job.request.target
+            ),
+            &job.request.id,
+            origin,
+            committed_at_us,
+        )?;
+    } else if state == "failed" {
+        super::publication_log::append_in_tx(
+            tx,
+            super::publication_log::PublicationKind::JobFailed,
+            &job.request.id,
+            &job.generation.to_string(),
+            &job.request.transcript_id,
+            origin,
+            committed_at_us,
+        )?;
     }
     super::resources::release_in(
         tx,
@@ -813,7 +839,7 @@ fn insert_translation(
     job: &TranslationJob,
     cues: &[TranslatedCue],
     now: i64,
-) -> Result<()> {
+) -> Result<i64> {
     let request = &job.request;
     let revision: i64 = connection.query_row(
         "SELECT coalesce(max(revision), 0) + 1 FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2",
@@ -836,7 +862,7 @@ fn insert_translation(
             params![request.transcript_id, request.transcript_revision, revision, cue.ordinal, cue.state, cue.english, cue.reason],
         )?;
     }
-    Ok(())
+    Ok(revision)
 }
 
 const PROFILES_057: [(&str, &str); 3] = [

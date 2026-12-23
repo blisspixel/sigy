@@ -136,6 +136,15 @@ fn write_briefing(connection: &Connection, request: &Request<'_>) -> Result<()> 
         request.to_ms,
     )?;
     store_snapshot(connection, request.monitor, request.id, &coverage)?;
+    super::publication_log::append_in_tx(
+        connection,
+        super::publication_log::PublicationKind::Briefing,
+        request.id,
+        &generation.to_string(),
+        request.monitor,
+        super::publication_log::PublicationOrigin::Monitor,
+        super::publication_log::ms_to_us(request.now),
+    )?;
     Ok(())
 }
 

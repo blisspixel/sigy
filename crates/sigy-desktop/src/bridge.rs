@@ -6,24 +6,30 @@
 //! the same machine. Offline report bundle verification runs inside `spawn_blocking`
 //! without opening any catalog or contacting any network.
 
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use eframe::egui;
 use sigy_client::{
-    ClaimPage, ClientRole, MonitorPage, Result, SigyClient, StationFilter, TaskPage,
+    ClaimPage, ClientRole, MonitorPage, RedirectPolicy, Result, SigyClient, StationFilter, TaskPage,
 };
 use tokio::sync::{mpsc, watch};
 
 use crate::state::{BackendEvent, DesktopCommand};
 
-const COMMAND_QUEUE_CAPACITY: usize = 64;
-const EVENT_QUEUE_CAPACITY: usize = 128;
-const EVENT_LONG_POLL_MS: u16 = 1_500;
-const STATION_PAGE_LIMIT: u32 = 16;
 const RECORDING_PAGE_LIMIT: u32 = 32;
 const TASK_PAGE_LIMIT: u32 = 16;
 const SCHEDULE_PAGE_LIMIT: u32 = 32;
 const DIAGNOSTICS_TAIL_LIMIT: u32 = 32;
+const CHANGES_PAGE_LIMIT: u32 = 32;
+const COMMAND_QUEUE_CAPACITY: usize = 64;
+const EVENT_QUEUE_CAPACITY: usize = 128;
+const EVENT_LONG_POLL_MS: u16 = 1_500;
+const STATION_PAGE_LIMIT: u32 = 16;
 
 /// Owned background Tokio runtime driving `SigyClient` commands and IPC v63 push events.
 #[derive(Debug)]
@@ -51,7 +57,7 @@ impl DesktopBridge {
         let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let (event_floor_tx, event_floor_rx) = watch::channel(None::<u64>);
+        let (event_floor_tx, event_floor_rx) = watch::channel(None::<(u64, Option<u64>)>);
 
         let notify: Arc<dyn Fn() + Send + Sync> = match repaint_ctx {
             Some(ctx) => Arc::new(move || ctx.request_repaint()),
@@ -127,7 +133,7 @@ async fn run_command_loop(
     event_tx: mpsc::Sender<BackendEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     mut shutdown: watch::Receiver<bool>,
-    event_floor_tx: watch::Sender<Option<u64>>,
+    event_floor_tx: watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
     loop {
         let command = tokio::select! {
@@ -146,7 +152,7 @@ async fn execute_command(
     command: DesktopCommand,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
-    event_floor_tx: &watch::Sender<Option<u64>>,
+    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
     match command {
         DesktopCommand::RefreshAll {
@@ -197,6 +203,25 @@ async fn execute_command(
         | DesktopCommand::VerifyReportBundle { .. }
         | DesktopCommand::RefreshDiagnostics { .. } => {
             execute_tasks_and_system_command(client, command, event_tx, notify).await;
+        }
+        DesktopCommand::InitLocalLibrary
+        | DesktopCommand::StartLocalService
+        | DesktopCommand::RefreshDirectory { .. }
+        | DesktopCommand::RefreshChanges => {
+            execute_lifecycle_and_refresh_command(
+                client,
+                command,
+                event_tx,
+                notify,
+                event_floor_tx,
+            )
+            .await;
+        }
+        DesktopCommand::StartStationListen { .. }
+        | DesktopCommand::StopListen { .. }
+        | DesktopCommand::StartStationRecording { .. }
+        | DesktopCommand::StopRecording { .. } => {
+            execute_media_action_command(client, command, event_tx, notify).await;
         }
     }
 }
@@ -576,11 +601,11 @@ async fn refresh_all(
     generation: u64,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
-    event_floor_tx: &watch::Sender<Option<u64>>,
+    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
     match client.load_workspace_summary().await {
         Ok(summary) => {
-            let _ = event_floor_tx.send(Some(summary.event_cursor));
+            let _ = event_floor_tx.send(Some((summary.event_cursor, summary.event_epoch)));
             emit(
                 event_tx,
                 notify,
@@ -641,6 +666,7 @@ async fn refresh_all(
     }
     refresh_monitors_and_claims(client, event_tx, notify).await;
     refresh_tasks_and_schedules(client, event_tx, notify).await;
+    refresh_changes(client, event_tx, notify).await;
     match client.diagnostics_tail(Some(DIAGNOSTICS_TAIL_LIMIT)).await {
         Ok(diag) => {
             emit(
@@ -716,14 +742,14 @@ async fn run_event_loop(
     event_tx: mpsc::Sender<BackendEvent>,
     notify: Arc<dyn Fn() + Send + Sync>,
     mut shutdown: watch::Receiver<bool>,
-    mut event_floor: watch::Receiver<Option<u64>>,
+    mut event_floor: watch::Receiver<Option<(u64, Option<u64>)>>,
 ) {
-    let cursor = loop {
+    let (cursor, epoch) = loop {
         if *shutdown.borrow() {
             return;
         }
-        if let Some(cursor) = *event_floor.borrow() {
-            break cursor;
+        if let Some(floor) = *event_floor.borrow() {
+            break floor;
         }
         tokio::select! {
             _ = shutdown.changed() => return,
@@ -734,7 +760,7 @@ async fn run_event_loop(
             }
         }
     };
-    let mut stream = client.event_stream(cursor);
+    let mut stream = client.event_stream_with_epoch(cursor, epoch);
     loop {
         if *shutdown.borrow() {
             break;
@@ -827,4 +853,279 @@ async fn load_transcript(
     )
     .await;
     emit_partial_errors(event_tx, notify, notes).await;
+}
+
+async fn refresh_changes(
+    client: &SigyClient,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    if let Ok(page) = client.read_changes(None, CHANGES_PAGE_LIMIT, true).await {
+        emit(
+            event_tx,
+            notify,
+            BackendEvent::ChangesLoaded(Box::new(page)),
+        )
+        .await;
+    }
+}
+
+async fn execute_lifecycle_and_refresh_command(
+    client: &SigyClient,
+    command: DesktopCommand,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
+) {
+    match command {
+        DesktopCommand::InitLocalLibrary => {
+            run_cli_lifecycle(
+                client,
+                &["library", "init"],
+                "Initialized local Sigy library.",
+                event_tx,
+                notify,
+                event_floor_tx,
+            )
+            .await;
+        }
+        DesktopCommand::StartLocalService => {
+            run_cli_lifecycle(
+                client,
+                &["service", "start"],
+                "Started shared local sigy-service.",
+                event_tx,
+                notify,
+                event_floor_tx,
+            )
+            .await;
+        }
+        DesktopCommand::RefreshDirectory { request } => {
+            let stamp = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            let id = format!("desk-dir-{stamp}");
+            match client.refresh_directory(id, request).await {
+                Ok(status) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::DirectoryRefreshed(Box::new(status)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
+            }
+        }
+        DesktopCommand::RefreshChanges => {
+            refresh_changes(client, event_tx, notify).await;
+        }
+        _ => {}
+    }
+}
+
+async fn execute_media_action_command(
+    client: &SigyClient,
+    command: DesktopCommand,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    match command {
+        DesktopCommand::StartStationListen {
+            station_id,
+            listen_id,
+            source_revision,
+        } => {
+            if let Err(err) = client
+                .register_station_source(&station_id, &source_revision, RedirectPolicy::Deny)
+                .await
+            {
+                emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+                return;
+            }
+            match client.start_listen(listen_id, source_revision).await {
+                Ok(view) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::ListenUpdated(Box::new(view)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
+            }
+        }
+        DesktopCommand::StopListen { listen_id } => match client.stop_listen(listen_id).await {
+            Ok(view) => {
+                emit(
+                    event_tx,
+                    notify,
+                    BackendEvent::ListenUpdated(Box::new(view)),
+                )
+                .await;
+            }
+            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
+        },
+        DesktopCommand::StartStationRecording {
+            station_id,
+            recording_id,
+            source_revision,
+            duration_seconds,
+            maximum_bytes,
+            retention,
+        } => {
+            if let Err(err) = client
+                .register_station_source(&station_id, &source_revision, RedirectPolicy::Deny)
+                .await
+            {
+                emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
+                return;
+            }
+            match client
+                .start_recording(
+                    recording_id,
+                    source_revision,
+                    duration_seconds,
+                    maximum_bytes,
+                    retention,
+                    true,
+                )
+                .await
+            {
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::RecordingsLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
+            }
+        }
+        DesktopCommand::StopRecording { recording_id } => {
+            match client.stop_recording(recording_id).await {
+                Ok(page) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::RecordingsLoaded(Box::new(page)),
+                    )
+                    .await;
+                }
+                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn run_cli_lifecycle(
+    client: &SigyClient,
+    args: &'static [&'static str],
+    success_notice: &str,
+    event_tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
+) {
+    let dir = client.data_dir().to_path_buf();
+    let outcome = tokio::task::spawn_blocking(move || invoke_sibling_sigy(&dir, args)).await;
+    match outcome {
+        Ok(Ok(())) => {
+            let library_exists = client.data_dir().join("catalog.sqlite3").exists();
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::LocalLifecycleCompleted {
+                    library_exists,
+                    notice: success_notice.to_owned(),
+                },
+            )
+            .await;
+            refresh_all(
+                client,
+                StationFilter::default(),
+                false,
+                0,
+                event_tx,
+                notify,
+                event_floor_tx,
+            )
+            .await;
+        }
+        Ok(Err(message)) => {
+            emit(event_tx, notify, BackendEvent::Error(message)).await;
+        }
+        Err(_) => {
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::Error("local sigy CLI task did not complete".into()),
+            )
+            .await;
+        }
+    }
+}
+
+fn find_sigy_binary() -> PathBuf {
+    let exe_name = if cfg!(windows) { "sigy.exe" } else { "sigy" };
+    if let Ok(current) = std::env::current_exe()
+        && let Some(dir) = current.parent()
+    {
+        let sibling = dir.join(exe_name);
+        if sibling.is_file() {
+            return sibling;
+        }
+        if let Some(target_dir) = dir.parent() {
+            let up = target_dir.join(exe_name);
+            if up.is_file() {
+                return up;
+            }
+        }
+    }
+    PathBuf::from(exe_name)
+}
+
+fn invoke_sibling_sigy(data_dir: &Path, args: &[&str]) -> std::result::Result<(), String> {
+    let bin = find_sigy_binary();
+    let mut child = Command::new(&bin)
+        .arg("--data-dir")
+        .arg(data_dir)
+        .arg("--json")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| format!("failed to launch {}: {err}", bin.display()))?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("sigy command timed out after 15 seconds".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(err) => return Err(format!("could not monitor sigy child: {err}")),
+        }
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let output = child.wait_with_output().ok();
+    let detail = output
+        .as_ref()
+        .map(|o| {
+            let err = String::from_utf8_lossy(&o.stderr).trim().to_owned();
+            if err.is_empty() {
+                String::from_utf8_lossy(&o.stdout).trim().to_owned()
+            } else {
+                err
+            }
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("sigy exited with status {status}"));
+    Err(detail)
 }

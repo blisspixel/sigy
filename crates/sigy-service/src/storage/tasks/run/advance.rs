@@ -215,6 +215,20 @@ impl Store {
             }
         };
         insert_event(&tx, id, &event)?;
+        if matches!(
+            event.state,
+            TaskRunState::Completed | TaskRunState::Partial | TaskRunState::Revoked
+        ) {
+            crate::storage::publication_log::append_in_tx(
+                &tx,
+                crate::storage::publication_log::PublicationKind::TaskPublication,
+                id,
+                &event.generation.to_string(),
+                &task_scope.monitor_id,
+                crate::storage::publication_log::PublicationOrigin::Task,
+                crate::storage::publication_log::ms_to_us(now),
+            )?;
+        }
         let grant = self
             .checked_run_grant_reusing(id, Some(&grant))?
             .ok_or(Error::StorageIntegrity)?;

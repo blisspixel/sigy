@@ -390,6 +390,7 @@ fn stage(source: &Path, staging: &Path, manifest: &BackupManifest) -> Result<()>
     let mut library = Library::open(staging, false)?;
     library.store().renew_directory_namespace()?;
     library.store_mut().clear_dvr_decoder()?;
+    library.store_mut().rotate_publication_log_epoch()?;
     if !library.store().integrity_ok()? {
         return Err(Error::CatalogIntegrity);
     }

@@ -222,6 +222,31 @@ pub(super) fn end_queued(
         ),
         params![id, state, reason, now],
     )?;
+    if changed == 1 && state == "failed" {
+        let interest_family = if family == Family::Analysis {
+            "recognition"
+        } else {
+            "translation"
+        };
+        let origin = super::publication_log::job_origin(connection, interest_family, id)?;
+        let (generation, finished_ms): (u32, i64) = connection.query_row(
+            &format!(
+                "SELECT generation, finished_ms FROM {} WHERE id = ?1",
+                family.table()
+            ),
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        super::publication_log::append_in_tx(
+            connection,
+            super::publication_log::PublicationKind::JobFailed,
+            id,
+            &generation.to_string(),
+            interest_family,
+            origin,
+            super::publication_log::ms_to_us(finished_ms),
+        )?;
+    }
     Ok(changed == 1)
 }
 
@@ -316,6 +341,19 @@ pub(super) fn recover(connection: &mut Connection, family: Family, now: i64) -> 
         };
         if changed != 1 {
             return Err(Error::StorageIntegrity);
+        }
+        if !requeue {
+            let origin = super::publication_log::job_origin(&tx, stop_family, &job.id)?;
+            let finished_ms = now.max(job.started_ms);
+            super::publication_log::append_in_tx(
+                &tx,
+                super::publication_log::PublicationKind::JobInterrupted,
+                &job.id,
+                &job.generation.saturating_add(1).to_string(),
+                stop_family,
+                origin,
+                super::publication_log::ms_to_us(finished_ms),
+            )?;
         }
         super::resources::release_in(&tx, class, &job.id, now, "service-restarted")?;
     }

@@ -49,10 +49,11 @@ pub(in crate::storage) fn write_task_evidence_briefing(
     let selected = selected_citations(connection, monitor, &ids)?;
     let groups = group_ordinals(&selected);
     let distinct = groups.iter().max().map_or(0, |ordinal| ordinal + 1);
+    let generation = count + 1;
     insert_header(
         connection,
         &request,
-        count + 1,
+        generation,
         i64::from(snapshot.scope.monitor_version),
         i64::try_from(distinct).map_err(|_| Error::StorageIntegrity)?,
     )?;
@@ -63,6 +64,15 @@ pub(in crate::storage) fn write_task_evidence_briefing(
         |r| r.get(0),
     )?;
     connection.execute("INSERT INTO task_briefing_evidence(monitor_id,briefing_id,task_id,snapshot_ordinal,observation_sha256) VALUES (?1,?2,?3,?4,?5)",params![monitor,id,snapshot.task_id,snapshot.ordinal,digest])?;
+    crate::storage::publication_log::append_in_tx(
+        connection,
+        crate::storage::publication_log::PublicationKind::Briefing,
+        id,
+        &generation.to_string(),
+        monitor,
+        crate::storage::publication_log::PublicationOrigin::Task,
+        crate::storage::publication_log::ms_to_us(now),
+    )?;
     Ok(())
 }
 
