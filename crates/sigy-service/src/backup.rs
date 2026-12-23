@@ -167,7 +167,11 @@ pub fn backup(library: &Library, destination: &Path) -> Result<BackupManifest> {
         if object.bytes > MAX_MEDIA_OBJECT_BYTES {
             return Err(Error::InvalidInput("backup media object size is invalid"));
         }
-        let source = crate::recordings::media_path(library.directory(), &object.key)?;
+        let source = crate::storage::media_store::resolve_media_path(
+            library.directory(),
+            store,
+            &object.key,
+        )?;
         let copied = copy_hashed(
             &source,
             &media_file(destination, &object.key)?,
@@ -355,7 +359,11 @@ pub fn verify_library_media(library: &Library) -> Result<usize> {
         if object.bytes > MAX_MEDIA_OBJECT_BYTES {
             return Err(Error::InvalidInput("backup media object size is invalid"));
         }
-        let path = crate::recordings::media_path(library.directory(), &object.key)?;
+        let path = crate::storage::media_store::resolve_media_path(
+            library.directory(),
+            library.store(),
+            &object.key,
+        )?;
         let found = hash_file(&path, object.bytes)
             .map_err(|_| Error::Analysis("backup-media-unavailable"))?;
         if found.bytes != object.bytes || found.sha256 != object.sha256 {
@@ -391,6 +399,12 @@ fn stage(source: &Path, staging: &Path, manifest: &BackupManifest) -> Result<()>
     library.store().renew_directory_namespace()?;
     library.store_mut().clear_dvr_decoder()?;
     library.store_mut().rotate_publication_log_epoch()?;
+    library
+        .store_mut()
+        .reset_locations_to_default_on_restore()?;
+    library
+        .store_mut()
+        .invalidate_lexical_projection_on_restore(crate::storage::now_ms()?)?;
     if !library.store().integrity_ok()? {
         return Err(Error::CatalogIntegrity);
     }

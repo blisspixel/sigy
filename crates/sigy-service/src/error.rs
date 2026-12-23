@@ -58,6 +58,10 @@ pub enum Error {
     StorageQuota,
     #[error("DVR storage integrity check failed; preserve the library for recovery")]
     StorageIntegrity,
+    #[error("media store {store_id} is unavailable or unmounted")]
+    MissingMediaStore { store_id: String },
+    #[error("media object {key} is missing")]
+    MissingMediaObject { key: String },
     #[error("this operation requires the persistent service; run service start first")]
     ServiceRequired,
     #[error("source destination is not authorized by its network policy")]

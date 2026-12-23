@@ -55,6 +55,7 @@ impl Drop for StopOnDrop {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn verify(
     directory: PathBuf,
     input: VerificationInput,
@@ -63,7 +64,28 @@ pub(crate) async fn verify(
 ) -> Result<VerificationReceipt> {
     let began = Instant::now();
     supervise(ownership, signal, move |stop| {
-        verify_files(&directory, &input, stop, began, VERIFY_DEADLINE)
+        verify_files_with(&directory, &input, None, stop, began, VERIFY_DEADLINE)
+    })
+    .await
+}
+
+pub(crate) async fn verify_resolved(
+    directory: PathBuf,
+    input: VerificationInput,
+    resolved_paths: Vec<Option<PathBuf>>,
+    ownership: Arc<File>,
+    signal: watch::Receiver<bool>,
+) -> Result<VerificationReceipt> {
+    let began = Instant::now();
+    supervise(ownership, signal, move |stop| {
+        verify_files_with(
+            &directory,
+            &input,
+            Some(&resolved_paths),
+            stop,
+            began,
+            VERIFY_DEADLINE,
+        )
     })
     .await
 }
@@ -95,9 +117,21 @@ where
     joined.unwrap_or(Err(Error::Analysis("worker-panicked")))
 }
 
+#[cfg(test)]
 pub(crate) fn verify_files(
     directory: &Path,
     input: &VerificationInput,
+    stop: &AtomicBool,
+    began: Instant,
+    deadline: Duration,
+) -> Result<VerificationReceipt> {
+    verify_files_with(directory, input, None, stop, began, deadline)
+}
+
+fn verify_files_with(
+    directory: &Path,
+    input: &VerificationInput,
+    resolved_paths: Option<&[Option<PathBuf>]>,
     stop: &AtomicBool,
     began: Instant,
     deadline: Duration,
@@ -113,12 +147,16 @@ pub(crate) fn verify_files(
     let mut verified = 0_u64;
     let mut observed = Vec::new();
     let mut buffer = vec![0; 64 * 1024].into_boxed_slice();
-    for input_file in &input.files {
+    for (idx, input_file) in input.files.iter().enumerate() {
         check_stop(stop, began, deadline)?;
         if input_file.bytes == 0 || input_file.bytes > input.bytes.saturating_sub(verified) {
             return Err(Error::Analysis("input-limit"));
         }
-        let path = crate::recordings::media_path(directory, &input_file.key)?;
+        let path = match resolved_paths.and_then(|paths| paths.get(idx)) {
+            Some(Some(path)) => path.clone(),
+            Some(None) => return Err(Error::Analysis("input-unavailable")),
+            None => crate::recordings::media_path(directory, &input_file.key)?,
+        };
         let sha256 = hash_file(&path, input_file, &mut buffer, stop, began, deadline)?;
         observed.push(InputFile {
             key: input_file.key.clone(),

@@ -237,34 +237,61 @@ fn object_path(media: &Path, key: &str, extension: &str) -> Result<PathBuf> {
 }
 
 pub(crate) fn delete(library: &mut Library, id: &str, pruning: bool) -> Result<()> {
-    let record = library.store_mut().begin_delete(id, pruning)?;
-    if record.storage_state == "deleted" {
-        return Ok(());
-    }
-    let media = checked_directory(library.directory(), true)?;
-    let mut keys = vec![record.object_key.clone()];
-    if let Some(key) = record.open_object_key.clone() {
+    let preview = library.store().recording(id)?;
+    let mut keys = vec![preview.object_key.clone()];
+    if let Some(key) = preview.open_object_key.clone() {
         keys.push(key);
     }
     keys.extend(
-        record
+        preview
             .intervals
             .iter()
             .map(|interval| interval.object_key.clone()),
     );
     keys.sort();
     keys.dedup();
-    for key in keys {
-        for extension in ["part", "media"] {
-            let path = object_path(&media, &key, extension)?;
-            match fs::remove_file(path) {
+    // Verify every involved store mount BEFORE mutating storage_state to 'deleting'
+    // so an unmounted NAS/external store fails closed without triggering partial deletion.
+    let mut resolved = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let store_id = library.store().object_store_id(key)?;
+        let path = crate::storage::media_store::resolve_media_path(
+            library.directory(),
+            library.store(),
+            key,
+        )?;
+        resolved.push((key.clone(), store_id, path));
+    }
+
+    let record = library.store_mut().begin_delete(id, pruning)?;
+    if record.storage_state == "deleted" {
+        return Ok(());
+    }
+    let default_media = checked_directory(library.directory(), true)?;
+    let mut dirs_to_sync = std::collections::BTreeSet::new();
+    dirs_to_sync.insert(default_media.clone());
+    for (key, store_id, media_file) in resolved {
+        if store_id == crate::storage::media_store::DEFAULT_STORE_ID {
+            let part = object_path(&default_media, &key, "part")?;
+            match fs::remove_file(part) {
                 Ok(()) => (),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error.into()),
             }
         }
+        match fs::remove_file(&media_file) {
+            Ok(()) => (),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        if let Some(parent) = media_file.parent() {
+            dirs_to_sync.insert(parent.to_path_buf());
+        }
+        library.store_mut().clear_object_location(&key)?;
     }
-    crate::library::sync_dir(&media)?;
+    for dir in dirs_to_sync {
+        crate::library::sync_dir(&dir)?;
+    }
     library.store_mut().finish_delete(id)
 }
 
@@ -294,16 +321,35 @@ pub(crate) fn release_segments_at(library: &mut Library, now: i64, pressure: boo
         delete(library, &release.id, true)?;
         return Ok(true);
     }
-    let media = checked_directory(library.directory(), true)?;
-    for extension in ["media", "part"] {
-        let path = object_path(&media, &release.object_key, extension)?;
-        match fs::remove_file(path) {
+    let store_id = library.store().object_store_id(&release.object_key)?;
+    let target_media = crate::storage::media_store::resolve_media_path(
+        library.directory(),
+        library.store(),
+        &release.object_key,
+    )?;
+    let default_media = checked_directory(library.directory(), true)?;
+    if store_id == crate::storage::media_store::DEFAULT_STORE_ID {
+        let part = object_path(&default_media, &release.object_key, "part")?;
+        match fs::remove_file(part) {
             Ok(()) => (),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(error.into()),
         }
     }
-    crate::library::sync_dir(&media)?;
+    match fs::remove_file(&target_media) {
+        Ok(()) => (),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+        Err(error) => return Err(error.into()),
+    }
+    if let Some(parent) = target_media.parent() {
+        crate::library::sync_dir(parent)?;
+    }
+    if store_id != crate::storage::media_store::DEFAULT_STORE_ID {
+        crate::library::sync_dir(&default_media)?;
+    }
+    library
+        .store_mut()
+        .clear_object_location(&release.object_key)?;
     library.store_mut().mark_segment_released(&release)?;
     Ok(true)
 }

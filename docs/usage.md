@@ -71,10 +71,14 @@ Additional doctor checks cover recognizer language evidence settlement ([Decisio
 ```text
 sigy --data-dir PATH_TO_LIBRARY library init
 sigy --data-dir PATH_TO_LIBRARY library status
+sigy --data-dir PATH_TO_LIBRARY library storage-status
+sigy --data-dir PATH_TO_LIBRARY library storage-add vol2 --kind local_volume --root PATH_TO_VOLUME
+sigy --data-dir PATH_TO_LIBRARY library projection-status
+sigy --data-dir PATH_TO_LIBRARY library projection-sync --max-docs 256
 sigy --data-dir PATH_TO_LIBRARY budget show
 ```
 
-`library init` creates the catalog with paid processing disabled. `budget set` can store a finite limit. It does not configure or call a provider. Paid processing: unavailable.
+`library init` creates the catalog with paid processing disabled. `library storage-status` reports catalog/media placement, registered stores, mount health, and temporary move reservations without walking media files. `library storage-add` registers an existing `local_volume` or `nas_profile` root directory with a `.sigy-media-store` ownership marker (missing directories are never auto-created). `library projection-status` and `projection-sync` inspect and incrementally advance the versioned multilingual lexical search projection (`unicode-trigram-lower-v1`) over `publication_log` watermarks. Offline `library move-media KEY --to STORE_ID` and `library reconcile-moves` relocate retained objects or settle interrupted moves while holding the exclusive library lock (stop the service first; [Decision 0145](decisions/0145-storage-placement-lexical-projections-and-term-recall.md)). `budget set` can store a finite limit. It does not configure or call a provider. Paid processing: unavailable.
 
 ### Backup and restore
 
@@ -106,7 +110,7 @@ sigy --data-dir PATH_TO_LIBRARY service unit --platform windows --json
 cargo run --locked -p sigy-desktop -- --data-dir PATH_TO_LIBRARY --theme system
 ```
 
-`sigy-desktop` is a pure-Rust native macOS, Linux, and Windows GUI (`eframe` / `egui` 0.38.1, zero web or WebView wrappers) that connects exclusively through `sigy-client` IPC v64 with zero direct SQLite handles so it runs simultaneously alongside `sigy` CLI and `sigy tui` against one persistent `sigy-service` ([Decision 0140](decisions/0140-native-desktop-workstation-shell.md), [Decision 0141](decisions/0141-desktop-workspace-parity-and-service-lifecycle.md), [Decision 0144](decisions/0144-publication-log-and-design-pass.md)).
+`sigy-desktop` is a pure-Rust native macOS, Linux, and Windows GUI (`eframe` / `egui` 0.38.1, zero web or WebView wrappers) that connects exclusively through `sigy-client` IPC v65 with zero direct SQLite handles so it runs simultaneously alongside `sigy` CLI and `sigy tui` against one persistent `sigy-service` ([Decision 0140](decisions/0140-native-desktop-workstation-shell.md), [Decision 0141](decisions/0141-desktop-workspace-parity-and-service-lifecycle.md), [Decision 0144](decisions/0144-publication-log-and-design-pass.md)).
 
 - **Themes (`--theme system|light|dark|hc-light|hc-dark`, key `T`):** Native System-follow, Light Mode, Dark Mode, High-Contrast Light, and High-Contrast Dark WCAG AA/AAA warm-stone/copper/royal-blue/leaf-green palettes (zero cyan, teal, denim, or olive hues, verified by programmatic HSL assertions). The theme row is a menu of those five modes. `T` still cycles them. On Linux with `winit 0.30.13`, `System` appearance falls back cleanly to `Dark`; press `T` or pick from the Theme menu anytime.
 - **Workspaces (`0` to `6`):** `0` Home (first-run Story 2 Getting Started checklist with confirmation-gated `library init`, `service start`, and directory fetch plus `#88` read-only "Since your last visit" publication card and `Mark seen`), `1` World Desk (interactive globe and flat day/night map with distinct pin shapes and legend symbols, offline 257-territory country and 2,639-place radius search), `2` Radio DVR (proportional `SEALED`/`HOLD`/`GAP`/`OPEN` spans with stripe/crosshatch/dashed non-color cues, isolated client playback transport, Operation 37 live PCM meter with `SILENT`/`OK`/`MID`/`CLIP` zone badges), `3` Reader & Diffs (side-by-side original script and chosen-target translation with cue-aligned DVR jumps, Archive literal search, Operation 46 cue diffs and dependent staleness), `4` Watch & Claims (coverage-first monitors, matches, findings, briefings, and timeline-first zero-score manual claims), `5` Tasks & Bundles (finite tasks, local planner step log, schedules, and offline `sigy-report-bundle-v1` verifier), and `6` System & Doctor (ambient tray summary, coexistence/DVR/doctor checks, Operation 47 private diagnostics tail, and read-only OS service unit generator).

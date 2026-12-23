@@ -1095,6 +1095,42 @@ impl SigyClient {
             .ok_or(Error::Protocol("changes page missing from response"))
     }
 
+    /// Fetch the read-only catalog storage placement inventory and registered store health.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors if `placement` is missing.
+    pub async fn placement_inventory(
+        &self,
+    ) -> Result<sigy_service::storage::media_store::PlacementInventory> {
+        let snapshot = self
+            .metadata_request(Operation::Storage {
+                command: sigy_service::control::StorageOperation::Placement {},
+            })
+            .await?;
+        snapshot
+            .placement
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("placement inventory missing from response"))
+    }
+
+    /// Fetch the read-only versioned lexical projection status and publication watermark lag.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors if `projection` is missing.
+    pub async fn projection_status(
+        &self,
+    ) -> Result<sigy_service::storage::lexical_projection::LexicalProjectionStatus> {
+        let snapshot = self
+            .metadata_request(Operation::Storage {
+                command: sigy_service::control::StorageOperation::ProjectionStatus {},
+            })
+            .await?;
+        snapshot
+            .projection
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("projection status missing from response"))
+    }
+
     /// Load a unified UI-independent workspace summary over the bounded metadata lane.
     ///
     /// # Errors

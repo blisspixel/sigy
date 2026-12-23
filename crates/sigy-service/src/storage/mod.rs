@@ -36,6 +36,8 @@ mod durability_tests;
 pub(crate) mod findings;
 pub(crate) mod interests;
 pub(crate) mod job_pool;
+pub mod lexical_projection;
+pub mod media_store;
 pub(crate) mod monitors;
 pub(crate) mod providers;
 pub mod publication_log;
@@ -53,7 +55,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 60;
+pub const SCHEMA_VERSION: u32 = 61;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -152,6 +154,8 @@ impl Store {
         store.audit_source_maintenance()?;
         store.audit_task_plans()?;
         store.audit_publication_log()?;
+        store.audit_media_stores()?;
+        store.audit_lexical_projection()?;
         Ok(store)
     }
 
@@ -390,12 +394,73 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=59).contains(&version) {
         publication_log::migrate_060(transaction)?;
+    }
+    if (0..=60).contains(&version) {
+        migrate_061(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,
             supported: i64::from(SCHEMA_VERSION),
         });
     }
+    Ok(())
+}
+
+fn migrate_061(transaction: &rusqlite::Transaction<'_>) -> Result<()> {
+    transaction.execute_batch(include_str!("061-media-stores-and-projections.sql"))?;
+    transaction.execute(
+        "UPDATE lexical_projection_meta
+         SET log_epoch = (SELECT log_epoch FROM publication_log_meta WHERE id = 1)
+         WHERE id = 1",
+        [],
+    )?;
+    let violations: i64 =
+        transaction.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
+            row.get(0)
+        })?;
+    if violations != 0 {
+        return Err(Error::CatalogIntegrity);
+    }
+    Ok(())
+}
+
+/// Idempotent v61 -> v60 downgrade for migration/rollback tests.
+#[cfg(test)]
+pub(crate) fn revert_061_for_tests(connection: &Connection) -> Result<()> {
+    let tables = [
+        "media_stores",
+        "media_object_locations",
+        "media_move_receipts",
+        "lexical_projection_meta",
+        "lexical_projection_docs",
+        "lexical_projection_trigrams",
+    ];
+    let mut exists = false;
+    for table in tables {
+        let found: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if found {
+            exists = true;
+            break;
+        }
+    }
+    if !exists {
+        return Ok(());
+    }
+    connection.execute_batch(
+        "DROP INDEX IF EXISTS idx_lexical_trigrams_lookup;
+         DROP TABLE IF EXISTS lexical_projection_trigrams;
+         DROP TABLE IF EXISTS lexical_projection_docs;
+         DROP TABLE IF EXISTS lexical_projection_meta;
+         DROP INDEX IF EXISTS idx_media_move_receipts_state;
+         DROP TABLE IF EXISTS media_move_receipts;
+         DROP TABLE IF EXISTS media_object_locations;
+         DROP TABLE IF EXISTS media_stores;
+         PRAGMA user_version = 60;",
+    )?;
     Ok(())
 }
 

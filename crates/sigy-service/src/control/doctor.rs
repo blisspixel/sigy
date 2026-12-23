@@ -11,6 +11,7 @@ use crate::{
         Store,
         discovery::{DIRECTORY_FRESH_MS, DirectoryStatus},
         dvr::DvrStatus,
+        media_store::{DEFAULT_STORE_ID, MediaStoreState},
     },
 };
 
@@ -119,6 +120,7 @@ fn inspect(
         decoder_containment(),
         worker_network_sandbox(),
         quota(dvr),
+        storage_placement(store, library_dir)?,
         directory_cache(directory),
         directory_refresh(directory),
         podcasts(store)?,
@@ -383,6 +385,97 @@ fn quota(dvr: &DvrStatus) -> DoctorCheck {
             None,
         )
     }
+}
+
+fn storage_placement(store: &Store, library_dir: Option<&std::path::Path>) -> Result<DoctorCheck> {
+    let inventory = store.placement_inventory()?;
+    if library_dir.is_some()
+        && inventory
+            .stores
+            .iter()
+            .any(|s| s.id == DEFAULT_STORE_ID && !s.mount_healthy)
+    {
+        return Ok(check(
+            "storage_placement",
+            DoctorState::Blocked,
+            "Default library media directory failed containment or link checks.".into(),
+            Some("sigy library storage-status".into()),
+        ));
+    }
+    let broken_with_data: Vec<&str> = inventory
+        .stores
+        .iter()
+        .filter(|s| {
+            s.id != DEFAULT_STORE_ID
+                && s.state != MediaStoreState::Offline
+                && !s.mount_healthy
+                && s.object_count > 0
+        })
+        .map(|s| s.id.as_str())
+        .collect();
+    if !broken_with_data.is_empty() {
+        return Ok(check(
+            "storage_placement",
+            DoctorState::Blocked,
+            format!(
+                "Media store mount or marker unavailable ({}); refusing deletion or fallback.",
+                broken_with_data.join(", ")
+            ),
+            Some("sigy library storage-status".into()),
+        ));
+    }
+    let empty_unhealthy: Vec<&str> = inventory
+        .stores
+        .iter()
+        .filter(|s| {
+            s.id != DEFAULT_STORE_ID
+                && s.state != MediaStoreState::Offline
+                && !s.mount_healthy
+                && s.object_count == 0
+        })
+        .map(|s| s.id.as_str())
+        .collect();
+    if !empty_unhealthy.is_empty() {
+        return Ok(check(
+            "storage_placement",
+            DoctorState::Attention,
+            format!(
+                "Registered empty media store mount unavailable: {}.",
+                empty_unhealthy.join(", ")
+            ),
+            Some("sigy library storage-status".into()),
+        ));
+    }
+    if inventory.pending_move_count > 0 {
+        return Ok(check(
+            "storage_placement",
+            DoctorState::Attention,
+            format!(
+                "{} interrupted media move receipt(s) awaiting reconciliation ({} bytes temp-reserved).",
+                inventory.pending_move_count, inventory.temp_reserved_bytes
+            ),
+            Some("sigy library reconcile-moves".into()),
+        ));
+    }
+    let extra_stores = inventory.stores.len().saturating_sub(1);
+    let moved_objects: u64 = inventory
+        .stores
+        .iter()
+        .filter(|s| s.id != DEFAULT_STORE_ID)
+        .map(|s| s.object_count)
+        .sum();
+    Ok(check(
+        "storage_placement",
+        DoctorState::Ok,
+        format!(
+            "{} store(s) ({} external), {} relocated object(s), {} temp-reserved bytes; physical medium locality unmeasured.",
+            inventory.stores.len(),
+            extra_stores,
+            moved_objects,
+            inventory.temp_reserved_bytes
+        ),
+        None,
+    ))
 }
 
 fn directory_cache(directory: &DirectoryStatus) -> DoctorCheck {

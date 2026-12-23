@@ -103,6 +103,18 @@ impl Limits {
         vm_ops: 4_000_000,
         lock_wait: Duration::from_millis(10),
     };
+
+    pub(crate) const ARCHIVE_SEARCH: Self = Self {
+        wall: Duration::from_millis(1_000),
+        vm_ops: 4_000_000,
+        lock_wait: Duration::from_millis(10),
+    };
+
+    #[must_use]
+    pub(crate) const fn with_wall(mut self, wall: Duration) -> Self {
+        self.wall = wall;
+        self
+    }
 }
 
 pub(crate) struct QueryWork<'a> {

@@ -7,6 +7,7 @@ pub mod paired;
 pub mod records;
 pub mod scoring;
 pub mod selection;
+pub mod term_recall;
 pub mod translation_metric;
 pub mod translation_records;
 pub mod translation_scoring;

@@ -160,6 +160,8 @@ pub const fn classify_error(error: &Error) -> &'static str {
         Error::PodcastCapacity => "podcast_capacity",
         Error::StorageQuota => "storage_quota",
         Error::StorageIntegrity => "storage_integrity",
+        Error::MissingMediaStore { .. } => "missing_media_store",
+        Error::MissingMediaObject { .. } => "missing_media_object",
         Error::ServiceRequired => "service_required",
         Error::DestinationDenied => "destination_denied",
         Error::Acquisition(_) => "acquisition",

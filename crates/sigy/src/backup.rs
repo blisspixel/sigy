@@ -6,11 +6,12 @@ use sigy_service::{
     Error,
     backup::{self, BackupManifest},
     library::Library,
+    storage::media_store::{self, MediaMoveReceipt},
 };
 
 use crate::{Cli, LibraryCommand, library_dir};
 
-/// Runs the backup commands locally. Returns `None` for other library commands.
+/// Runs the backup and offline media relocation commands locally. Returns `None` for catalog/IPC commands.
 pub fn execute(
     cli: &Cli,
     command: &LibraryCommand,
@@ -35,9 +36,95 @@ pub fn execute(
         } => backup::restore(source, into)
             .map_err(Into::into)
             .and_then(|manifest| report(cli, "Library restored", into, &manifest)),
-        LibraryCommand::Init | LibraryCommand::Status => return None,
+        LibraryCommand::MoveMedia { key, to, move_id } => library_dir(cli).and_then(|directory| {
+            let mut library = Library::open(directory, false).map_err(|error| match error {
+                Error::LibraryBusy => {
+                    "the service holds this library; stop it with service stop before moving media"
+                        .into()
+                }
+                other => Box::<dyn std::error::Error>::from(other),
+            })?;
+            let receipt = media_store::move_media_object(
+                &mut library,
+                key,
+                to,
+                move_id.as_deref(),
+                unix_now_ms()?,
+            )?;
+            let mut stdout = io::stdout().lock();
+            render_move_receipt(&mut stdout, cli.json, &receipt)
+        }),
+        LibraryCommand::ReconcileMoves => library_dir(cli).and_then(|directory| {
+            let mut library = Library::open(directory, false).map_err(|error| match error {
+                Error::LibraryBusy => {
+                    "the service holds this library; stop it with service stop before reconciling moves"
+                        .into()
+                }
+                other => Box::<dyn std::error::Error>::from(other),
+            })?;
+            let receipts =
+                media_store::reconcile_interrupted_moves(&mut library, unix_now_ms()?)?;
+            let mut stdout = io::stdout().lock();
+            render_reconciled_moves(&mut stdout, cli.json, &receipts)
+        }),
+        LibraryCommand::Init
+        | LibraryCommand::Status
+        | LibraryCommand::StorageStatus
+        | LibraryCommand::StorageAdd { .. }
+        | LibraryCommand::ProjectionStatus
+        | LibraryCommand::ProjectionSync { .. } => return None,
     };
     Some(result)
+}
+
+fn unix_now_ms() -> Result<i64, Box<dyn std::error::Error>> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_millis();
+    Ok(i64::try_from(millis)?)
+}
+
+fn render_move_receipt(
+    stdout: &mut impl Write,
+    json: bool,
+    receipt: &MediaMoveReceipt,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        serde_json::to_writer(&mut *stdout, receipt)?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+    writeln!(
+        stdout,
+        "Media move {} ({}): {} {} -> {} ({} bytes).",
+        receipt.move_id,
+        receipt.state.as_str(),
+        receipt.object_key,
+        receipt.from_store_id,
+        receipt.to_store_id,
+        receipt.bytes
+    )?;
+    Ok(())
+}
+
+fn render_reconciled_moves(
+    stdout: &mut impl Write,
+    json: bool,
+    receipts: &[MediaMoveReceipt],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        serde_json::to_writer(&mut *stdout, receipts)?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+    if receipts.is_empty() {
+        writeln!(stdout, "No pending media moves required reconciliation.")?;
+        return Ok(());
+    }
+    for receipt in receipts {
+        render_move_receipt(stdout, false, receipt)?;
+    }
+    Ok(())
 }
 
 fn report(

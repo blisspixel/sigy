@@ -31,7 +31,7 @@ Updated: 2026-10-23. Status: broader design with the implemented slices describe
 
 ## Matching without a model
 
-Terms are stored per language as the user wrote them, in any script. Matching runs on the original transcript text and, separately, on the English translation, after Unicode NFC normalization, case folding where the script has case, and whitespace folding. A match records which text matched (original or English), the term, and the cue range. This is deliberately simple and explainable: it finds literal mentions, misses paraphrases, and says so. A later semantic matcher is a separate, measured profile.
+Terms are stored per language as the user wrote them, in any script. Matching runs on the original transcript text and, separately, on the English translation using Unicode lowercase substring matching (`text.to_lowercase().contains(&term.to_lowercase())`); no Unicode NFC or whitespace folding is applied by the matcher itself. A match records which text matched (original or English), the term, and the cue range. This is deliberately simple and explainable: it finds literal mentions, misses paraphrases, and says so. A later semantic matcher is a separate, measured profile.
 
 ## Decision profiles (proposed)
 

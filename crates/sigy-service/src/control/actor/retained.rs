@@ -2,7 +2,7 @@ use super::{Actor, Message, Worker};
 use crate::{
     Error, Result,
     control::{RetainedOperation, RetainedPage, RetainedReadSpec, Snapshot},
-    recordings::retained::{RetainedReadReceipt, stream_retained},
+    recordings::retained::{RetainedReadReceipt, stream_retained_resolved},
     storage::Store,
 };
 
@@ -97,6 +97,12 @@ impl Actor {
             return Ok(false);
         }
         let directory = self.library.directory().to_owned();
+        let resolved_path = crate::storage::media_store::resolve_media_path(
+            self.library.directory(),
+            self.library.store(),
+            &spec.object_key,
+        )
+        .ok();
         let ownership = self.library.hold_ownership();
         let ready_id = id.to_owned();
         let worker_id = id.to_owned();
@@ -104,8 +110,9 @@ impl Actor {
         let worker_spec = spec.clone();
         let spawned = self.spawn_worker(
             move |signal| async move {
-                stream_retained(
+                stream_retained_resolved(
                     directory,
+                    resolved_path,
                     worker_spec,
                     ownership,
                     signal,

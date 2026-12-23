@@ -162,6 +162,7 @@ pub(in crate::storage) fn migrate_060(tx: &Transaction<'_>) -> Result<()> {
 /// Idempotent v60 -> v59 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_060_for_tests(connection: &Connection) -> Result<()> {
+    crate::storage::revert_061_for_tests(connection)?;
     let has_meta: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'publication_log_meta')",
         [],

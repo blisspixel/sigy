@@ -250,6 +250,7 @@ fn label(name: &str) -> String {
         "decoder_containment" => "Native containment",
         "worker_network_sandbox" => "Network sandbox",
         "quota" => "Storage",
+        "storage_placement" => "Storage placement",
         "directory" => "Directory",
         "directory_refresh" => "Directory fetch",
         "podcasts" => "Podcasts",

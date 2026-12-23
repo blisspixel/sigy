@@ -28,7 +28,12 @@ use crate::{
     Error, Result,
     domain::money::Usd,
     sources::{HttpSource, NetworkScope, RedirectPolicy},
-    storage::{Store, sources::SourceRevision},
+    storage::{
+        Store,
+        lexical_projection::LexicalProjectionStatus,
+        media_store::{MediaStoreKind, MediaStoreState, PlacementInventory},
+        sources::SourceRevision,
+    },
 };
 
 pub use crate::providers::{PriceSpec, RateSpec, RouteSpec};
@@ -71,7 +76,7 @@ pub use server::{request, run};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 64;
+pub const PROTOCOL_VERSION: u32 = 65;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -194,6 +199,32 @@ pub enum Operation {
         #[serde(default)]
         allow_truncated: bool,
     },
+    /// Read or configure owned media stores and rebuildable lexical projections (schema v61, Wave 16B).
+    Storage {
+        command: StorageOperation,
+    },
+}
+
+/// Owned media store placement and versioned lexical projection operations (IPC v65, Wave 16B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StorageOperation {
+    Placement {},
+    RegisterStore {
+        id: String,
+        kind: MediaStoreKind,
+        root_path: String,
+        #[serde(default)]
+        max_inflight_io: Option<u32>,
+    },
+    SetStoreState {
+        id: String,
+        state: MediaStoreState,
+    },
+    ProjectionStatus {},
+    ProjectionSync {
+        max_docs: u32,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -224,6 +255,7 @@ impl std::fmt::Debug for Operation {
             Self::Diagnostics { .. } => "diagnostics",
             Self::Events { .. } => "events",
             Self::Changes { .. } => "changes",
+            Self::Storage { .. } => "storage",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -344,6 +376,12 @@ pub struct Snapshot {
     /// Read-only dependent-artifact summary for one transcript revision (Operation 46).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_dependencies: Option<Box<crate::storage::revisions::RevisionDependencies>>,
+    /// Owned storage placement and registered store inventory (ST-01..ST-04, IPC v65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Box<PlacementInventory>>,
+    /// Rebuildable multilingual lexical projection watermark and generation status (AR-02, IPC v65).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<Box<LexicalProjectionStatus>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -445,6 +483,7 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
             view.changes = Some(page);
             return Ok(view);
         }
+        Operation::Storage { command } => return apply_storage(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -521,6 +560,50 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
     view.dvr = dvr_status;
     view.recording_metadata = recording_metadata;
     Ok(view)
+}
+
+fn apply_storage(store: &mut Store, command: StorageOperation) -> Result<Snapshot> {
+    match command {
+        StorageOperation::Placement {} => {
+            let mut view = snapshot(store)?;
+            view.placement = Some(Box::new(store.placement_inventory()?));
+            Ok(view)
+        }
+        StorageOperation::RegisterStore {
+            id,
+            kind,
+            root_path,
+            max_inflight_io,
+        } => {
+            store.register_media_store(
+                &id,
+                kind,
+                &root_path,
+                max_inflight_io,
+                Store::clock_ms()?,
+            )?;
+            let mut view = snapshot(store)?;
+            view.placement = Some(Box::new(store.placement_inventory()?));
+            Ok(view)
+        }
+        StorageOperation::SetStoreState { id, state } => {
+            store.set_media_store_state(&id, state, Store::clock_ms()?)?;
+            let mut view = snapshot(store)?;
+            view.placement = Some(Box::new(store.placement_inventory()?));
+            Ok(view)
+        }
+        StorageOperation::ProjectionStatus {} => {
+            let mut view = snapshot(store)?;
+            view.projection = Some(Box::new(store.projection_status()?));
+            Ok(view)
+        }
+        StorageOperation::ProjectionSync { max_docs } => {
+            let status = store.sync_lexical_projection(max_docs, Store::clock_ms()?)?;
+            let mut view = snapshot(store)?;
+            view.projection = Some(Box::new(status));
+            Ok(view)
+        }
+    }
 }
 
 fn apply_register_source(
@@ -634,6 +717,8 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         diagnostics: None,
         revision_comparison: None,
         revision_dependencies: None,
+        placement: None,
+        projection: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,
