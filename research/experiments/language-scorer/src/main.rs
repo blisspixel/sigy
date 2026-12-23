@@ -6,12 +6,15 @@ mod paired;
 mod records;
 mod scoring;
 mod selection;
+mod term_recall;
 mod translation_metric;
 mod translation_records;
 mod translation_scoring;
 
 #[cfg(test)]
 mod judge_tests;
+#[cfg(test)]
+mod term_recall_tests;
 #[cfg(test)]
 mod translation_tests;
 
@@ -29,7 +32,7 @@ use selection::{Partition, Selection, is_sha256, sha256};
 
 const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 512;
-const USAGE: &str = "usage: scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 [--seed SEED]\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
+const USAGE: &str = "usage: scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 [--seed SEED]\n       scorer-probe term-recall MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 TERMS TERMS_SHA256\n       scorer-probe term-compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 TERMS TERMS_SHA256 [--seed SEED]\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
 
 fn main() -> ExitCode {
     match run() {
@@ -54,6 +57,12 @@ fn run() -> Result<(), String> {
         .is_some_and(|command| command == "compare")
     {
         return run_compare(&arguments);
+    }
+    if arguments
+        .first()
+        .is_some_and(|command| command == "term-recall" || command == "term-compare")
+    {
+        return run_terms(&arguments);
     }
     let (positional, seed) = parse_optional_seed(&arguments)?;
     match positional {
@@ -191,6 +200,141 @@ fn run_compare(arguments: &[std::ffi::OsString]) -> Result<(), String> {
             reference: reference_digest.into(),
             first_candidate: first_digest.into(),
             second_candidate: second_digest.into(),
+        },
+        seed.unwrap_or(intervals::DEFAULT_BOOTSTRAP_SEED),
+    )?)
+}
+
+fn run_terms(arguments: &[std::ffi::OsString]) -> Result<(), String> {
+    let (positional, seed) = parse_optional_seed(arguments)?;
+    match positional {
+        [
+            command,
+            manifest,
+            partition,
+            references,
+            ref_digest,
+            candidates,
+            cand_digest,
+            terms,
+            terms_digest,
+        ] if command == "term-recall" && seed.is_none() => run_term_recall(&[
+            manifest,
+            partition,
+            references,
+            ref_digest,
+            candidates,
+            cand_digest,
+            terms,
+            terms_digest,
+        ]),
+        [
+            command,
+            manifest,
+            partition,
+            references,
+            ref_digest,
+            first_path,
+            first_digest,
+            second_path,
+            second_digest,
+            terms,
+            terms_digest,
+        ] if command == "term-compare" => run_term_compare(
+            &[
+                manifest,
+                partition,
+                references,
+                ref_digest,
+                first_path,
+                first_digest,
+                second_path,
+                second_digest,
+                terms,
+                terms_digest,
+            ],
+            seed,
+        ),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn load_terms(
+    partition: Partition,
+    path: &std::ffi::OsString,
+    digest_arg: &std::ffi::OsString,
+) -> Result<(term_recall::ValidatedTerms, String), String> {
+    let digest = digest_arg.to_str().ok_or("terms digest is not UTF-8")?;
+    let bytes = read_pinned(Path::new(path), digest)?;
+    let parsed: term_recall::TermSet =
+        serde_json::from_slice(&bytes).map_err(|_| "invalid term-set JSON")?;
+    Ok((
+        term_recall::validate_terms(partition, parsed)?,
+        digest.into(),
+    ))
+}
+
+fn run_term_recall(args: &[&std::ffi::OsString; 8]) -> Result<(), String> {
+    let selection = Selection::from_frozen_bytes(&read_bounded(Path::new(args[0]))?)?;
+    let partition = Partition::parse(args[1].to_str().ok_or("partition is not UTF-8")?)?;
+    let ref_digest = args[3].to_str().ok_or("reference digest is not UTF-8")?;
+    let cand_digest = args[5].to_str().ok_or("candidate digest is not UTF-8")?;
+    let ref_bytes = read_pinned(Path::new(args[2]), ref_digest)?;
+    let cand_bytes = read_pinned(Path::new(args[4]), cand_digest)?;
+    let validated = records::validate(
+        &selection,
+        partition,
+        parse_references(&ref_bytes)?,
+        parse_candidates(&cand_bytes)?,
+    )?;
+    let (validated_terms, terms_digest) = load_terms(partition, args[6], args[7])?;
+    output(&term_recall::score_terms(
+        &selection,
+        partition,
+        &validated,
+        &validated_terms,
+        term_recall::TermScoreDigests {
+            references: ref_digest.into(),
+            candidates: cand_digest.into(),
+            terms: terms_digest,
+        },
+    )?)
+}
+
+fn run_term_compare(args: &[&std::ffi::OsString; 10], seed: Option<u64>) -> Result<(), String> {
+    let selection = Selection::from_frozen_bytes(&read_bounded(Path::new(args[0]))?)?;
+    let partition = Partition::parse(args[1].to_str().ok_or("partition is not UTF-8")?)?;
+    let ref_digest = args[3].to_str().ok_or("reference digest is not UTF-8")?;
+    let first_digest = args[5].to_str().ok_or("candidate A digest is not UTF-8")?;
+    let second_digest = args[7].to_str().ok_or("candidate B digest is not UTF-8")?;
+    let ref_bytes = read_pinned(Path::new(args[2]), ref_digest)?;
+    let first_bytes = read_pinned(Path::new(args[4]), first_digest)?;
+    let second_bytes = read_pinned(Path::new(args[6]), second_digest)?;
+    let parsed_refs = parse_references(&ref_bytes)?;
+    let validated_first = records::validate(
+        &selection,
+        partition,
+        parsed_refs.clone(),
+        parse_candidates(&first_bytes)?,
+    )?;
+    let validated_second = records::validate(
+        &selection,
+        partition,
+        parsed_refs,
+        parse_candidates(&second_bytes)?,
+    )?;
+    let (validated_terms, terms_digest) = load_terms(partition, args[8], args[9])?;
+    output(&term_recall::compare_terms(
+        &selection,
+        partition,
+        &validated_first,
+        &validated_second,
+        &validated_terms,
+        term_recall::TermCompareDigests {
+            references: ref_digest.into(),
+            first_candidate: first_digest.into(),
+            second_candidate: second_digest.into(),
+            terms: terms_digest,
         },
         seed.unwrap_or(intervals::DEFAULT_BOOTSTRAP_SEED),
     )?)

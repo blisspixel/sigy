@@ -829,3 +829,93 @@ fn changes_command_renders_empty_view_and_enforces_limit_bounds() -> TestResult 
     assert_eq!(bad_limit.status.code(), Some(2));
     Ok(())
 }
+
+#[test]
+fn library_storage_and_lexical_projection_commands_roundtrip() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let lib_dir = directory.path().join("library");
+    let vol2_dir = directory.path().join("vol2");
+    std::fs::create_dir(&vol2_dir)?;
+
+    let init = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["library", "init"]),
+    )?;
+    assert!(init.status.success());
+
+    let status_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "library", "storage-status"]),
+    )?;
+    assert!(
+        status_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_doc: serde_json::Value = serde_json::from_slice(&status_out.stdout)?;
+    assert_eq!(status_doc["placement"]["stores"][0]["id"], "default");
+    assert_eq!(status_doc["placement"]["stores"][0]["mount_healthy"], true);
+
+    let add_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "library",
+                "storage-add",
+                "vol2",
+                "--kind",
+                "local_volume",
+                "--root",
+            ])
+            .arg(&vol2_dir),
+    )?;
+    assert!(
+        add_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add_out.stderr)
+    );
+    let add_doc: serde_json::Value = serde_json::from_slice(&add_out.stdout)?;
+    assert_eq!(
+        add_doc["placement"]["stores"].as_array().map(Vec::len),
+        Some(2)
+    );
+    assert!(vol2_dir.join(".sigy-media-store").is_file());
+
+    let proj_before = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "library", "projection-status"]),
+    )?;
+    assert!(proj_before.status.success());
+    let proj_before_doc: serde_json::Value = serde_json::from_slice(&proj_before.stdout)?;
+    assert_eq!(proj_before_doc["projection"]["generation"], 1);
+    assert_eq!(proj_before_doc["projection"]["backfill_complete"], false);
+
+    let proj_sync = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "library", "projection-sync", "--max-docs", "32"]),
+    )?;
+    assert!(proj_sync.status.success());
+    let proj_sync_doc: serde_json::Value = serde_json::from_slice(&proj_sync.stdout)?;
+    assert_eq!(proj_sync_doc["projection"]["backfill_complete"], true);
+
+    let reconcile_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "library", "reconcile-moves"]),
+    )?;
+    assert!(reconcile_out.status.success());
+    let receipts: serde_json::Value = serde_json::from_slice(&reconcile_out.stdout)?;
+    assert_eq!(receipts, serde_json::json!([]));
+    Ok(())
+}

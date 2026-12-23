@@ -349,7 +349,11 @@ fn write_bundle(
             provenance.findings[idx].audio_sha256 = Some(sha.clone());
             continue;
         }
-        let source = crate::recordings::media_path(library.directory(), &item.object_key)?;
+        let source = crate::storage::media_store::resolve_media_path(
+            library.directory(),
+            library.store(),
+            &item.object_key,
+        )?;
         if !source.is_file() {
             provenance.findings[idx].audio_status = "missing".into();
             continue;

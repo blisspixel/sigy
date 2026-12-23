@@ -10,11 +10,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use rusqlite::{Connection, Row, Statement, params};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 
 use super::{
     Store,
     cue_media::{CueMedia, classify},
+    lexical_projection::candidate_docs_for_query,
+    query_work::{Limits, QueryWork},
 };
 use crate::{
     Error, Result,
@@ -31,6 +33,8 @@ use crate::{
 const HEADER_BATCH: u32 = 64;
 
 const HEADERS: &str = "SELECT t.id, t.revision, t.kind, t.outcome, t.role, t.recording_id, t.media_sha256, t.analysis_id, t.analysis_revision, c.source_revision, c.starts_ms, EXISTS (SELECT 1 FROM transcripts n WHERE n.id = t.id AND n.revision > t.revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') FROM transcripts t JOIN capture_jobs c ON c.id = t.recording_id WHERE (t.id, t.revision) >= (?1, ?2) ORDER BY t.id, t.revision LIMIT ?3";
+
+const HEADER_BY_KEY: &str = "SELECT t.id, t.revision, t.kind, t.outcome, t.role, t.recording_id, t.media_sha256, t.analysis_id, t.analysis_revision, c.source_revision, c.starts_ms, EXISTS (SELECT 1 FROM transcripts n WHERE n.id = t.id AND n.revision > t.revision AND n.kind IN ('recognition', 'correction') AND n.outcome = 'text') FROM transcripts t JOIN capture_jobs c ON c.id = t.recording_id WHERE t.id = ?1 AND t.revision = ?2";
 
 const TRANSLATION_REVISIONS: &str = "SELECT revision, target FROM translations WHERE transcript_id = ?1 AND transcript_revision = ?2 ORDER BY revision LIMIT 65";
 
@@ -58,7 +62,25 @@ impl Store {
         let deadline = Instant::now()
             .checked_add(budget)
             .ok_or(Error::InvalidInput("archive deadline"))?;
-        search(&self.connection, query, deadline)
+        let limits = Limits::ARCHIVE_SEARCH.with_wall(budget);
+        self.archive_search_with_limits(query, deadline, limits)
+    }
+
+    pub(crate) fn archive_search_with_limits(
+        &self,
+        query: ArchiveQuery,
+        deadline: Instant,
+        limits: Limits,
+    ) -> Result<ArchivePage> {
+        let query = query.validate()?;
+        let work = QueryWork::start(&self.connection, limits)?;
+        let result = search(&self.connection, query, deadline);
+        let finished = work.finish();
+        match (result, finished) {
+            (Ok(page), Ok(())) => Ok(page),
+            (Err(error), Ok(()) | Err(_)) => Err(error),
+            (Ok(_), Err(finish_err)) => Err(finish_err),
+        }
     }
 }
 
@@ -195,6 +217,7 @@ impl Labels {
 /// Statements prepared once per request and reused for every transcript revision.
 struct Statements<'a> {
     headers: Statement<'a>,
+    header_by_key: Statement<'a>,
     translations: Statement<'a>,
     newest: Statement<'a>,
     older: Statement<'a>,
@@ -205,6 +228,7 @@ impl<'a> Statements<'a> {
     fn prepare(connection: &'a Connection) -> Result<Self> {
         Ok(Self {
             headers: connection.prepare(HEADERS)?,
+            header_by_key: connection.prepare(HEADER_BY_KEY)?,
             translations: connection.prepare(TRANSLATION_REVISIONS)?,
             newest: connection.prepare(NEWEST_ROWS)?,
             older: connection.prepare(OLDER_ROWS)?,
@@ -272,10 +296,74 @@ impl<'a> Scan<'a> {
             },
         );
         let start = at.clone();
-        let mut statements = Statements::prepare(self.connection)?;
+        let candidates =
+            match candidate_docs_for_query(self.connection, &self.query, self.query.after.as_ref())
+            {
+                Ok(candidates) => candidates,
+                Err(error) if is_query_interrupted(&error) => {
+                    return Err(Error::Analysis("query-work-exhausted"));
+                }
+                Err(error) => return Err(error),
+            };
+        let mut statements = match Statements::prepare(self.connection) {
+            Ok(statements) => statements,
+            Err(error) if is_query_interrupted(&error) => {
+                return Err(Error::Analysis("query-work-exhausted"));
+            }
+            Err(error) => return Err(error),
+        };
+        let stop = match candidates {
+            Some(docs) => self.scan_candidates(&mut statements, &docs, &start, &mut at),
+            None => self.scan_canonical(&mut statements, &start, &mut at),
+        };
+        match stop {
+            Ok(Some((reason, next_pos))) => self.finish(Some(reason), Some(&next_pos)),
+            Ok(None) => self.finish(None, None),
+            Err(error) if is_query_interrupted(&error) => {
+                if self.advanced {
+                    self.finish(Some(ArchiveStop::Deadline), Some(&at))
+                } else {
+                    Err(Error::Analysis("query-work-exhausted"))
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn scan_candidates(
+        &mut self,
+        statements: &mut Statements<'_>,
+        docs: &[(String, i64)],
+        start: &Position,
+        at: &mut Position,
+    ) -> Result<Option<(ArchiveStop, Position)>> {
+        for (doc_id, doc_rev) in docs {
+            if let Some(stop) = self.bound() {
+                return Ok(Some((stop, at.clone())));
+            }
+            let Some(header) = statements
+                .header_by_key
+                .query_row(params![doc_id, doc_rev], header)
+                .optional()?
+            else {
+                continue;
+            };
+            if let Some(stop) = self.visit_header(statements, header, start, at)? {
+                return Ok(Some((stop, at.clone())));
+            }
+        }
+        Ok(None)
+    }
+
+    fn scan_canonical(
+        &mut self,
+        statements: &mut Statements<'_>,
+        start: &Position,
+        at: &mut Position,
+    ) -> Result<Option<(ArchiveStop, Position)>> {
         loop {
             if let Some(stop) = self.bound() {
-                return self.finish(Some(stop), Some(&at));
+                return Ok(Some((stop, at.clone())));
             }
             let remaining = self.rows - self.page.rows_scanned;
             let headers = statements
@@ -286,35 +374,48 @@ impl<'a> Scan<'a> {
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if headers.is_empty() {
-                return self.finish(None, None);
+                return Ok(None);
             }
             for header in headers {
                 if let Some(stop) = self.bound() {
-                    return self.finish(Some(stop), Some(&at));
+                    return Ok(Some((stop, at.clone())));
                 }
-                self.page.rows_scanned += 1;
-                self.page.transcripts_scanned += 1;
-                let resumed = header.id == start.id && header.revision == start.revision;
-                at = Position {
-                    id: header.id.clone(),
-                    revision: header.revision,
-                    pass: if resumed { start.pass } else { 0 },
-                    ordinal: if resumed { start.ordinal } else { 0 },
-                };
-                if self.eligible(&header)
-                    && let Some(stop) = self.unit(&mut statements, &header, &mut at)?
-                {
-                    return self.finish(Some(stop), Some(&at));
+                if let Some(stop) = self.visit_header(statements, header, start, at)? {
+                    return Ok(Some((stop, at.clone())));
                 }
-                at = Position {
-                    id: header.id,
-                    revision: header.revision + 1,
-                    pass: 0,
-                    ordinal: 0,
-                };
-                self.advanced = true;
             }
         }
+    }
+
+    fn visit_header(
+        &mut self,
+        statements: &mut Statements<'_>,
+        header: Header,
+        start: &Position,
+        at: &mut Position,
+    ) -> Result<Option<ArchiveStop>> {
+        self.page.rows_scanned += 1;
+        self.page.transcripts_scanned += 1;
+        let resumed = header.id == start.id && header.revision == start.revision;
+        *at = Position {
+            id: header.id.clone(),
+            revision: header.revision,
+            pass: if resumed { start.pass } else { 0 },
+            ordinal: if resumed { start.ordinal } else { 0 },
+        };
+        if self.eligible(&header)
+            && let Some(stop) = self.unit(statements, &header, at)?
+        {
+            return Ok(Some(stop));
+        }
+        *at = Position {
+            id: header.id,
+            revision: header.revision + 1,
+            pass: 0,
+            ordinal: 0,
+        };
+        self.advanced = true;
+        Ok(None)
     }
 
     /// A row or deadline bound that stops the page before the next row. The deadline
@@ -628,6 +729,14 @@ fn reserved_bytes(page: &ArchivePage) -> Result<usize> {
         }),
     };
     Ok(serde_json::to_vec(&worst)?.len())
+}
+
+fn is_query_interrupted(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Database(rusqlite::Error::SqliteFailure(sqlite_err, _))
+            if sqlite_err.code == rusqlite::ErrorCode::OperationInterrupted
+    )
 }
 
 #[cfg(test)]

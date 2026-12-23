@@ -423,3 +423,23 @@ cargo run --locked -p sigy-xtask -- verify-coverage-report research/experiments/
 The [experiment verification record](../local-mt/judge-capability-2026-09-30.md#verification-receipts)
 preserves the collection scope and report hash. A passing coverage gate proves
 execution coverage, not language quality or semantic correctness.
+
+## Literal named-term recall (#87)
+
+```text
+scorer-probe term-recall MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 TERMS TERMS_SHA256
+scorer-probe term-compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 TERMS TERMS_SHA256 [--seed SEED]
+```
+
+`term-recall` and `term-compare` port `sigy-service::monitor::term_matches`
+verbatim (`text.to_lowercase().contains(&term.to_lowercase())` with no Unicode
+NFC or whitespace folding) to evaluate bounded pinned `TermSet` envelopes
+(`MAX_TERMS = 512`, `MAX_TERM_BYTES = 256`, `#[serde(deny_unknown_fields)]`).
+Outputs report per-term, per-language, and total micro/macro recall, precision,
+Wilson 95% intervals (`recall_ci`, `precision_ci`), and paired A-vs-B McNemar
+discordant counts (`a_only_hits`, `b_only_hits`) with seeded clip-level bootstrap
+intervals on `recall_b - recall_a`, hashed into `source_bundle_digest()`.
+Abstained, failed, and unsupported candidate outcomes count as false negatives
+on matching references rather than dropping from denominators. Synthetic tests
+verify multilingual comparator behavior; real-audio keyword-boosting evaluation
+with native `sherpa-onnx` runs remains separate (#87).

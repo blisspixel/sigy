@@ -1,6 +1,6 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v64 exchanges, per-client playback session isolation,
+//! `sigy-client` owns typed IPC v65 exchanges, per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
 //! It never opens a SQLite catalog or library lock directly; all durable authority stays
@@ -29,7 +29,8 @@ pub use sigy_service::{
         DoctorState, EVENT_RING_CAPACITY, EventBatch, ListenView, MAX_EVENT_BATCH,
         MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION, PlaybackView,
         RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage, ScheduleRuleView,
-        ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage, TaskPage,
+        ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage, StorageOperation,
+        TaskPage,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::{RefreshRequest, StationFilter},
@@ -48,6 +49,11 @@ pub use sigy_service::{
     storage::{
         discovery::RefreshStatus,
         dvr::{DvrStatus, Retention},
+        lexical_projection::LexicalProjectionStatus,
+        media_store::{
+            MediaMoveReceipt, MediaMoveState, MediaStoreKind, MediaStoreState, MediaStoreView,
+            PlacementInventory,
+        },
         publication_log::{ChangesPage, PublicationEntry, PublicationKind, PublicationOrigin},
         revisions::{
             CueDiff, CueDiffKind, DependentBriefing, DependentClaim, DependentFinding,

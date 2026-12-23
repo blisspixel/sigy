@@ -1416,6 +1416,11 @@ mod tests {
                     | DirectoryOperation::SetFavorite { .. }
             ),
             Operation::Dvr { command } => !matches!(command, DvrOperation::Status {}),
+            Operation::Storage { command } => !matches!(
+                command,
+                sigy_service::control::StorageOperation::Placement {}
+                    | sigy_service::control::StorageOperation::ProjectionStatus {}
+            ),
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }

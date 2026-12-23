@@ -1019,3 +1019,56 @@ fn hostile_text_round_trips_exactly_through_the_control_operation() -> TestResul
     assert_eq!(writes(&store)?, before);
     Ok(())
 }
+
+#[test]
+fn lexical_projection_archive_search_matches_canonical_scan_across_pages() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut store = library(&directory.path().join("catalog"))?;
+    record(&mut store, "one", "radio:v1")?;
+    record(&mut store, "two", "other:v1")?;
+    record(&mut store, "three", "radio:v1")?;
+    recognize(&mut store, "one", &["Feria local ok", "Otro texto"])?;
+    recognize(&mut store, "two", &["Sin coincidencia"])?;
+    recognize(&mut store, "three", &["Segunda feria regional"])?;
+    translate(
+        &mut store,
+        "mt-two",
+        "two",
+        1,
+        &[Some("Another translated feria fair ok")],
+    )?;
+
+    let collect_all = |store: &Store, term: &str, rows: u32| -> Result<Vec<ArchiveHit>> {
+        let mut ask = query(term);
+        ask.scan_rows = Some(rows);
+        ask.limit = Some(1);
+        let mut out = Vec::new();
+        loop {
+            let page = store.archive_search(ask.clone())?;
+            out.extend(page.hits);
+            let Some(next) = page.next else {
+                break;
+            };
+            ask.after = Some(next);
+        }
+        Ok(out)
+    };
+
+    let canonical_feria = collect_all(&store, "FERIA", 2)?;
+    let canonical_short = collect_all(&store, "ok", 2)?;
+    assert_eq!(canonical_feria.len(), 3);
+    assert_eq!(canonical_short.len(), 2);
+
+    let synced = store.sync_lexical_projection(32, 100)?;
+    assert!(synced.backfill_complete);
+    assert_eq!(synced.lag_entries, 0);
+
+    let indexed_feria = collect_all(&store, "FERIA", 2)?;
+    let indexed_short = collect_all(&store, "ok", 2)?;
+    assert_eq!(indexed_feria, canonical_feria);
+    assert_eq!(indexed_short, canonical_short);
+
+    let empty = store.archive_search(query("unmatchedterm"))?;
+    assert!(empty.hits.is_empty() && empty.rows_scanned == 0);
+    Ok(())
+}

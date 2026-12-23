@@ -81,8 +81,25 @@ impl Drop for StopReader {
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn stream_retained<F, Fut>(
     directory: PathBuf,
+    spec: RetainedReadSpec,
+    ownership: Arc<File>,
+    signal: watch::Receiver<bool>,
+    ready: F,
+) -> Result<RetainedReadReceipt>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    let resolved_path = super::media_path(&directory, &spec.object_key).ok();
+    stream_retained_resolved(directory, resolved_path, spec, ownership, signal, ready).await
+}
+
+pub(crate) async fn stream_retained_resolved<F, Fut>(
+    directory: PathBuf,
+    resolved_path: Option<PathBuf>,
     spec: RetainedReadSpec,
     ownership: Arc<File>,
     mut signal: watch::Receiver<bool>,
@@ -107,7 +124,11 @@ where
     let read = crate::processing::supervise(ownership, reader_signal, move |stop| {
         // Even failure carries close proof only after this closure has returned.
         Ok(ReadCompletion(read_file(
-            &directory, &read_spec, &sender, stop, began,
+            resolved_path.as_deref(),
+            &read_spec,
+            &sender,
+            stop,
+            began,
         )))
     });
     let transfer = transfer(pipe, receiver, reader_stop, &mut signal, began);
@@ -216,15 +237,17 @@ fn validate(spec: &RetainedReadSpec) -> Result<()> {
 }
 
 fn read_file(
-    directory: &Path,
+    resolved_path: Option<&Path>,
     spec: &RetainedReadSpec,
     sender: &mpsc::Sender<Vec<u8>>,
     stop: &AtomicBool,
     began: Instant,
 ) -> Result<()> {
     check_stop(stop, began)?;
-    let path = super::media_path(directory, &spec.object_key)?;
-    crate::library::reject_link(&path)?;
+    let Some(path) = resolved_path else {
+        return Err(Error::Analysis("input-unavailable"));
+    };
+    crate::library::reject_link(path)?;
     let mut file = File::open(path).map_err(|_| Error::Analysis("input-unavailable"))?;
     check_size(&file, spec.bytes)?;
     let mut buffer = [0_u8; CHUNK_BYTES];

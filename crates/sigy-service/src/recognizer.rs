@@ -44,6 +44,7 @@ pub(crate) struct RecognitionTask {
     pub profile: RecognitionProfile,
     pub job: LocalAsrJob,
     pub input: LocalAsrInput,
+    pub resolved_segment_paths: Vec<Option<PathBuf>>,
 }
 
 /// Hash a local runtime directory, model and speech-activity model into a profile.
@@ -213,8 +214,12 @@ fn chunk_trim(segment: &AsrSegment, chunk: &PlannedChunk) -> Result<(u64, Option
 /// Refuses an object key that does not name a file inside the library.
 pub(crate) fn recognition_stage(task: &RecognitionTask) -> Result<LocalStage> {
     let mut stage = LocalStage::new(&task.directory).decoder(&task.decoder);
-    for segment in &task.input.segments {
-        let path = crate::recordings::media_path(&task.directory, &segment.object_key)?;
+    for (idx, segment) in task.input.segments.iter().enumerate() {
+        let path = match task.resolved_segment_paths.get(idx) {
+            Some(Some(path)) => path.clone(),
+            Some(None) => return Err(Error::Analysis("input-unavailable")),
+            None => crate::recordings::media_path(&task.directory, &segment.object_key)?,
+        };
         stage = stage.blob(&segment.source_sha256, path);
     }
     let profile = &task.profile;
@@ -242,7 +247,13 @@ pub(crate) async fn run(
     task: RecognitionTask,
     signal: watch::Receiver<bool>,
 ) -> Result<ReapedLocalAsr> {
-    let stage = recognition_stage(&task)?;
+    let stage = match recognition_stage(&task) {
+        Ok(stage) => stage,
+        Err(Error::Analysis("input-unavailable")) => {
+            return refused(&task.job, LocalAsrFailure::InputUnavailable);
+        }
+        Err(error) => return Err(error),
+    };
     let job = &task.job;
     if task.profile.identity().ok().as_deref() != Some(task.profile.profile_sha256.as_str()) {
         return refused(job, LocalAsrFailure::ProfileUnavailable);

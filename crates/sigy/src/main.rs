@@ -299,6 +299,36 @@ enum LibraryCommand {
         #[arg(long)]
         into: std::path::PathBuf,
     },
+    /// Inspect catalog storage placement inventory and registered store health.
+    StorageStatus,
+    /// Register an external local volume or NAS media store (mount root must already exist).
+    StorageAdd {
+        id: String,
+        #[arg(long, value_parser = ["local_volume", "nas_profile"])]
+        kind: String,
+        #[arg(long)]
+        root: std::path::PathBuf,
+        #[arg(long)]
+        max_inflight_io: Option<u32>,
+    },
+    /// Relocate one retained media object offline to another registered store.
+    /// Stop the service first; the move holds the library lock while it runs.
+    MoveMedia {
+        key: String,
+        #[arg(long)]
+        to: String,
+        #[arg(long)]
+        move_id: Option<String>,
+    },
+    /// Resolve or roll back interrupted media move receipts offline.
+    ReconcileMoves,
+    /// Inspect versioned lexical search projection status and publication lag.
+    ProjectionStatus,
+    /// Build or catch up the versioned multilingual lexical search projection.
+    ProjectionSync {
+        #[arg(long, default_value_t = 256)]
+        max_docs: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -395,12 +425,62 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
                 limit: args.limit,
                 allow_truncated: args.allow_truncated,
             }
+        } else if let Command::Library { command } = &cli.command {
+            build_library_operation(command)?
         } else if matches!(cli.command, Command::Doctor { .. }) {
             Operation::Doctor {}
         } else {
             Operation::Status {}
         },
     )
+}
+
+fn build_library_operation(
+    command: &LibraryCommand,
+) -> Result<Operation, Box<dyn std::error::Error>> {
+    match command {
+        LibraryCommand::StorageStatus => Ok(Operation::Storage {
+            command: control::StorageOperation::Placement {},
+        }),
+        LibraryCommand::StorageAdd {
+            id,
+            kind,
+            root,
+            max_inflight_io,
+        } => {
+            let parsed_kind = match kind.as_str() {
+                "local_volume" => sigy_service::storage::media_store::MediaStoreKind::LocalVolume,
+                "nas_profile" => sigy_service::storage::media_store::MediaStoreKind::NasProfile,
+                _ => return Err("unsupported media store kind".into()),
+            };
+            let root_path = root
+                .to_str()
+                .ok_or("media store root path must be valid UTF-8")?
+                .to_owned();
+            Ok(Operation::Storage {
+                command: control::StorageOperation::RegisterStore {
+                    id: id.clone(),
+                    kind: parsed_kind,
+                    root_path,
+                    max_inflight_io: *max_inflight_io,
+                },
+            })
+        }
+        LibraryCommand::ProjectionStatus => Ok(Operation::Storage {
+            command: control::StorageOperation::ProjectionStatus {},
+        }),
+        LibraryCommand::ProjectionSync { max_docs } => Ok(Operation::Storage {
+            command: control::StorageOperation::ProjectionSync {
+                max_docs: *max_docs,
+            },
+        }),
+        LibraryCommand::Init | LibraryCommand::Status => Ok(Operation::Status {}),
+        LibraryCommand::Backup { .. }
+        | LibraryCommand::VerifyBackup { .. }
+        | LibraryCommand::Restore { .. }
+        | LibraryCommand::MoveMedia { .. }
+        | LibraryCommand::ReconcileMoves => Err("library command runs directly offline".into()),
+    }
 }
 
 async fn run(cli: &Cli) -> Result<(), Box<dyn std::error::Error>> {
@@ -632,6 +712,10 @@ fn render_library_snapshot(
         diagnostics::render(stdout, page)?;
     } else if let Some(page) = &view.changes {
         changes::render(stdout, page)?;
+    } else if let Some(placement) = &view.placement {
+        render_placement(stdout, placement)?;
+    } else if let Some(projection) = &view.projection {
+        render_projection(stdout, projection)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {
@@ -692,6 +776,66 @@ fn write_document(
         return Ok(true);
     }
     Ok(false)
+}
+
+fn render_placement(
+    stdout: &mut impl Write,
+    placement: &sigy_service::storage::media_store::PlacementInventory,
+) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "Storage placement ({} / {}): {} store(s), {} temp-reserved bytes, {} pending move(s).",
+        placement.os,
+        placement.arch,
+        placement.stores.len(),
+        placement.temp_reserved_bytes,
+        placement.pending_move_count
+    )?;
+    for store in &placement.stores {
+        let health = if store.mount_healthy {
+            "healthy"
+        } else {
+            "unavailable"
+        };
+        let root_display = if store.root_path.is_empty() {
+            placement
+                .default_media_path
+                .as_deref()
+                .unwrap_or("library/media")
+        } else {
+            &store.root_path
+        };
+        writeln!(
+            stdout,
+            "  {} ({}, {}, {}): {} object(s), {} bytes, root {}",
+            explorer::text::sanitize(&store.id, 128),
+            store.kind.as_str(),
+            store.state.as_str(),
+            health,
+            store.object_count,
+            store.stored_bytes,
+            explorer::text::sanitize(root_display, 256)
+        )?;
+    }
+    writeln!(stdout, "{}", placement.unmeasured_locality_note)
+}
+
+fn render_projection(
+    stdout: &mut impl Write,
+    projection: &sigy_service::storage::lexical_projection::LexicalProjectionStatus,
+) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "Lexical projection gen {} ({}): backfill_complete={}, indexed {} doc(s), {} posting(s), watermark {}/{} (lag {}).",
+        projection.generation,
+        projection.tokenizer,
+        projection.backfill_complete,
+        projection.indexed_docs,
+        projection.posting_count,
+        projection.watermark_seq,
+        projection.latest_log_seq,
+        projection.lag_entries
+    )
 }
 
 fn explicit_directory(cli: &Cli) -> Result<Option<String>, Box<dyn std::error::Error>> {

@@ -1716,6 +1716,8 @@ fn failure(error: &Error) -> Failure {
             Error::NotFound => "not_found",
             Error::SourceCapacity | Error::CaptureCapacity | Error::PodcastCapacity => "capacity",
             Error::StorageQuota => "storage_quota",
+            Error::MissingMediaStore { .. } => "missing_media_store",
+            Error::MissingMediaObject { .. } => "missing_media_object",
             Error::Budget(_) => "budget_rejected",
             Error::ServiceStopped | Error::ServiceRequired => "stopping",
             Error::DirectoryRefreshRate

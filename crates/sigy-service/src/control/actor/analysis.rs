@@ -248,11 +248,25 @@ impl Actor {
             );
         };
         let directory = self.library.directory().to_path_buf();
+        let resolved_paths: Vec<Option<std::path::PathBuf>> = manifest
+            .files
+            .iter()
+            .map(|input_file| {
+                crate::storage::media_store::resolve_media_path(
+                    self.library.directory(),
+                    self.library.store(),
+                    &input_file.key,
+                )
+                .ok()
+            })
+            .collect();
         let ownership = self.library.hold_ownership();
         let worker_id = job.id.clone();
         let generation = job.generation;
         let worker = self.spawn_worker(
-            move |signal| processing::verify(directory, manifest, ownership, signal),
+            move |signal| {
+                processing::verify_resolved(directory, manifest, resolved_paths, ownership, signal)
+            },
             move |result| Message::AnalysisFinished {
                 id: worker_id,
                 generation,
@@ -522,6 +536,19 @@ impl Actor {
             .library
             .store()
             .recognition_profile(&work.job.request.profile);
+        let resolved_segment_paths: Vec<Option<std::path::PathBuf>> = work
+            .input
+            .segments
+            .iter()
+            .map(|segment| {
+                crate::storage::media_store::resolve_media_path(
+                    self.library.directory(),
+                    self.library.store(),
+                    &segment.object_key,
+                )
+                .ok()
+            })
+            .collect();
         let task = match profile {
             Ok(profile) if !work.input.segments.is_empty() && !work.input.chunks.is_empty() => {
                 Ok(RecognitionTask {
@@ -530,6 +557,7 @@ impl Actor {
                     profile,
                     job: work.job.clone(),
                     input: work.input.clone(),
+                    resolved_segment_paths,
                 })
             }
             _ => Err(Error::StorageIntegrity),

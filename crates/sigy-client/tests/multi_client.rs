@@ -149,6 +149,11 @@ async fn cli_tui_and_desktop_clients_share_one_service_with_isolated_playback() 
     let _ = cli.list_tasks(None, 10).await?;
     let _ = cli.list_schedules(None, 10).await?;
     let _ = cli.diagnostics_status().await?;
+    let placement = cli.placement_inventory().await?;
+    assert_eq!(placement.stores.len(), 1);
+    assert_eq!(placement.stores[0].id, "default");
+    let projection = cli.projection_status().await?;
+    assert_eq!(projection.generation, 1);
 
     // Generation fence advances cleanly.
     assert_eq!(desktop.generation(), 1);
