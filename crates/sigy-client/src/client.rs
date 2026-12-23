@@ -1109,6 +1109,7 @@ impl SigyClient {
             .await?;
         snapshot
             .placement
+            .map(|boxed| *boxed)
             .ok_or(Error::Protocol("placement inventory missing from response"))
     }
 
@@ -1126,6 +1127,7 @@ impl SigyClient {
             .await?;
         snapshot
             .projection
+            .map(|boxed| *boxed)
             .ok_or(Error::Protocol("projection status missing from response"))
     }
 

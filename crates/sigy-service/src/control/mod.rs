@@ -378,10 +378,10 @@ pub struct Snapshot {
     pub revision_dependencies: Option<Box<crate::storage::revisions::RevisionDependencies>>,
     /// Owned storage placement and registered store inventory (ST-01..ST-04, IPC v65).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placement: Option<PlacementInventory>,
+    pub placement: Option<Box<PlacementInventory>>,
     /// Rebuildable multilingual lexical projection watermark and generation status (AR-02, IPC v65).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub projection: Option<LexicalProjectionStatus>,
+    pub projection: Option<Box<LexicalProjectionStatus>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,7 +566,7 @@ fn apply_storage(store: &mut Store, command: StorageOperation) -> Result<Snapsho
     match command {
         StorageOperation::Placement {} => {
             let mut view = snapshot(store)?;
-            view.placement = Some(store.placement_inventory()?);
+            view.placement = Some(Box::new(store.placement_inventory()?));
             Ok(view)
         }
         StorageOperation::RegisterStore {
@@ -583,24 +583,24 @@ fn apply_storage(store: &mut Store, command: StorageOperation) -> Result<Snapsho
                 Store::clock_ms()?,
             )?;
             let mut view = snapshot(store)?;
-            view.placement = Some(store.placement_inventory()?);
+            view.placement = Some(Box::new(store.placement_inventory()?));
             Ok(view)
         }
         StorageOperation::SetStoreState { id, state } => {
             store.set_media_store_state(&id, state, Store::clock_ms()?)?;
             let mut view = snapshot(store)?;
-            view.placement = Some(store.placement_inventory()?);
+            view.placement = Some(Box::new(store.placement_inventory()?));
             Ok(view)
         }
         StorageOperation::ProjectionStatus {} => {
             let mut view = snapshot(store)?;
-            view.projection = Some(store.projection_status()?);
+            view.projection = Some(Box::new(store.projection_status()?));
             Ok(view)
         }
         StorageOperation::ProjectionSync { max_docs } => {
             let status = store.sync_lexical_projection(max_docs, Store::clock_ms()?)?;
             let mut view = snapshot(store)?;
-            view.projection = Some(status);
+            view.projection = Some(Box::new(status));
             Ok(view)
         }
     }
