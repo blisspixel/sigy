@@ -217,3 +217,93 @@ fn claims_and_anomaly_remain_strictly_isolated() -> TestResult {
     assert_eq!(store.list_anomaly_signals(10)?.signals.len(), 0);
     Ok(())
 }
+
+#[test]
+fn place_baseline_anomaly_respects_min_count_and_preserves_claims() -> TestResult {
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir.path().join("catalog.db"))?;
+    let now_ms = 50 * DAY_MS;
+
+    assert!(matches!(
+        store.evaluate_place_anomalies("EG", &["surge".to_owned()], 2, now_ms),
+        Err(Error::InvalidInput(_))
+    ));
+    store.set_anomaly_enabled(true, now_ms)?;
+    assert!(matches!(
+        store.evaluate_place_anomalies("EG", &["surge".to_owned()], 1, now_ms),
+        Err(Error::InvalidInput(_))
+    ));
+
+    store.register_news_source(
+        &NewsSourceSpec {
+            id: "news-jp".to_owned(),
+            name: "Kanto Wire".to_owned(),
+            mode: NewsMode::Feed,
+            feed_url: Some("https://jp.invalid/rss.xml".to_owned()),
+            origin: "https://jp.invalid".to_owned(),
+            language_hint: Some("en".to_owned()),
+            network: NetworkScope::PublicInternet {},
+            redirects: RedirectPolicy::Deny,
+            poll_floor_ms: DEFAULT_POLL_FLOOR_MS,
+            coverage: NewsCoverageArea {
+                country_code: "CH".to_owned(),
+                city: None,
+                lat_e5: None,
+                lon_e5: None,
+                radius_km: None,
+                geo_origin: NewsGeoOrigin::SourceDeclared,
+            },
+            scrape: None,
+        },
+        1_000,
+    )?;
+    store.commit_news_refresh(
+        &NewsRefreshCommit {
+            source_id: "news-jp".to_owned(),
+            items: vec![
+                item(
+                    "jp-1",
+                    "Tokyo surge bulletin 1",
+                    "Tokyo coastal surge note",
+                    "Tokyo coastal surge watch triggered.",
+                    now_ms - 1_000,
+                ),
+                item(
+                    "jp-2",
+                    "Tokyo surge bulletin 2",
+                    "Second Tokyo coastal surge alert",
+                    "Tokyo harbor sensors updated.",
+                    now_ms - 2_000,
+                ),
+            ],
+            mark_omitted: false,
+            etag: None,
+            last_modified: None,
+            next_allowed_ms: None,
+            document_sha256: Some("e".repeat(64)),
+            pages_fetched: 1,
+            partial_count: 0,
+            unsupported_count: 0,
+            empty_count: 0,
+            robots_skipped_count: 0,
+            failure: None,
+            reset_failures: true,
+        },
+        now_ms,
+    )?;
+    store.geotag_news_item("news-jp", "jp-1", None, now_ms)?;
+    store.geotag_news_item("news-jp", "jp-2", None, now_ms)?;
+
+    let low = store.evaluate_place_anomalies("Tokyo", &["coastal".to_owned()], 3, now_ms)?;
+    assert_eq!(low.signals, Vec::new());
+
+    let claim = store.create_claim("claim-place-iso", "Coastal note", now_ms)?;
+    let hit = store.evaluate_place_anomalies("Tokyo", &["surge".to_owned()], 2, now_ms)?;
+    assert_eq!(hit.signals.len(), 1);
+    assert_eq!(hit.signals[0].subject_kind, "place");
+    assert_eq!(hit.signals[0].observed_count, 2);
+    assert_eq!(hit.signals[0].status, "unverified");
+    assert!(hit.signals[0].provenance.contains("novelty=not_assessed"));
+    assert_eq!(store.claim("claim-place-iso")?, claim);
+    Ok(())
+}

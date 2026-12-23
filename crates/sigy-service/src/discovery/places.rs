@@ -99,6 +99,42 @@ pub struct CoverageManifest {
     pub territories: Vec<TerritoryCoverage>,
 }
 
+/// Offline place candidate inferred from multilingual article or transcript text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlaceTextMatch {
+    pub place_id: String,
+    pub place_name: String,
+    pub country_code: String,
+    pub lat_e5: i32,
+    pub lon_e5: i32,
+    pub matched_text: String,
+    pub matched_script: String,
+    pub ambiguous: bool,
+    pub disambiguation_basis: String,
+    pub confidence_milli: u16,
+}
+
+/// Extract bounded offline gazetteer matches across supported scripts without changing
+/// any `source_declared` coordinates.
+///
+/// # Errors
+/// Fails closed if `max_results` exceeds bounds, `outlet_country` is invalid, or bundled
+/// assets fail integrity validation.
+pub(crate) fn extract_places_from_text(
+    text: &str,
+    outlet_country: Option<&str>,
+    max_results: usize,
+) -> Result<Vec<PlaceTextMatch>> {
+    if !(1..=32).contains(&max_results) {
+        return Err(Error::InvalidInput("geotag max_results must be 1 to 32"));
+    }
+    let normalized_country = match outlet_country.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(cc) => Some(normalize_country(cc)?),
+        None => None,
+    };
+    reference::get()?.extract_from_text(text, normalized_country.as_deref(), max_results)
+}
+
 /// Inspect a bounded, stable-ID place page offline without opening a library or network socket.
 ///
 /// # Errors

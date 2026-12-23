@@ -1724,6 +1724,12 @@ fn news_mutation_event(
             super::events::ServiceEventKind::MonitorChanged,
             Some(spec.monitor_id.clone()),
         )),
+        super::NewsOperation::GeotagItem {
+            source_id, item_id, ..
+        } => Some((
+            super::events::ServiceEventKind::SourceChanged,
+            Some(format!("{source_id}:{item_id}")),
+        )),
         _ => None,
     }
 }
@@ -2007,6 +2013,28 @@ mod event_tests {
             Operation::Anomaly {
                 command: super::super::AnomalyOperation::Evaluate {
                     keywords: vec!["k".into()],
+                },
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::EvaluatePlace {
+                    place: "Cairo".into(),
+                    keywords: vec!["k".into()],
+                    min_count: 2,
+                },
+            },
+            Operation::News {
+                command: super::super::NewsOperation::ListGeoInferences {
+                    source_id: "n1".into(),
+                    item_id: "i1".into(),
+                    revision: None,
+                },
+            },
+            Operation::News {
+                command: super::super::NewsOperation::Corroborate {
+                    term: "reservoir".into(),
+                    place_filter: None,
+                    country_filter: None,
+                    window_hours: 24,
                 },
             },
         ] {

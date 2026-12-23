@@ -1868,3 +1868,122 @@ fn crypto_cli_roundtrip() -> TestResult {
 
     verify_crypto_pqc_cli(&lib_dir)
 }
+
+fn run_place_anomaly_cli_checks(lib_dir: &std::path::Path) -> TestResult {
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(lib_dir)
+                .args(["--json", "anomaly", "enable"]),
+        )?
+        .status
+        .success()
+    );
+    let place_anom = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "anomaly",
+                "evaluate-place",
+                "--place",
+                "EG",
+                "--keyword",
+                "reservoir",
+                "--min-count",
+                "2",
+            ]),
+    )?;
+    assert!(place_anom.status.success());
+
+    let bad_min = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "anomaly",
+                "evaluate-place",
+                "--place",
+                "EG",
+                "--keyword",
+                "reservoir",
+                "--min-count",
+                "1",
+            ]),
+    )?;
+    assert!(!bad_min.status.success());
+    Ok(())
+}
+
+#[test]
+fn news_geotag_corroborate_and_place_anomaly_cli_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let add = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "news",
+                "add",
+                "egypt-post",
+                "--name",
+                "Egypt Post",
+                "--mode",
+                "feed",
+                "--feed-url",
+                "https://egypt.invalid/rss.xml",
+                "--origin",
+                "https://egypt.invalid",
+                "--country",
+                "EG",
+            ]),
+    )?;
+    assert!(add.status.success());
+
+    let corr = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "news",
+                "corroborate",
+                "--term",
+                "reservoir",
+                "--country",
+                "EG",
+                "--window-hours",
+                "24",
+            ]),
+    )?;
+    assert!(corr.status.success());
+    let corr_doc: serde_json::Value = serde_json::from_slice(&corr.stdout)?;
+    assert_eq!(corr_doc["news"]["corroboration"]["status"], "unresolved");
+    assert_eq!(corr_doc["news"]["corroboration"]["independence"], "unknown");
+
+    let missing_geo = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "news", "geo", "egypt-post", "absent-item"]),
+    )?;
+    assert!(!missing_geo.status.success());
+
+    run_place_anomaly_cli_checks(&lib_dir)
+}

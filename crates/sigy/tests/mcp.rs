@@ -428,3 +428,67 @@ fn workbench_and_crypto_mcp_stay_strictly_read_only() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn news_phase2_and_anomaly_phase3_stay_strictly_read_only_in_mcp() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("library");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&library)
+            .args(["library", "init"])
+            .output()?
+            .status
+            .success()
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    for req in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"news_geo","arguments":{"source":"missing-src","item":"missing-item"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"news_geotag","arguments":{"source":"s1","item":"i1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"news_corroborate","arguments":{"term":"flood"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"anomaly_evaluate_place","arguments":{"place":"EG","keywords":["flood"],"min_count":2}}}"#,
+    ] {
+        stdin.write_all(req.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+    stdin.flush()?;
+    drop(stdin);
+    let replies = BufReader::new(stdout)
+        .lines()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(child.wait()?.success());
+    assert_eq!(replies.len(), 5);
+
+    assert!(replies[0].contains("\"news_geo\""));
+    let geo_call: serde_json::Value = serde_json::from_str(&replies[1])?;
+    assert_eq!(geo_call["result"]["isError"], true);
+    assert!(
+        !geo_call["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or("")
+            .contains("unknown tool")
+    );
+    for refused_line in &replies[2..] {
+        let refused: serde_json::Value = serde_json::from_str(refused_line)?;
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("err")?
+                .contains("unknown tool")
+        );
+    }
+    Ok(())
+}

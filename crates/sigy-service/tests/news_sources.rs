@@ -991,3 +991,174 @@ async fn news_translations_findings_and_stale_item_roundtrip() -> TestResult {
     let _ = timeout(Duration::from_secs(5), task2).await;
     verify_news_translation_backup(&lib_dir, root.path(), &item_id)
 }
+
+async fn setup_nile_wire_items(
+    lib_dir: &Path,
+    origin: &str,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::AddSource {
+                spec: Box::new(NewsSourceSpec {
+                    id: "nile-wire".to_owned(),
+                    name: "Nile Wire".to_owned(),
+                    mode: NewsMode::Feed,
+                    feed_url: Some(format!("{origin}/rss.xml")),
+                    origin: origin.to_owned(),
+                    language_hint: Some("ar".to_owned()),
+                    network: NetworkScope::PinnedAddress {
+                        address: "127.0.0.1".parse()?,
+                    },
+                    redirects: RedirectPolicy::Deny,
+                    poll_floor_ms: DEFAULT_POLL_FLOOR_MS,
+                    coverage: NewsCoverageArea {
+                        country_code: "EG".to_owned(),
+                        city: Some("Alexandria".to_owned()),
+                        lat_e5: Some(3_120_176),
+                        lon_e5: Some(2_991_582),
+                        radius_km: Some(25),
+                        geo_origin: NewsGeoOrigin::SourceDeclared,
+                    },
+                    scrape: None,
+                }),
+            },
+        },
+    )
+    .await?;
+    control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: "nile-wire".to_owned(),
+                force: true,
+            },
+        },
+    )
+    .await?;
+    wait_refresh_count(lib_dir, "nile-wire", 1).await?;
+
+    let items = control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::ListItems {
+                source_id: Some("nile-wire".to_owned()),
+                limit: 10,
+            },
+        },
+    )
+    .await?
+    .news
+    .ok_or("items missing")?
+    .items;
+    assert_eq!(items.len(), 2);
+    Ok(items.into_iter().map(|i| i.id).collect())
+}
+
+#[tokio::test]
+async fn news_geotag_corroboration_place_anomaly_and_restore_roundtrip() -> TestResult {
+    let srv = LoopbackNewsServer::start().await?;
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    srv.set("/robots.txt", "404 Not Found", "text/plain", "");
+    let wire = wire_story();
+    srv.set(
+        "/rss.xml",
+        "200 OK",
+        "application/rss+xml",
+        &format!(
+            "<rss version=\"2.0\"><channel><title>Nile</title>\
+             <item><guid>nile-1</guid><title>Cairo reservoir surge note</title>\
+             <link>{origin}/articles/1</link><description>{wire} Reports from القاهرة today.</description></item>\
+             <item><guid>nile-2</guid><title>Cairo reservoir surge follow-up</title>\
+             <link>{origin}/articles/2</link><description>Second Cairo canal maintenance bulletin.</description></item>\
+             </channel></rss>"
+        ),
+    );
+
+    let root = tempfile::tempdir()?;
+    let lib_dir = root.path().join("lib");
+    let backup_dir = root.path().join("backup");
+    let restore_dir = root.path().join("restore");
+    let (shutdown, task) = start_service(&lib_dir).await?;
+
+    let item_ids = setup_nile_wire_items(&lib_dir, &origin).await?;
+    for id in &item_ids {
+        let geotagged = control::request(
+            &lib_dir,
+            Operation::News {
+                command: NewsOperation::GeotagItem {
+                    source_id: "nile-wire".to_owned(),
+                    item_id: id.clone(),
+                    revision: Some(1),
+                },
+            },
+        )
+        .await?
+        .news
+        .ok_or("geotag snap missing")?;
+        assert!(geotagged.geo_inferences.iter().any(|g| {
+            g.place_id == "geonames:360630" && g.geo_origin == NewsGeoOrigin::TextInferred
+        }));
+    }
+
+    let corr = control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::Corroborate {
+                term: "Cairo".to_owned(),
+                place_filter: Some("Cairo".to_owned()),
+                country_filter: Some("EG".to_owned()),
+                window_hours: 24,
+            },
+        },
+    )
+    .await?
+    .news
+    .and_then(|n| n.corroboration)
+    .ok_or("corroboration missing")?;
+    assert_eq!(corr.status, "unresolved");
+    assert_eq!(corr.independence, "unknown");
+    assert_eq!(corr.outlet_count, 2);
+
+    control::request(
+        &lib_dir,
+        Operation::Anomaly {
+            command: AnomalyOperation::Enable {},
+        },
+    )
+    .await?;
+    let anom = control::request(
+        &lib_dir,
+        Operation::Anomaly {
+            command: AnomalyOperation::EvaluatePlace {
+                place: "Cairo".to_owned(),
+                keywords: vec!["Cairo".to_owned()],
+                min_count: 2,
+            },
+        },
+    )
+    .await?
+    .anomaly
+    .ok_or("anomaly missing")?;
+    assert_eq!(anom.signals.len(), 1);
+    assert_eq!(anom.signals[0].subject_kind, "place");
+    assert_eq!(anom.signals[0].status, "unverified");
+
+    let _ = shutdown.send(());
+    let _ = timeout(Duration::from_secs(5), task).await;
+
+    let lib_closed = Library::open(&lib_dir, false)?;
+    sigy_service::backup::backup(&lib_closed, &backup_dir)?;
+    drop(lib_closed);
+    sigy_service::backup::verify(&backup_dir)?;
+    sigy_service::backup::restore(&backup_dir, &restore_dir)?;
+    let restored = Library::open(&restore_dir, false)?;
+    assert!(
+        restored
+            .store()
+            .list_news_geo_inferences("nile-wire", &item_ids[0], Some(1))?
+            .iter()
+            .any(|g| g.place_id == "geonames:360630")
+    );
+    Ok(())
+}

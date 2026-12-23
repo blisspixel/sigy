@@ -1596,6 +1596,83 @@ impl SigyClient {
             .ok_or(Error::Protocol("news snapshot missing from response"))
     }
 
+    /// Infer offline multi-script `text_inferred` place tags for an existing news item revision.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn news_geotag_item(
+        &self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .control_request(Operation::News {
+                command: NewsOperation::GeotagItem {
+                    source_id: source_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                    revision,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// List stored `text_inferred` place tags for a news item revision read-only.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn news_list_geo_inferences(
+        &self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ListGeoInferences {
+                    source_id: source_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                    revision,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Propose unresolved cross-source corroboration across news and radio/podcast passages.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn news_corroborate(
+        &self,
+        term: &str,
+        place_filter: Option<&str>,
+        country_filter: Option<&str>,
+        window_hours: u32,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::Corroborate {
+                    term: term.to_owned(),
+                    place_filter: place_filter.map(str::to_owned),
+                    country_filter: country_filter.map(str::to_owned),
+                    window_hours,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
     /// Record or deterministically replay one immutable receive-only music observation.
     ///
     /// # Errors
@@ -1846,6 +1923,31 @@ impl SigyClient {
         let snapshot = self
             .control_request(Operation::Anomaly {
                 command: AnomalyOperation::Evaluate { keywords },
+            })
+            .await?;
+        snapshot
+            .anomaly
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("anomaly snapshot missing from response"))
+    }
+
+    /// Evaluate place-scoped 28-day baseline outliers with explicit `min_count` guard (lens ON).
+    ///
+    /// # Errors
+    /// Refuses evaluation when disabled, `min_count < 2`, or on invalid inputs.
+    pub async fn anomaly_evaluate_place(
+        &self,
+        place: &str,
+        keywords: Vec<String>,
+        min_count: u64,
+    ) -> Result<AnomalySnapshot> {
+        let snapshot = self
+            .control_request(Operation::Anomaly {
+                command: AnomalyOperation::EvaluatePlace {
+                    place: place.to_owned(),
+                    keywords,
+                    min_count,
+                },
             })
             .await?;
         snapshot

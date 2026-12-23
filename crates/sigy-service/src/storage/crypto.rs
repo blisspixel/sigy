@@ -51,6 +51,7 @@ pub(super) fn migrate_066(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v66 -> v65 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_066_for_tests(connection: &Connection) -> Result<()> {
+    super::news_items::revert_067_for_tests(connection)?;
     let tables = [
         "workbench_guidance",
         "workbench_challenges",

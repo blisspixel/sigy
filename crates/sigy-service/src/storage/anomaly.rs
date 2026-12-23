@@ -178,6 +178,149 @@ impl Store {
             signals: recorded,
         })
     }
+
+    /// Evaluate place-scoped keyword and trailing 28-day baseline outliers (`min_count >= 2`).
+    ///
+    /// Never reads or writes `claims*` tables, fails closed when the opt-in lens is OFF or when
+    /// `min_count < 2`, requires `observed_count >= min_count`, and records `status = "unverified"`
+    /// with `novelty=not_assessed` and explicit baseline denominator in provenance.
+    ///
+    /// # Errors
+    /// Refuses evaluation when disabled, `min_count < 2`, or on out-of-bounds place/keywords.
+    pub fn evaluate_place_anomalies(
+        &mut self,
+        place_or_country: &str,
+        keywords: &[String],
+        min_count: u64,
+        now_ms: i64,
+    ) -> Result<AnomalySnapshot> {
+        let place_trimmed = place_or_country.trim();
+        if now_ms < 0
+            || min_count < 2
+            || place_trimmed.is_empty()
+            || place_trimmed.len() > 128
+            || place_trimmed.chars().any(char::is_control)
+            || keywords.is_empty()
+            || keywords.len() > MAX_KEYWORDS
+        {
+            return Err(Error::InvalidInput("place anomaly evaluation bounds"));
+        }
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let status = load_status(&tx)?;
+        if !status.enabled {
+            return Err(Error::InvalidInput(
+                "anomaly lens is disabled; enable explicitly",
+            ));
+        }
+        let items = load_place_news_window(&tx, place_trimmed, now_ms)?;
+        let recent_start = now_ms.saturating_sub(DAY_MS);
+        let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
+        let mut recorded = Vec::new();
+        for (idx, raw_kw) in keywords.iter().enumerate() {
+            let kw = raw_kw.trim();
+            if kw.is_empty() || kw.len() > 128 {
+                return Err(Error::InvalidInput("anomaly keyword"));
+            }
+            let (baseline_count, observed_count) =
+                count_keyword_windows(&items, kw, baseline_start, recent_start, now_ms);
+            if observed_count < min_count {
+                continue;
+            }
+            let score_milli = observed_count
+                .saturating_mul(u64::from(BASELINE_DAYS).saturating_mul(1_000))
+                / baseline_count.max(1);
+            let fired = vec![
+                "keyword_match".to_owned(),
+                "place_baseline_outlier_28d".to_owned(),
+            ];
+            let id = format!("anom-place-{now_ms}-{idx}");
+            let subject_id: String = format!("{place_trimmed}:{kw}").chars().take(256).collect();
+            let provenance = format!(
+                "place={place_trimmed} trailing {BASELINE_DAYS}d baseline={baseline_count}/{BASELINE_DAYS}d recent_24h={observed_count} min_count={min_count}; novelty=not_assessed"
+            );
+            let fired_json = serde_json::to_string(&fired)?;
+            tx.execute(
+                "INSERT INTO news_outlier_signals(
+                    id, subject_kind, subject_id, baseline_days, baseline_count,
+                    observed_count, outlier_score_milli, signals_fired_json, provenance,
+                    status, created_ms
+                 ) VALUES (?1, 'place', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'unverified', ?9)",
+                params![
+                    id,
+                    subject_id,
+                    i64::from(BASELINE_DAYS),
+                    i64::try_from(baseline_count).unwrap_or(i64::MAX),
+                    i64::try_from(observed_count).unwrap_or(i64::MAX),
+                    i64::try_from(score_milli).unwrap_or(i64::MAX),
+                    fired_json,
+                    provenance,
+                    now_ms,
+                ],
+            )?;
+            recorded.push(AnomalySignalView {
+                id,
+                subject_kind: "place".to_owned(),
+                subject_id,
+                baseline_days: BASELINE_DAYS,
+                baseline_count,
+                observed_count,
+                outlier_score_milli: score_milli,
+                signals_fired: fired,
+                provenance,
+                status: "unverified".to_owned(),
+                created_ms: now_ms,
+            });
+        }
+        tx.commit()?;
+        Ok(AnomalySnapshot {
+            status,
+            signals: recorded,
+        })
+    }
+}
+
+fn load_place_news_window(
+    conn: &Connection,
+    place_or_country: &str,
+    now_ms: i64,
+) -> Result<Vec<WindowItem>> {
+    let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(r.published_ms, r.fetched_ms),
+                coalesce(r.title, '') || '\n' || r.summary_text || '\n' || r.body_text
+         FROM news_items i
+         JOIN news_sources s ON s.id = i.source_id
+         JOIN news_item_revisions r
+           ON r.source_id = i.source_id AND r.item_id = i.item_id AND r.revision = i.latest_revision
+         WHERE COALESCE(r.published_ms, r.fetched_ms) >= ?1
+           AND (
+               LOWER(s.country_code) = LOWER(?2)
+               OR LOWER(COALESCE(r.city, '')) = LOWER(?2)
+               OR EXISTS (
+                   SELECT 1 FROM news_item_geo_inferences g
+                   WHERE g.source_id = r.source_id
+                     AND g.item_id = r.item_id
+                     AND g.item_revision = r.revision
+                     AND (
+                         LOWER(g.place_id) = LOWER(?2)
+                         OR LOWER(g.country_code) = LOWER(?2)
+                         OR LOWER(g.place_name) = LOWER(?2)
+                         OR LOWER(g.matched_text) = LOWER(?2)
+                     )
+               )
+           )
+         LIMIT 5000",
+    )?;
+    let rows = stmt.query_map(params![baseline_start, place_or_country], |row| {
+        Ok(WindowItem {
+            fetched_ms: row.get(0)?,
+            text: row.get(1)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Error::from)
 }
 
 struct WindowItem {

@@ -78,7 +78,7 @@ pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 70;
+pub const PROTOCOL_VERSION: u32 = 71;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -373,6 +373,26 @@ pub enum NewsOperation {
         monitor_id: Option<String>,
         limit: u32,
     },
+    GeotagItem {
+        source_id: String,
+        item_id: String,
+        #[serde(default)]
+        revision: Option<i64>,
+    },
+    ListGeoInferences {
+        source_id: String,
+        item_id: String,
+        #[serde(default)]
+        revision: Option<i64>,
+    },
+    Corroborate {
+        term: String,
+        #[serde(default)]
+        place_filter: Option<String>,
+        #[serde(default)]
+        country_filter: Option<String>,
+        window_hours: u32,
+    },
 }
 
 /// Stage 8 receive-only music intelligence operations (IPC v69, Wave 18B).
@@ -503,15 +523,24 @@ pub enum CryptoOperation {
     },
 }
 
-/// Isolated opt-in anomaly lens operations (OFF by default, never coupled to claims; IPC v68).
+/// Isolated opt-in anomaly lens operations (OFF by default, never coupled to claims; IPC v68..v71).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnomalyOperation {
     Status {},
     Enable {},
     Disable {},
-    List { limit: u32 },
-    Evaluate { keywords: Vec<String> },
+    List {
+        limit: u32,
+    },
+    Evaluate {
+        keywords: Vec<String>,
+    },
+    EvaluatePlace {
+        place: String,
+        keywords: Vec<String>,
+        min_count: u64,
+    },
 }
 
 impl std::fmt::Debug for Operation {
@@ -1019,16 +1048,7 @@ fn apply_worker(store: &mut Store, command: WorkerOperation) -> Result<Snapshot>
 }
 
 fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
-    let mut news_snap = crate::news::NewsSnapshot {
-        sources: Vec::new(),
-        selected_source: None,
-        items: Vec::new(),
-        selected_item: None,
-        refresh_outcome: None,
-        translations: Vec::new(),
-        finding: None,
-        findings: Vec::new(),
-    };
+    let mut news_snap = crate::news::NewsSnapshot::default();
     match command {
         NewsOperation::ListSources {} => {
             news_snap.sources = store.list_news_sources()?;
@@ -1077,6 +1097,36 @@ fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
         }
         NewsOperation::ListFindings { monitor_id, limit } => {
             news_snap.findings = store.list_news_findings(monitor_id.as_deref(), limit)?;
+        }
+        NewsOperation::GeotagItem {
+            source_id,
+            item_id,
+            revision,
+        } => {
+            news_snap.geo_inferences =
+                store.geotag_news_item(&source_id, &item_id, revision, Store::clock_ms()?)?;
+        }
+        NewsOperation::ListGeoInferences {
+            source_id,
+            item_id,
+            revision,
+        } => {
+            news_snap.geo_inferences =
+                store.list_news_geo_inferences(&source_id, &item_id, revision)?;
+        }
+        NewsOperation::Corroborate {
+            term,
+            place_filter,
+            country_filter,
+            window_hours,
+        } => {
+            news_snap.corroboration = Some(store.corroborate_cross_source(
+                &term,
+                place_filter.as_deref(),
+                country_filter.as_deref(),
+                window_hours,
+                Store::clock_ms()?,
+            )?);
         }
     }
     let mut view = snapshot(store)?;
@@ -1205,6 +1255,11 @@ fn apply_anomaly(store: &mut Store, command: AnomalyOperation) -> Result<Snapsho
         AnomalyOperation::Evaluate { keywords } => {
             store.evaluate_news_anomalies(&keywords, Store::clock_ms()?)?
         }
+        AnomalyOperation::EvaluatePlace {
+            place,
+            keywords,
+            min_count,
+        } => store.evaluate_place_anomalies(&place, &keywords, min_count, Store::clock_ms()?)?,
     };
     let mut view = snapshot(store)?;
     view.anomaly = Some(Box::new(anomaly_snap));

@@ -173,6 +173,41 @@ pub enum NewsCommand {
         #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
+    /// Infer offline multi-script gazetteer tags (`text_inferred`) for a stored news item revision.
+    Geotag {
+        /// News source key.
+        source: String,
+        /// News item key.
+        item: String,
+        /// Optional immutable item revision ordinal (`>= 1`).
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+    /// List stored `text_inferred` place tags for a stored news item revision.
+    Geo {
+        /// News source key.
+        source: String,
+        /// News item key.
+        item: String,
+        /// Optional immutable item revision ordinal (`>= 1`).
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+    /// Inspect unresolved cross-source news + station passage corroboration for a literal term.
+    Corroborate {
+        /// Exact literal term matched across stored news and audio transcripts/translations.
+        #[arg(long)]
+        term: String,
+        /// Optional place ID or name filter (`geonames:...`, city, or `text_inferred` place).
+        #[arg(long)]
+        place: Option<String>,
+        /// Optional 2-letter CLDR country filter.
+        #[arg(long)]
+        country: Option<String>,
+        /// Trailing UTC window in hours (`1..=168`, default `24`).
+        #[arg(long, default_value_t = 24, value_parser = clap::value_parser!(u32).range(1..=168))]
+        window_hours: u32,
+    },
 }
 
 impl NewsCommand {
@@ -181,29 +216,40 @@ impl NewsCommand {
     /// # Errors
     /// Refuses invalid mode, country code, URL, or crawl policy parameters.
     pub fn operation(&self) -> Result<Operation> {
-        let command = match self {
-            Self::Add(args) => NewsOperation::AddSource {
-                spec: Box::new(build_source_spec(args)?),
-            },
-            Self::List => NewsOperation::ListSources {},
-            Self::Show { id } => NewsOperation::ShowSource { id: id.clone() },
-            Self::Refresh { id, force } => NewsOperation::Refresh {
-                id: id.clone(),
-                force: *force,
-            },
-            Self::Items { source, limit } => NewsOperation::ListItems {
-                source_id: source.clone(),
-                limit: *limit,
-            },
-            Self::Item {
-                source,
-                item,
-                revision,
-            } => NewsOperation::ShowItem {
-                source_id: source.clone(),
-                item_id: item.clone(),
-                revision: *revision,
-            },
+        let command = if let Some(intel) = self.intel_operation() {
+            intel
+        } else {
+            match self {
+                Self::Add(args) => NewsOperation::AddSource {
+                    spec: Box::new(build_source_spec(args)?),
+                },
+                Self::List => NewsOperation::ListSources {},
+                Self::Show { id } => NewsOperation::ShowSource { id: id.clone() },
+                Self::Refresh { id, force } => NewsOperation::Refresh {
+                    id: id.clone(),
+                    force: *force,
+                },
+                Self::Items { source, limit } => NewsOperation::ListItems {
+                    source_id: source.clone(),
+                    limit: *limit,
+                },
+                Self::Item {
+                    source,
+                    item,
+                    revision,
+                } => NewsOperation::ShowItem {
+                    source_id: source.clone(),
+                    item_id: item.clone(),
+                    revision: *revision,
+                },
+                _ => unreachable!("intel commands handled in intel_operation"),
+            }
+        };
+        Ok(Operation::News { command })
+    }
+
+    fn intel_operation(&self) -> Option<NewsOperation> {
+        Some(match self {
             Self::Match { term, limit } => NewsOperation::MatchPassages {
                 term: term.clone(),
                 limit: *limit,
@@ -255,8 +301,42 @@ impl NewsCommand {
                 monitor_id: monitor.clone(),
                 limit: *limit,
             },
-        };
-        Ok(Operation::News { command })
+            Self::Geotag {
+                source,
+                item,
+                revision,
+            } => NewsOperation::GeotagItem {
+                source_id: source.clone(),
+                item_id: item.clone(),
+                revision: *revision,
+            },
+            Self::Geo {
+                source,
+                item,
+                revision,
+            } => NewsOperation::ListGeoInferences {
+                source_id: source.clone(),
+                item_id: item.clone(),
+                revision: *revision,
+            },
+            Self::Corroborate {
+                term,
+                place,
+                country,
+                window_hours,
+            } => NewsOperation::Corroborate {
+                term: term.clone(),
+                place_filter: place.clone(),
+                country_filter: country.clone(),
+                window_hours: *window_hours,
+            },
+            Self::Add(_)
+            | Self::List
+            | Self::Show { .. }
+            | Self::Refresh { .. }
+            | Self::Items { .. }
+            | Self::Item { .. } => return None,
+        })
     }
 }
 
@@ -357,6 +437,7 @@ pub fn render(stdout: &mut impl Write, snapshot: &NewsSnapshot) -> io::Result<()
             write_finding_line(stdout, finding)?;
         }
     }
+    render_geo_and_corroboration(stdout, snapshot)?;
     if let Some(item) = &snapshot.selected_item {
         write_item_line(stdout, item, true)?;
     } else if !snapshot.items.is_empty() {
@@ -370,8 +451,49 @@ pub fn render(stdout: &mut impl Write, snapshot: &NewsSnapshot) -> io::Result<()
         && snapshot.translations.is_empty()
         && snapshot.finding.is_none()
         && snapshot.findings.is_empty()
+        && snapshot.geo_inferences.is_empty()
+        && snapshot.corroboration.is_none()
     {
         writeln!(stdout, "News: 0 sources, 0 items.")?;
+    }
+    Ok(())
+}
+
+fn render_geo_and_corroboration(
+    stdout: &mut impl Write,
+    snapshot: &NewsSnapshot,
+) -> io::Result<()> {
+    if !snapshot.geo_inferences.is_empty() {
+        writeln!(
+            stdout,
+            "News geo inferences (text_inferred): {} shown.",
+            snapshot.geo_inferences.len()
+        )?;
+        for geo in &snapshot.geo_inferences {
+            writeln!(
+                stdout,
+                "  {}/{} r{} -> {} ({}, {}, script={}, conf_milli={}, ambig={}, {})",
+                sanitize(&geo.source_id, 64),
+                sanitize(&geo.item_id, 64),
+                geo.item_revision,
+                sanitize(&geo.place_id, 48),
+                sanitize(&geo.place_name, 64),
+                sanitize(&geo.country_code, 8),
+                sanitize(&geo.matched_script, 24),
+                geo.confidence_milli,
+                geo.ambiguous,
+                sanitize(&geo.disambiguation_basis, 48)
+            )?;
+        }
+    }
+    if let Some(corr) = &snapshot.corroboration {
+        writeln!(
+            stdout,
+            "Corroboration [{} / independence={}]: {}",
+            sanitize(&corr.status, 24),
+            sanitize(&corr.independence, 24),
+            sanitize(&corr.summary, 240)
+        )?;
     }
     Ok(())
 }

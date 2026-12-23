@@ -6,9 +6,15 @@
 pub mod dedup;
 pub mod extract;
 pub mod feed;
+pub mod geotag;
 pub mod politeness;
 pub mod robots;
 pub mod sitemap;
+
+pub use geotag::{
+    AudioCorroborationRef, CrossSourceCorroborationReport, NewsCorroborationRef,
+    NewsGeoInferenceView,
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -498,7 +504,7 @@ pub struct NewsFindingView {
 }
 
 /// Bounded IPC snapshot returned by `Operation::News`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewsSnapshot {
     pub sources: Vec<NewsSourceView>,
@@ -515,4 +521,8 @@ pub struct NewsSnapshot {
     pub finding: Option<NewsFindingView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<NewsFindingView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub geo_inferences: Vec<NewsGeoInferenceView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corroboration: Option<CrossSourceCorroborationReport>,
 }

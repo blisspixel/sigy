@@ -20,10 +20,14 @@ use crate::{
 };
 
 mod extensions;
+mod geotag;
 #[cfg(test)]
 mod tests;
 
 pub use extensions::NewsItemTranslationInput;
+pub(in crate::storage) use geotag::migrate_067;
+#[cfg(test)]
+pub(crate) use geotag::revert_067_for_tests;
 
 const MAX_NEWS_SOURCES: i64 = 64;
 const MAX_ITEMS_PER_SOURCE: usize = 500;
@@ -98,6 +102,7 @@ pub(super) fn migrate_064(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v64 -> v63 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_064_for_tests(connection: &Connection) -> Result<()> {
+    super::news_items::revert_067_for_tests(connection)?;
     super::signals::revert_065_for_tests(connection)?;
     let tables = [
         "news_sources",
