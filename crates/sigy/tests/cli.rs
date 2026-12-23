@@ -919,3 +919,216 @@ fn library_storage_and_lexical_projection_commands_roundtrip() -> TestResult {
     assert_eq!(receipts, serde_json::json!([]));
     Ok(())
 }
+
+#[test]
+fn wave16c_host_profiles_knowledge_memory_and_okf_cli_roundtrip() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let lib_dir = directory.path().join("library");
+    let export_dir = directory.path().join("okf-export");
+    seed_cli_topic_library(&lib_dir)?;
+
+    let sync_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "monitor", "sync-topics", "--id", "topic-cli"]),
+    )?;
+    assert!(
+        sync_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sync_out.stderr)
+    );
+    let sync_doc: serde_json::Value = serde_json::from_slice(&sync_out.stdout)?;
+    assert_eq!(sync_doc["topic_projection"]["monitor_id"], "topic-cli");
+    assert_eq!(sync_doc["topic_projection"]["stale_after_restore"], false);
+
+    let topic_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "monitor", "topic", "topic-cli"]),
+    )?;
+    assert!(topic_out.status.success());
+    let topic_doc: serde_json::Value = serde_json::from_slice(&topic_out.stdout)?;
+    assert_eq!(topic_doc["topic_projection"]["monitor_id"], "topic-cli");
+
+    let task_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "task",
+                "create",
+                "task-cli",
+                "--goal",
+                "Inspect topic memory",
+                "--monitor",
+                "topic-cli",
+                "--monitor-version",
+                "1",
+                "--monitor-actions",
+                "0",
+                "--from-ms",
+                "0",
+                "--to-ms",
+                "60000",
+            ]),
+    )?;
+    assert!(
+        task_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&task_out.stderr)
+    );
+
+    let freeze_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "monitor",
+                "freeze-context",
+                "task-cli",
+                "--request-id",
+                "req-cli-1",
+                "--max-passages",
+                "4",
+            ]),
+    )?;
+    assert!(
+        freeze_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&freeze_out.stderr)
+    );
+    let freeze_doc: serde_json::Value = serde_json::from_slice(&freeze_out.stdout)?;
+    assert_eq!(freeze_doc["context_envelope"]["version"], 1);
+
+    let show_ctx = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "monitor", "context", "task-cli"]),
+    )?;
+    assert!(show_ctx.status.success());
+    let ctx_doc: serde_json::Value = serde_json::from_slice(&show_ctx.stdout)?;
+    assert_eq!(ctx_doc["context_envelope"]["request_id"], "req-cli-1");
+
+    verify_cli_okf_export(&lib_dir, &export_dir)
+}
+
+fn seed_cli_topic_library(lib_dir: &std::path::Path) -> TestResult {
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let unit_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "service",
+                "unit",
+                "--platform",
+                "linux",
+                "--host-profile",
+                "small_server_arm64",
+                "--memory-max-mib",
+                "1024",
+            ]),
+    )?;
+    assert!(
+        unit_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unit_out.stderr)
+    );
+    let unit_doc: serde_json::Value = serde_json::from_slice(&unit_out.stdout)?;
+    let unit_content = unit_doc["content"].as_str().ok_or("unit content")?;
+    assert!(unit_content.contains("MemoryMax=1024M"));
+    assert!(unit_content.contains("SIGY_HOST_PROFILE=small_server_arm64"));
+
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(lib_dir)
+                .args([
+                    "source",
+                    "add",
+                    "src:v1",
+                    "--name",
+                    "Test Station",
+                    "--url",
+                    "https://example.com/audio.wav",
+                ]),
+        )?
+        .status
+        .success()
+    );
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(lib_dir)
+                .args([
+                    "monitor",
+                    "create",
+                    "topic-cli",
+                    "--name",
+                    "River Alert",
+                    "--goal",
+                    "Follow river status",
+                    "--term",
+                    "en:river",
+                    "--source",
+                    "src:v1",
+                    "--daily-minutes",
+                    "10",
+                    "--total-hours",
+                    "1",
+                ]),
+        )?
+        .status
+        .success()
+    );
+    Ok(())
+}
+
+fn verify_cli_okf_export(lib_dir: &std::path::Path, export_dir: &std::path::Path) -> TestResult {
+    let export_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "report", "export-knowledge", "topic-cli", "--out"])
+            .arg(export_dir),
+    )?;
+    assert!(
+        export_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&export_out.stderr)
+    );
+    let export_doc: serde_json::Value = serde_json::from_slice(&export_out.stdout)?;
+    assert_eq!(export_doc["format"], "sigy-okf-v1");
+
+    let verify_out = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .args(["--json", "report", "verify-knowledge"])
+            .arg(export_dir),
+    )?;
+    assert!(
+        verify_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&verify_out.stderr)
+    );
+    let verify_doc: serde_json::Value = serde_json::from_slice(&verify_out.stdout)?;
+    assert_eq!(verify_doc["verified_files"], 3);
+    assert_eq!(verify_doc["verified_markdown_pages"], 2);
+    Ok(())
+}

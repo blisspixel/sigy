@@ -405,6 +405,9 @@ fn stage(source: &Path, staging: &Path, manifest: &BackupManifest) -> Result<()>
     library
         .store_mut()
         .invalidate_lexical_projection_on_restore(crate::storage::now_ms()?)?;
+    library
+        .store_mut()
+        .reset_topic_projection_on_restore(crate::storage::now_ms()?)?;
     if !library.store().integrity_ok()? {
         return Err(Error::CatalogIntegrity);
     }

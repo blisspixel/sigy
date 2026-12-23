@@ -7,7 +7,8 @@ use std::{
 
 use clap::{Args, Subcommand, ValueEnum};
 use sigy_service::{
-    control::{MonitorOperation, MonitorPage, Operation},
+    control::{KnowledgeOperation, MonitorOperation, MonitorPage, Operation},
+    knowledge::{ContextEnvelopeLimits, FrozenContextEnvelope, TopicProjectionView},
     monitor::{
         ActionOrigin, BriefingExport, BriefingMember, BriefingPage, FindingCite, FindingOriginal,
         FindingPage, MonitorAction, MonitorCaptureBounds, MonitorCoverage, MonitorMatches,
@@ -276,12 +277,57 @@ pub enum MonitorCommand {
         #[command(subcommand)]
         action: BriefingAction,
     },
+    /// Inspect read-only topic graph edges and chronological timeline for a monitor.
+    Topic {
+        id: String,
+        /// Maximum items/findings to return (1..=128).
+        #[arg(long)]
+        max_items: Option<u32>,
+        /// Optional committed publication log sequence cutoff for knowledge-as-of inspection.
+        #[arg(long)]
+        cutoff_seq: Option<u64>,
+    },
+    /// Deterministically catch up or rebuild the topic projection table from canonical state.
+    SyncTopics {
+        /// Optional monitor identifier to inspect after syncing.
+        #[arg(long)]
+        id: Option<String>,
+    },
+    /// Freeze an immutable versioned working-context envelope bound to one admitted task.
+    FreezeContext {
+        task_id: String,
+        /// Idempotent request identifier (same request + limits replays cleanly).
+        #[arg(long)]
+        request_id: String,
+        #[arg(long)]
+        cutoff_seq: Option<u64>,
+        #[arg(long)]
+        snapshot_label: Option<String>,
+        #[arg(long)]
+        max_passages: Option<u32>,
+        #[arg(long)]
+        max_edges: Option<u32>,
+        #[arg(long)]
+        max_bytes: Option<usize>,
+        #[arg(long)]
+        depth: Option<u8>,
+    },
+    /// Inspect the latest (or specific versioned) frozen working-context envelope for a task.
+    Context {
+        task_id: String,
+        /// Optional explicit envelope version (defaults to latest).
+        #[arg(long)]
+        version: Option<u32>,
+    },
 }
 
 impl MonitorCommand {
     /// # Errors
     /// Fails when a term or limit cannot be read.
     pub fn operation(&self) -> Result<Operation, Box<dyn std::error::Error>> {
+        if let Some(op) = self.knowledge_operation() {
+            return op;
+        }
         let command = match self {
             Self::Create { id, spec } => MonitorOperation::Create {
                 id: id.clone(),
@@ -340,31 +386,14 @@ impl MonitorCommand {
                 add_source,
                 remove_source,
                 request,
-            } => MonitorOperation::Propose {
-                id: id.clone(),
-                action_id: action_id.clone(),
-                origin: match origin {
-                    Origin::User => ActionOrigin::User,
-                    Origin::Rule => ActionOrigin::Rule,
-                    Origin::Model => ActionOrigin::Model,
-                },
-                proposal: match (add_source, remove_source, request) {
-                    (Some(source), _, _) => Proposal::AddSource {
-                        source: source.clone(),
-                    },
-                    (_, Some(source), _) => Proposal::RemoveSource {
-                        source: source.clone(),
-                    },
-                    (_, _, Some(request)) => Proposal::Other {
-                        request: request.clone(),
-                    },
-                    _ => {
-                        return Err(
-                            "propose needs --add-source, --remove-source or --request".into()
-                        );
-                    }
-                },
-            },
+            } => propose_operation(
+                id,
+                action_id,
+                *origin,
+                add_source.as_deref(),
+                remove_source.as_deref(),
+                request.as_deref(),
+            )?,
             Self::Finding {
                 monitor,
                 finding,
@@ -375,9 +404,118 @@ impl MonitorCommand {
                 briefing,
                 action,
             } => briefing_operation(monitor, briefing, action)?,
+            Self::Topic { .. }
+            | Self::SyncTopics { .. }
+            | Self::FreezeContext { .. }
+            | Self::Context { .. } => unreachable!(),
         };
         Ok(Operation::Monitor { command })
     }
+
+    fn knowledge_operation(&self) -> Option<Result<Operation, Box<dyn std::error::Error>>> {
+        match self {
+            Self::Topic {
+                id,
+                max_items,
+                cutoff_seq,
+            } => Some(Ok(Operation::Knowledge {
+                command: KnowledgeOperation::TopicProjection {
+                    monitor_id: id.clone(),
+                    max_items: *max_items,
+                    cutoff_seq: *cutoff_seq,
+                },
+            })),
+            Self::SyncTopics { id } => Some(Ok(Operation::Knowledge {
+                command: KnowledgeOperation::SyncProjection {
+                    monitor_id: id.clone(),
+                },
+            })),
+            Self::FreezeContext {
+                task_id,
+                request_id,
+                cutoff_seq,
+                snapshot_label,
+                max_passages,
+                max_edges,
+                max_bytes,
+                depth,
+            } => {
+                let defaults = ContextEnvelopeLimits::default();
+                let limits = ContextEnvelopeLimits {
+                    max_passages: max_passages.unwrap_or(defaults.max_passages),
+                    max_edges: max_edges.unwrap_or(defaults.max_edges),
+                    max_bytes: max_bytes.unwrap_or(defaults.max_bytes),
+                    depth: depth.unwrap_or(defaults.depth),
+                };
+                Some(freeze_context_op(
+                    task_id,
+                    request_id,
+                    *cutoff_seq,
+                    snapshot_label.as_deref(),
+                    limits,
+                ))
+            }
+            Self::Context { task_id, version } => Some(Ok(Operation::Knowledge {
+                command: KnowledgeOperation::ShowContext {
+                    task_id: task_id.clone(),
+                    version: *version,
+                },
+            })),
+            _ => None,
+        }
+    }
+}
+
+fn freeze_context_op(
+    task_id: &str,
+    request_id: &str,
+    cutoff_seq: Option<u64>,
+    snapshot_label: Option<&str>,
+    limits: ContextEnvelopeLimits,
+) -> Result<Operation, Box<dyn std::error::Error>> {
+    let limits = limits.validate()?;
+    Ok(Operation::Knowledge {
+        command: KnowledgeOperation::FreezeContext {
+            task_id: task_id.to_owned(),
+            request_id: request_id.to_owned(),
+            limits,
+            cutoff_seq,
+            snapshot_label: snapshot_label.map(str::to_owned),
+        },
+    })
+}
+
+fn propose_operation(
+    id: &str,
+    action_id: &str,
+    origin: Origin,
+    add_source: Option<&str>,
+    remove_source: Option<&str>,
+    request: Option<&str>,
+) -> Result<MonitorOperation, Box<dyn std::error::Error>> {
+    let origin = match origin {
+        Origin::User => ActionOrigin::User,
+        Origin::Rule => ActionOrigin::Rule,
+        Origin::Model => ActionOrigin::Model,
+    };
+    let proposal = match (add_source, remove_source, request) {
+        (Some(source), _, _) => Proposal::AddSource {
+            source: source.to_owned(),
+        },
+        (_, Some(source), _) => Proposal::RemoveSource {
+            source: source.to_owned(),
+        },
+        (_, _, Some(request)) => Proposal::Other {
+            request: request.to_owned(),
+        },
+        _ => return Err("propose needs --add-source, --remove-source or --request".into()),
+    };
+    Ok(MonitorOperation::Propose {
+        id: id.to_owned(),
+        action_id: action_id.to_owned(),
+        origin,
+        proposal,
+    })
 }
 
 fn briefing_operation(
@@ -928,6 +1066,91 @@ fn render_finding(writer: &mut impl Write, finding: &FindingPage) -> io::Result<
     )
 }
 
+/// Render a read-only topic graph and chronological timeline view with untrusted text sanitized.
+///
+/// # Errors
+/// Propagates underlying output writer errors.
+pub fn render_topic_projection(
+    writer: &mut impl Write,
+    topic: &TopicProjectionView,
+) -> io::Result<()> {
+    let scope = topic.monitor_id.as_deref().unwrap_or("*");
+    writeln!(
+        writer,
+        "Topic projection {} | gen {} | watermark {}/{} (lag {}, stale_after_restore={}) | {} node(s), {} edge(s), {} timeline item(s).",
+        sanitize(scope, 128),
+        topic.generation,
+        topic.watermark_seq,
+        topic.latest_log_seq,
+        topic.lag_entries,
+        topic.stale_after_restore,
+        topic.nodes_count,
+        topic.edges.len(),
+        topic.timeline.len(),
+    )?;
+    for edge in &topic.edges {
+        writeln!(
+            writer,
+            "  edge {} : {} -> {} ({}; unresolved={})",
+            edge.kind.as_str(),
+            sanitize(&edge.from_node, 160),
+            sanitize(&edge.to_node, 160),
+            sanitize(&edge.detail, 256),
+            edge.unresolved,
+        )?;
+    }
+    for item in &topic.timeline {
+        writeln!(
+            writer,
+            "  item {} ({}) | state {} | catalog_ms {} | stale_tr={} stale_mt={}",
+            sanitize(&item.item_id, 128),
+            sanitize(&item.item_kind, 64),
+            sanitize(item.original_state.as_deref().unwrap_or("unknown"), 32),
+            item.time.catalog_committed_ms,
+            item.stale_transcript,
+            item.stale_translation,
+        )?;
+    }
+    if topic.truncated {
+        writeln!(writer, "Topic timeline truncated by max_items cap.")?;
+    }
+    Ok(())
+}
+
+/// Render an immutable versioned frozen task context envelope with untrusted strings sanitized.
+///
+/// # Errors
+/// Propagates underlying output writer errors.
+pub fn render_context_envelope(
+    writer: &mut impl Write,
+    env: &FrozenContextEnvelope,
+) -> io::Result<()> {
+    writeln!(
+        writer,
+        "Frozen context task {} v{} (request {}) | monitor {} | cutoff {} | gen {} | {} passage(s), {} edge(s), {} byte(s), sha256 {}.",
+        sanitize(&env.task_id, 128),
+        env.version,
+        sanitize(&env.request_id, 128),
+        sanitize(&env.monitor_id, 128),
+        env.cutoff.cutoff_seq,
+        env.projection_generation,
+        env.passages.len(),
+        env.edges.len(),
+        env.envelope_bytes,
+        sanitize(&env.envelope_sha256, 64),
+    )?;
+    writeln!(
+        writer,
+        "  truncated={} omitted={} stale_support={} missing_support={} unresolved={}",
+        env.truncated,
+        env.omitted_count,
+        env.stale_support_count,
+        env.missing_support_count,
+        env.unresolved_count,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1207,6 +1430,41 @@ mod tests {
             }
             other => return Err(format!("{other:?}").into()),
         }
+        Ok(())
+    }
+
+    #[test]
+    fn knowledge_cli_subcommands_parse_cleanly() -> Result<(), Box<dyn std::error::Error>> {
+        let topic = Only::try_parse_from([
+            "sigy",
+            "topic",
+            "fair",
+            "--max-items",
+            "16",
+            "--cutoff-seq",
+            "5",
+        ])?;
+        assert!(matches!(
+            topic.command.operation()?,
+            Operation::Knowledge {
+                command: KnowledgeOperation::TopicProjection { .. }
+            }
+        ));
+        let freeze = Only::try_parse_from([
+            "sigy",
+            "freeze-context",
+            "task-1",
+            "--request-id",
+            "req-1",
+            "--max-passages",
+            "4",
+        ])?;
+        assert!(matches!(
+            freeze.command.operation()?,
+            Operation::Knowledge {
+                command: KnowledgeOperation::FreezeContext { .. }
+            }
+        ));
         Ok(())
     }
 

@@ -8,6 +8,7 @@ use std::{
 use clap::Subcommand;
 use sigy_service::{
     Error,
+    knowledge_export::{self, KnowledgeExportManifest, VerifiedKnowledgeExport},
     library::Library,
     report_bundle::{self, ReportBundleManifest, VerifiedReportBundle},
 };
@@ -58,9 +59,25 @@ pub enum ReportCommand {
         /// Path to an exported report bundle directory.
         bundle: PathBuf,
     },
+    /// Export a redacted deterministic OKF v0.2 Markdown and provenance bundle for one monitor topic.
+    ExportKnowledge {
+        /// Monitor identifier.
+        monitor: String,
+        /// Fresh output directory that does not exist yet.
+        #[arg(long)]
+        out: PathBuf,
+        /// Optional committed publication log sequence cutoff for knowledge-as-of export.
+        #[arg(long)]
+        cutoff_seq: Option<u64>,
+    },
+    /// Verify an exported OKF v0.2 knowledge bundle offline without opening a catalog.
+    VerifyKnowledge {
+        /// Path to an exported OKF v0.2 knowledge bundle directory.
+        bundle: PathBuf,
+    },
 }
 
-/// Handle `sigy report verify` completely offline without requiring a library directory.
+/// Handle `sigy report verify` / `sigy report verify-knowledge` offline without requiring a library directory.
 /// Returns `Ok(true)` if handled, `Ok(false)` if a library-backed export subcommand was requested.
 /// # Errors
 /// Fails when bundle verification detects tampering, missing files, or invalid hashes.
@@ -68,13 +85,20 @@ pub fn execute_offline(
     command: &ReportCommand,
     json: bool,
 ) -> Result<bool, Box<dyn std::error::Error>> {
-    let ReportCommand::Verify { bundle } = command else {
-        return Ok(false);
-    };
-    let verified = report_bundle::verify(bundle)?;
     let mut stdout = io::stdout().lock();
-    render_verified(&mut stdout, json, bundle, &verified)?;
-    Ok(true)
+    match command {
+        ReportCommand::Verify { bundle } => {
+            let verified = report_bundle::verify(bundle)?;
+            render_verified(&mut stdout, json, bundle, &verified)?;
+            Ok(true)
+        }
+        ReportCommand::VerifyKnowledge { bundle } => {
+            let verified = knowledge_export::verify_knowledge_export(bundle)?;
+            render_verified_knowledge(&mut stdout, json, bundle, &verified)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// Execute library-backed report bundle exports.
@@ -124,7 +148,17 @@ pub fn execute_library(
             out.as_path(),
             report_bundle::export_finding(&library, monitor, finding, out, *include_audio)?,
         ),
-        ReportCommand::Verify { .. } => return Ok(()),
+        ReportCommand::ExportKnowledge {
+            monitor,
+            out,
+            cutoff_seq,
+        } => {
+            let manifest =
+                knowledge_export::export_knowledge_bundle(&library, monitor, out, *cutoff_seq)?;
+            let mut stdout = io::stdout().lock();
+            return render_knowledge_manifest(&mut stdout, json, out, &manifest);
+        }
+        ReportCommand::Verify { .. } | ReportCommand::VerifyKnowledge { .. } => return Ok(()),
     };
     let mut stdout = io::stdout().lock();
     render_manifest(&mut stdout, json, destination, &manifest)
@@ -201,6 +235,65 @@ fn render_verified(
     Ok(())
 }
 
+fn render_knowledge_manifest(
+    stdout: &mut impl Write,
+    json: bool,
+    destination: &Path,
+    manifest: &KnowledgeExportManifest,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        serde_json::to_writer(&mut *stdout, manifest)?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+    writeln!(
+        stdout,
+        "Knowledge export written: {}",
+        sanitize(&destination.display().to_string(), 1024)
+    )?;
+    writeln!(
+        stdout,
+        "Format {} (OKF {} @ {}) | topic {} | cutoff {} | {} file(s).",
+        sanitize(&manifest.format, 64),
+        sanitize(&manifest.okf_spec_version, 16),
+        sanitize(&manifest.okf_spec_commit, 64),
+        sanitize(&manifest.scope.monitor_id, 128),
+        manifest.scope.cutoff_seq,
+        manifest.files.len(),
+    )?;
+    Ok(())
+}
+
+fn render_verified_knowledge(
+    stdout: &mut impl Write,
+    json: bool,
+    bundle: &Path,
+    verified: &VerifiedKnowledgeExport,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if json {
+        serde_json::to_writer(&mut *stdout, verified)?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+    writeln!(
+        stdout,
+        "Knowledge export verified: {}",
+        sanitize(&bundle.display().to_string(), 1024)
+    )?;
+    writeln!(
+        stdout,
+        "Format {} (OKF {} @ {}) | {} file(s) | {} page(s) | {} source(s) ({} bytes).",
+        sanitize(&verified.manifest.format, 64),
+        sanitize(&verified.manifest.okf_spec_version, 16),
+        sanitize(&verified.manifest.okf_spec_commit, 64),
+        verified.verified_files,
+        verified.verified_markdown_pages,
+        verified.verified_sources,
+        verified.total_bytes,
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +327,18 @@ mod tests {
         ])?;
         let verify = Only::try_parse_from(["sigy", "verify", "/tmp/nonexistent"])?.command;
         assert!(execute_offline(&verify, true).is_err());
+        let _ = Only::try_parse_from([
+            "sigy",
+            "export-knowledge",
+            "topic-1",
+            "--out",
+            "/tmp/k1",
+            "--cutoff-seq",
+            "4",
+        ])?;
+        let verify_k =
+            Only::try_parse_from(["sigy", "verify-knowledge", "/tmp/nonexistent-k"])?.command;
+        assert!(execute_offline(&verify_k, true).is_err());
         Ok(())
     }
 }

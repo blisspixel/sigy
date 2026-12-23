@@ -131,6 +131,9 @@ jobs:
           cargo test --locked -p sigy-service --lib storage::publication_log -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::media_store -- --test-threads=2
           cargo test --locked -p sigy-service --lib storage::lexical_projection -- --test-threads=2
+          cargo test --locked -p sigy-service --lib knowledge::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::knowledge::tests -- --test-threads=2
+          cargo test --locked -p sigy-service --lib knowledge_export::tests -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::playback -- --test-threads=2
           cargo test --locked -p sigy-service --lib lifecycle -- --test-threads=2
           cargo test --locked -p sigy-service --lib recordings::audio::meter -- --test-threads=2

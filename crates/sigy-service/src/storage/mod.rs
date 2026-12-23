@@ -36,6 +36,7 @@ mod durability_tests;
 pub(crate) mod findings;
 pub(crate) mod interests;
 pub(crate) mod job_pool;
+pub mod knowledge;
 pub mod lexical_projection;
 pub mod media_store;
 pub(crate) mod monitors;
@@ -55,7 +56,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 61;
+pub const SCHEMA_VERSION: u32 = 62;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -156,6 +157,7 @@ impl Store {
         store.audit_publication_log()?;
         store.audit_media_stores()?;
         store.audit_lexical_projection()?;
+        store.audit_knowledge_memory()?;
         Ok(store)
     }
 
@@ -397,6 +399,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=60).contains(&version) {
         migrate_061(transaction)?;
+    }
+    if (0..=61).contains(&version) {
+        knowledge::migrate_062(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,
@@ -427,6 +432,7 @@ fn migrate_061(transaction: &rusqlite::Transaction<'_>) -> Result<()> {
 /// Idempotent v61 -> v60 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_061_for_tests(connection: &Connection) -> Result<()> {
+    knowledge::revert_062_for_tests(connection)?;
     let tables = [
         "media_stores",
         "media_object_locations",

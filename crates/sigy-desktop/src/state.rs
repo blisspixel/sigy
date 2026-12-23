@@ -444,6 +444,10 @@ impl SystemState {
             platform: self.lifecycle_platform,
             executable: self.lifecycle_executable.clone(),
             data_dir: data_dir.to_owned(),
+            host_profile: None,
+            media_store_root: None,
+            scratch_dir: None,
+            memory_max_mib: None,
         };
         self.rendered_unit = render_unit(&spec).ok();
     }

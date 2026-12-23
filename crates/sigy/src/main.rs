@@ -624,9 +624,24 @@ fn run_local_command(cli: &Cli) -> Option<Result<(), Box<dyn std::error::Error>>
                 service::ServiceCommand::Unit {
                     platform,
                     executable,
+                    host_profile,
+                    media_store_root,
+                    scratch_dir,
+                    memory_max_mib,
                 },
         } => Some(library_dir(cli).and_then(|dir| {
-            service::execute_unit(dir, platform.as_deref(), executable.as_deref(), cli.json)
+            service::execute_unit(
+                dir,
+                platform.as_deref(),
+                executable.as_deref(),
+                &service::UnitProfileOptions {
+                    host_profile: host_profile.as_deref(),
+                    media_store_root: media_store_root.as_deref(),
+                    scratch_dir: scratch_dir.as_deref(),
+                    memory_max_mib: *memory_max_mib,
+                },
+                cli.json,
+            )
         })),
         _ => None,
     }
@@ -716,6 +731,10 @@ fn render_library_snapshot(
         render_placement(stdout, placement)?;
     } else if let Some(projection) = &view.projection {
         render_projection(stdout, projection)?;
+    } else if let Some(topic) = &view.topic_projection {
+        monitor::render_topic_projection(stdout, topic)?;
+    } else if let Some(context) = &view.context_envelope {
+        monitor::render_context_envelope(stdout, context)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {

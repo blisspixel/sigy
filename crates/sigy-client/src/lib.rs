@@ -1,6 +1,6 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v65 exchanges, per-client playback session isolation,
+//! `sigy-client` owns typed IPC v66 exchanges, per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
 //! It never opens a SQLite catalog or library lock directly; all durable authority stays
@@ -26,15 +26,24 @@ pub use sigy_service::{
     },
     control::{
         AnalysisOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage, DoctorReport,
-        DoctorState, EVENT_RING_CAPACITY, EventBatch, ListenView, MAX_EVENT_BATCH,
-        MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION, PlaybackView,
-        RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage, ScheduleRuleView,
-        ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage, StorageOperation,
-        TaskPage,
+        DoctorState, EVENT_RING_CAPACITY, EventBatch, KnowledgeOperation, ListenView,
+        MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION,
+        PlaybackView, RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage,
+        ScheduleRuleView, ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage,
+        StorageOperation, TaskPage,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::{RefreshRequest, StationFilter},
-    lifecycle::{RenderedServiceUnit, ServicePlatform, ServiceUnitSpec},
+    knowledge::{
+        ContextEnvelopeLimits, ContextPassage, FROZEN_CONTEXT_FORMAT, FrozenContextEnvelope,
+        KnowledgeCutoff, MemoryRole, TimeSemantics, TopicEdge, TopicEdgeKind, TopicProjectionView,
+        TopicTimelineItem,
+    },
+    knowledge_export::{
+        KNOWLEDGE_EXPORT_FORMAT, KnowledgeExportFile, KnowledgeExportManifest,
+        KnowledgeExportScope, OKF_SPEC_COMMIT, VerifiedKnowledgeExport,
+    },
+    lifecycle::{HostDeploymentProfile, RenderedServiceUnit, ServicePlatform, ServiceUnitSpec},
     monitor::{
         BriefingExport, BriefingMember, BriefingPage, FindingOriginal, FindingPage,
         MonitorCoverage, MonitorMatches, MonitorView, PassageMatch, SourceCoverage,

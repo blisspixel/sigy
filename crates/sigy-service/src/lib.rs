@@ -12,6 +12,8 @@ mod error;
 mod execution;
 mod fairness;
 pub mod guidance;
+pub mod knowledge;
+pub mod knowledge_export;
 pub mod languages;
 pub mod layout;
 pub mod library;
