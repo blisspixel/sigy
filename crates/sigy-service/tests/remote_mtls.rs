@@ -212,3 +212,26 @@ async fn classical_only_client_fails_strict_pq_and_succeeds_when_allowed() -> Te
     drop(stream);
     perm_service.stop().await
 }
+
+#[tokio::test]
+async fn stalled_remote_tcp_connections_do_not_starve_local_ipc() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let service = RemoteServiceHarness::start(dir.path(), true).await?;
+
+    // Saturate remote TCP concurrency with stalled unauthenticated sockets.
+    let mut stalled = Vec::new();
+    for _ in 0..20 {
+        stalled.push(TcpStream::connect(service.addr).await?);
+    }
+
+    // Local IPC must continue serving requests without starvation.
+    let status = timeout(
+        Duration::from_secs(2),
+        control::request(dir.path(), Operation::Status {}),
+    )
+    .await??;
+    assert_eq!(status.budgets[0].limit_usd, "0.000000");
+
+    drop(stalled);
+    service.stop().await
+}

@@ -84,6 +84,19 @@ fn recover_catalog(library: &mut Library) -> Result<()> {
     crate::recordings::recover_deletions(library)
 }
 
+const MAX_REMOTE_CLIENTS: usize = 16;
+
+fn is_transient_accept_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+    )
+}
+
 async fn accept_remote_or_pending(listener: Option<&TcpListener>) -> std::io::Result<TcpStream> {
     match listener {
         Some(tcp) => {
@@ -92,6 +105,38 @@ async fn accept_remote_or_pending(listener: Option<&TcpListener>) -> std::io::Re
         }
         None => std::future::pending().await,
     }
+}
+
+fn spawn_remote_client(
+    remote_clients: &mut JoinSet<()>,
+    tcp_stream: TcpStream,
+    tls: (&Arc<TlsAcceptor>, bool),
+    deadline: Duration,
+    actor: (
+        &mpsc::Sender<Message>,
+        &broadcast::Sender<u64>,
+        &watch::Receiver<bool>,
+    ),
+) {
+    let acceptor = Arc::clone(tls.0);
+    let require_pq = tls.1;
+    let catalog = actor.0.clone();
+    let event_notify = actor.1.clone();
+    let stop_rx = actor.2.clone();
+    remote_clients.spawn(async move {
+        let _ = timeout(
+            deadline,
+            remote::handle_connection(
+                tcp_stream,
+                acceptor,
+                require_pq,
+                catalog,
+                event_notify,
+                stop_rx,
+            ),
+        )
+        .await;
+    });
 }
 
 /// `deadline` bounds each whole client exchange, including the wait for its close.
@@ -112,6 +157,7 @@ async fn serve_with_remote(
     let (stopping, mut stopped) = watch::channel(false);
     let (catalog, event_notify, worker) = actor::spawn(library, stopping)?;
     let mut clients = JoinSet::new();
+    let mut remote_clients = JoinSet::new();
     let mut retention_tick = tokio::time::interval(std::time::Duration::from_secs(60));
     retention_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut schedule_tick = tokio::time::interval(std::time::Duration::from_secs(1));
@@ -127,6 +173,9 @@ async fn serve_with_remote(
                 if joined.is_some_and(|result| result.is_err()) {
                     break Err(Error::Protocol("client handler failed"));
                 }
+            },
+            joined_remote = remote_clients.join_next(), if !remote_clients.is_empty() => {
+                let _ = joined_remote;
             },
             accepted = listener.accept(), if clients.len() < MAX_CLIENTS => {
                 match accepted {
@@ -148,40 +197,37 @@ async fn serve_with_remote(
             }
             accepted_remote = accept_remote_or_pending(
                 remote_listener.as_ref().map(|(tcp, _, _)| tcp),
-            ), if remote_listener.is_some() && clients.len() < MAX_CLIENTS => {
+            ), if remote_listener.is_some() && remote_clients.len() < MAX_REMOTE_CLIENTS => {
                 match accepted_remote {
                     Ok(tcp_stream) => {
                         if let Some((_, acceptor, require_pq_hybrid)) = &remote_listener {
-                            let acceptor = Arc::clone(acceptor);
-                            let require_pq = *require_pq_hybrid;
-                            let catalog = catalog.clone();
-                            let event_notify = event_notify.clone();
-                            let stop_rx = stopped.clone();
-                            clients.spawn(async move {
-                                let _ = timeout(
-                                    deadline,
-                                    remote::handle_connection(
-                                        tcp_stream,
-                                        acceptor,
-                                        require_pq,
-                                        catalog,
-                                        event_notify,
-                                        stop_rx,
-                                    ),
-                                )
-                                .await;
-                            });
+                            spawn_remote_client(
+                                &mut remote_clients,
+                                tcp_stream,
+                                (acceptor, *require_pq_hybrid),
+                                deadline,
+                                (&catalog, &event_notify, &stopped),
+                            );
                         }
                     }
-                    Err(error) => break Err(error.into()),
+                    Err(error) if is_transient_accept_error(&error) => {}
+                    Err(error) => {
+                        if error.kind() == std::io::ErrorKind::OutOfMemory {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            continue;
+                        }
+                        break Err(error.into());
+                    }
                 }
             }
         }
     };
     drop(listener);
     drop(remote_listener);
+    remote_clients.abort_all();
     // Every handler has a fixed deadline. Drain replies before dropping the actor.
     while clients.join_next().await.is_some() {}
+    while remote_clients.join_next().await.is_some() {}
     drop(publication);
     let _ = catalog.send(Message::Shutdown).await;
     drop(catalog);
@@ -441,5 +487,21 @@ mod tests {
             Err(Error::Protocol("service process identity mismatch"))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn transient_tcp_accept_errors_do_not_terminate_service() {
+        for kind in [
+            std::io::ErrorKind::ConnectionAborted,
+            std::io::ErrorKind::ConnectionReset,
+            std::io::ErrorKind::Interrupted,
+            std::io::ErrorKind::WouldBlock,
+            std::io::ErrorKind::TimedOut,
+        ] {
+            assert!(is_transient_accept_error(&std::io::Error::from(kind)));
+        }
+        assert!(!is_transient_accept_error(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
     }
 }

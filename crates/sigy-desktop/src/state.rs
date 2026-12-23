@@ -1307,6 +1307,9 @@ impl DesktopModel {
                 };
                 self.status_banner = Some(notice);
                 self.last_error = None;
+                if library_exists {
+                    self.queue_refresh_all();
+                }
             }
             BackendEvent::StationsLoaded { page, generation } => {
                 self.apply_stations_loaded(*page, generation);
@@ -1596,15 +1599,34 @@ impl DesktopModel {
         self.last_error = None;
     }
 
+    /// Refresh the live UTC clock used for the day/night terminator and monitor windows.
+    pub fn tick_clock(&mut self) {
+        self.utc_unix_seconds = current_unix_seconds();
+    }
+
+    fn ensure_connected_cursor(&mut self, latest_cursor: u64) {
+        if let ConnectionState::Connected { event_cursor, .. } = &mut self.connection {
+            *event_cursor = latest_cursor;
+            return;
+        }
+        self.connection = ConnectionState::Connected {
+            event_cursor: latest_cursor,
+            event_epoch: None,
+            service_pid: None,
+            uptime_seconds: None,
+        };
+        self.last_error = None;
+        self.status_banner = None;
+        self.queue_refresh_all();
+    }
+
     fn apply_service_event_update(&mut self, update: EventUpdate) {
         match update {
             EventUpdate::Events {
                 events,
                 latest_cursor,
             } => {
-                if let ConnectionState::Connected { event_cursor, .. } = &mut self.connection {
-                    *event_cursor = latest_cursor;
-                }
+                self.ensure_connected_cursor(latest_cursor);
                 let mut refresh_recordings = false;
                 let mut refresh_stations = false;
                 let mut refresh_playback = false;
@@ -1667,9 +1689,7 @@ impl DesktopModel {
                 self.queue_refresh_all();
             }
             EventUpdate::Idle { latest_cursor } => {
-                if let ConnectionState::Connected { event_cursor, .. } = &mut self.connection {
-                    *event_cursor = latest_cursor;
-                }
+                self.ensure_connected_cursor(latest_cursor);
             }
             EventUpdate::ServiceStopping => {
                 self.connection = ConnectionState::ServiceStopping;
@@ -2107,5 +2127,51 @@ mod tests {
         assert_eq!(model.unseen_changes_count(), 1);
         model.mark_changes_seen();
         assert_eq!(model.unseen_changes_count(), 0);
+    }
+
+    #[test]
+    fn lifecycle_refresh_disconnect_recovery_and_clock_tick() {
+        let mut model = DesktopModel::new(
+            "desktop-recover".into(),
+            "/tmp/sigy-nonexistent-recover".into(),
+            ThemeMode::Dark,
+        );
+        model.queue_refresh_all();
+        assert_eq!(model.station_load_generation, 1);
+        let _ = model.take_commands();
+
+        model.apply_event(BackendEvent::LocalLifecycleCompleted {
+            library_exists: true,
+            notice: "Started service".into(),
+        });
+        assert_eq!(model.station_load_generation, 2);
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::RefreshAll { generation: 2, .. }]
+        ));
+
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Disconnected(
+            "service offline".into(),
+        )));
+        assert!(matches!(model.connection, ConnectionState::Disconnected(_)));
+
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Idle {
+            latest_cursor: 7,
+        }));
+        assert!(matches!(
+            model.connection,
+            ConnectionState::Connected {
+                event_cursor: 7,
+                ..
+            }
+        ));
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::RefreshAll { generation: 3, .. }]
+        ));
+
+        model.utc_unix_seconds = 1;
+        model.tick_clock();
+        assert!(model.utc_unix_seconds > 1_000_000_000);
     }
 }

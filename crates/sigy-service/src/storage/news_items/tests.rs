@@ -535,3 +535,107 @@ fn cross_source_corroboration_collapses_syndicated_news_and_stays_unresolved() -
     assert_eq!(report.audio_matches.len(), 1);
     Ok(())
 }
+
+#[test]
+fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestResult {
+    use crate::{
+        monitor::{MonitorSpec, MonitorTerm},
+        translation::{HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, TranslationProfile},
+    };
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir.path().join("catalog.db"))?;
+    store.register_source(
+        "radio:tr-v1",
+        &crate::sources::HttpSource::new(
+            "Seed Station",
+            "https://radio.invalid/tr",
+            NetworkScope::PublicInternet {},
+        )?,
+    )?;
+    store.register_news_source(
+        &sample_spec("src-tr", "https://tr.invalid", "EG", "Cairo"),
+        100,
+    )?;
+    let article = story_input(
+        "item-tr",
+        NewsItemIdentityKind::PublisherGuid,
+        "https://tr.invalid/1",
+        "Headline",
+        "Original report.",
+    );
+    store.commit_news_refresh(&feed_commit("src-tr", vec![article], 'a', 0), 200)?;
+    let mut mt = TranslationProfile {
+        id: "prof-tr".into(),
+        engine: LLAMA_CPP_COMPLETION.into(),
+        template: HY_MT2_PLAIN.into(),
+        runtime_dir: dir.path().join("mt").display().to_string(),
+        executable: "llama-completion".into(),
+        runtime_sha256: "4".repeat(64),
+        runtime_files: 1,
+        runtime_bytes: 100,
+        model_path: dir.path().join("mt.gguf").display().to_string(),
+        model_sha256: "5".repeat(64),
+        model_bytes: 200,
+        languages: "ar,en".into(),
+        targets: "en".into(),
+        threads: 2,
+        memory_bytes: 1 << 30,
+        cue_deadline_ms: 60_000,
+        profile_sha256: String::new(),
+    };
+    mt.profile_sha256 = mt.identity()?;
+    store.add_translation_profile(&mt, 250)?;
+    store.store_news_translation(
+        &super::NewsItemTranslationInput {
+            source_id: "src-tr".to_owned(),
+            item_id: "item-tr".to_owned(),
+            item_revision: 1,
+            target: "en".to_owned(),
+            profile_id: mt.id.clone(),
+            profile_sha256: mt.profile_sha256,
+            source_language: Some("ar".to_owned()),
+            state: "translated".to_owned(),
+            reason: None,
+            translated_title: Some("Flood warning headline".to_owned()),
+            translated_summary: Some("Canal spillway watch".to_owned()),
+            translated_body: Some("Canal spillway watch issued.".to_owned()),
+        },
+        300,
+    )?;
+    store.create_monitor(
+        "mon-tr",
+        &MonitorSpec {
+            name: "Spillway Watch".to_owned(),
+            goal: "Track flood bulletins".to_owned(),
+            terms: vec![MonitorTerm {
+                text: "spillway".to_owned(),
+                language: "en".to_owned(),
+            }],
+            sources: vec!["radio:tr-v1".to_owned()],
+            candidate_sources: Vec::new(),
+            schedules: Vec::new(),
+            daily_audio_seconds: 3_600,
+            total_audio_seconds: 7_200,
+            recognition_profile: None,
+            translation_profile: Some(mt.id),
+            translation_target: Some("en".to_owned()),
+            capture: None,
+        },
+        350,
+    )?;
+    let spec = crate::news::NewsFindingSpec {
+        monitor_id: "mon-tr".to_owned(),
+        finding_id: "find-tr".to_owned(),
+        source_id: "src-tr".to_owned(),
+        item_id: "item-tr".to_owned(),
+        item_revision: 1,
+        translation_target: Some(" EN ".to_owned()),
+        translation_revision: Some(1),
+        matched_term: "spillway".to_owned(),
+    };
+    let first = store.publish_news_finding(&spec, 400)?;
+    assert_eq!(first.translation_target.as_deref(), Some("en"));
+    let replayed = store.publish_news_finding(&spec, 500)?;
+    assert_eq!(first.id, replayed.id);
+    Ok(())
+}

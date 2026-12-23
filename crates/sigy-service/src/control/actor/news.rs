@@ -17,11 +17,11 @@ use crate::{
     },
     podcast::document_sha256,
     sources::{
-        HttpSource, NetworkScope,
+        HttpSource, NetworkScope, RedirectPolicy,
         http::{AcquisitionLimits, ConditionalFetch, HttpAcquirer},
     },
     storage::{
-        news_items::{NewsItemInput, NewsRefreshCommit, NewsRefreshContext},
+        news_items::{MAX_ITEMS_PER_SOURCE, NewsItemInput, NewsRefreshCommit, NewsRefreshContext},
         now_ms,
     },
 };
@@ -135,7 +135,16 @@ impl Actor {
                 Ok(())
             }
             Err(err) => {
-                let mut pol = HostPolitenessState::default();
+                let prev_failures = self
+                    .library
+                    .store()
+                    .load_news_source_refresh_context(source_id)
+                    .map_or(0, |ctx| ctx.consecutive_failures);
+                let mut pol = HostPolitenessState {
+                    consecutive_failures: prev_failures,
+                    backoff_step: prev_failures,
+                    ..HostPolitenessState::default()
+                };
                 pol.finish_throttle_or_error(
                     None,
                     u64::try_from(now).unwrap_or(1),
@@ -300,12 +309,14 @@ async fn fetch_robots_policy(acquirer: &HttpAcquirer, ctx: &NewsRefreshContext) 
             let text = String::from_utf8_lossy(&bytes);
             RobotsPolicy::from_http_response(Some(status), Some(&text))
         }
-        Ok(
-            ConditionalFetch::RateLimited { status, .. } | ConditionalFetch::HttpStatus { status },
-        ) => RobotsPolicy::from_http_response(Some(status), None),
-        Ok(ConditionalFetch::NotModified { .. }) => RobotsPolicy::AllowAll {
-            sitemaps: Vec::new(),
-        },
+        Ok(ConditionalFetch::RateLimited { .. } | ConditionalFetch::NotModified { .. }) => {
+            RobotsPolicy::DisallowAll {
+                sitemaps: Vec::new(),
+            }
+        }
+        Ok(ConditionalFetch::HttpStatus { status }) => {
+            RobotsPolicy::from_http_response(Some(status), None)
+        }
         Err(_) => RobotsPolicy::from_http_response(None, None),
     }
 }
@@ -475,7 +486,9 @@ impl<'a> ScrapeRunner<'a> {
             if !self.can_fetch_more() {
                 break;
             }
-            if let Ok(parsed) = reqwest::Url::parse(listing) {
+            if let Ok(parsed) = reqwest::Url::parse(listing)
+                && self.is_same_allowed_origin(&parsed)
+            {
                 self.collect_listing(&parsed).await?;
             }
         }
@@ -484,11 +497,24 @@ impl<'a> ScrapeRunner<'a> {
             if !self.can_fetch_more() {
                 break;
             }
-            if let Ok(parsed) = reqwest::Url::parse(&url) {
+            if let Ok(parsed) = reqwest::Url::parse(&url)
+                && self.is_same_allowed_origin(&parsed)
+            {
                 self.fetch_article(&parsed).await?;
             }
         }
         Ok(())
+    }
+
+    fn bounded_redirects(&self) -> RedirectPolicy {
+        match self.ctx.spec.redirects {
+            RedirectPolicy::Public => RedirectPolicy::SameOrigin,
+            other => other,
+        }
+    }
+
+    fn is_same_allowed_origin(&self, url: &reqwest::Url) -> bool {
+        url.origin().ascii_serialization() == self.scrape.allowed_origin
     }
 
     fn can_fetch_more(&self) -> bool {
@@ -502,6 +528,12 @@ impl<'a> ScrapeRunner<'a> {
     }
 
     fn push_candidate_url(&mut self, url: String) {
+        let Ok(parsed) = reqwest::Url::parse(&url) else {
+            return;
+        };
+        if !self.is_same_allowed_origin(&parsed) {
+            return;
+        }
         if let Some(prefix) = &self.scrape.article_url_prefix
             && !url.starts_with(prefix)
         {
@@ -513,49 +545,70 @@ impl<'a> ScrapeRunner<'a> {
     }
 
     async fn collect_sitemap(&mut self, url: &reqwest::Url) -> Result<()> {
+        if !self.is_same_allowed_origin(url) {
+            return Ok(());
+        }
         if !self.robots.is_allowed(&path_with_query(Some(url))) {
             self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
             return Ok(());
         }
         self.pace().await;
         let source = HttpSource::new(&self.ctx.spec.name, url.as_str(), self.ctx.spec.network)?
-            .with_redirects(self.ctx.spec.redirects)?;
+            .with_redirects(self.bounded_redirects())?;
         let limits =
             AcquisitionLimits::new(self.scrape.max_bytes_per_page, Duration::from_secs(5))?;
-        if let ConditionalFetch::Ok {
-            x_robots_tag,
-            bytes,
-            ..
-        } = self
+        match self
             .acquirer
             .conditional_document(&source, limits, "application/xml", None, None)
             .await?
         {
-            self.state.pages_fetched = self.state.pages_fetched.saturating_add(1);
-            if robots_forbids_storage(x_robots_tag.as_deref(), None) {
-                self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
-                return Ok(());
-            }
-            if let Ok(text) = std::str::from_utf8(&bytes)
-                && let Ok(parsed) = parse_sitemap(text, Some(url))
-                && parsed.kind == SitemapKind::Urlset
-            {
-                for entry in parsed.urls {
-                    self.push_candidate_url(entry.url);
+            ConditionalFetch::Ok {
+                x_robots_tag,
+                bytes,
+                ..
+            } => {
+                self.state.pages_fetched = self.state.pages_fetched.saturating_add(1);
+                if robots_forbids_storage(x_robots_tag.as_deref(), None) {
+                    self.state.robots_skipped_count =
+                        self.state.robots_skipped_count.saturating_add(1);
+                    return Ok(());
                 }
+                if let Ok(text) = std::str::from_utf8(&bytes)
+                    && let Ok(parsed) = parse_sitemap(text, Some(url))
+                    && parsed.kind == SitemapKind::Urlset
+                {
+                    for entry in parsed.urls {
+                        self.push_candidate_url(entry.url);
+                    }
+                }
+            }
+            ConditionalFetch::RateLimited {
+                status,
+                retry_after_secs,
+            } => {
+                self.state.rate_limited = true;
+                self.state.retry_after_secs = retry_after_secs;
+                self.state.failure = Some(format!("sitemap rate limited (HTTP {status})"));
+            }
+            ConditionalFetch::NotModified { .. } => {}
+            ConditionalFetch::HttpStatus { status } => {
+                self.state.failure = Some(format!("sitemap HTTP {status}"));
             }
         }
         Ok(())
     }
 
     async fn collect_listing(&mut self, url: &reqwest::Url) -> Result<()> {
+        if !self.is_same_allowed_origin(url) {
+            return Ok(());
+        }
         if !self.robots.is_allowed(&path_with_query(Some(url))) {
             self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
             return Ok(());
         }
         self.pace().await;
         let source = HttpSource::new(&self.ctx.spec.name, url.as_str(), self.ctx.spec.network)?
-            .with_redirects(self.ctx.spec.redirects)?;
+            .with_redirects(self.bounded_redirects())?;
         let limits =
             AcquisitionLimits::new(self.scrape.max_bytes_per_page, Duration::from_secs(5))?;
         match self
@@ -602,13 +655,16 @@ impl<'a> ScrapeRunner<'a> {
     }
 
     async fn fetch_article(&mut self, url: &reqwest::Url) -> Result<()> {
+        if !self.is_same_allowed_origin(url) {
+            return Ok(());
+        }
         if !self.robots.is_allowed(&path_with_query(Some(url))) {
             self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
             return Ok(());
         }
         self.pace().await;
         let source = HttpSource::new(&self.ctx.spec.name, url.as_str(), self.ctx.spec.network)?
-            .with_redirects(self.ctx.spec.redirects)?;
+            .with_redirects(self.bounded_redirects())?;
         let limits =
             AcquisitionLimits::new(self.scrape.max_bytes_per_page, Duration::from_secs(5))?;
         match self
@@ -737,5 +793,54 @@ fn merge_or_push_item(items: &mut Vec<NewsItemInput>, candidate: NewsItemInput) 
         existing.extraction_state = candidate.extraction_state;
         return;
     }
-    items.push(candidate);
+    if items.len() < MAX_ITEMS_PER_SOURCE {
+        items.push(candidate);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_item(id: &str, url: &str, body: &str) -> NewsItemInput {
+        NewsItemInput {
+            item_id: id.to_owned(),
+            identity_kind: NewsItemIdentityKind::PublisherGuid,
+            guid: Some(id.to_owned()),
+            canonical_url: Some(url.to_owned()),
+            title: Some(id.to_owned()),
+            author: None,
+            rights: None,
+            published_ms: Some(1_000),
+            updated_ms: None,
+            language_hint: Some("en".to_owned()),
+            extraction_state: NewsExtractionState::Full,
+            summary_text: "sum".to_owned(),
+            body_text: body.to_owned(),
+        }
+    }
+
+    #[test]
+    fn merge_or_push_item_caps_at_max_items_while_allowing_url_merges() {
+        let mut items: Vec<NewsItemInput> = (0..MAX_ITEMS_PER_SOURCE)
+            .map(|i| {
+                sample_item(
+                    &format!("id-{i}"),
+                    &format!("https://out.invalid/{i}"),
+                    "feed summary",
+                )
+            })
+            .collect();
+        merge_or_push_item(
+            &mut items,
+            sample_item("extra", "https://out.invalid/9999", "extra body"),
+        );
+        assert_eq!(items.len(), MAX_ITEMS_PER_SOURCE);
+        merge_or_push_item(
+            &mut items,
+            sample_item("dup", "https://out.invalid/0", "scraped full text"),
+        );
+        assert_eq!(items.len(), MAX_ITEMS_PER_SOURCE);
+        assert_eq!(items[0].body_text, "scraped full text");
+    }
 }

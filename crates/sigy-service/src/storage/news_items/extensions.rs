@@ -215,6 +215,11 @@ impl Store {
             };
         }
         let excerpt = resolve_literal_excerpt(&tx, spec)?;
+        let canonical_target_tag = spec
+            .translation_target
+            .as_deref()
+            .map(canonical_target)
+            .transpose()?;
         tx.execute(
             "INSERT INTO monitor_news_findings(
                 monitor_id, id, news_source_id, item_id, item_revision,
@@ -226,7 +231,7 @@ impl Store {
                 spec.source_id,
                 spec.item_id,
                 spec.item_revision,
-                spec.translation_target.as_deref().map(str::trim),
+                canonical_target_tag,
                 spec.translation_revision,
                 spec.matched_term.trim(),
                 excerpt,
@@ -345,11 +350,14 @@ fn validate_finding_spec(spec: &NewsFindingSpec, now_ms: i64) -> Result<()> {
 }
 
 fn finding_matches_spec(existing: &NewsFindingView, spec: &NewsFindingSpec) -> bool {
+    let spec_target = spec
+        .translation_target
+        .as_deref()
+        .and_then(|t| canonical_target(t).ok());
     existing.source_id == spec.source_id
         && existing.item_id == spec.item_id
         && existing.item_revision == spec.item_revision
-        && existing.translation_target.as_deref()
-            == spec.translation_target.as_deref().map(str::trim)
+        && existing.translation_target == spec_target
         && existing.translation_revision == spec.translation_revision
         && existing.matched_term == spec.matched_term.trim()
 }

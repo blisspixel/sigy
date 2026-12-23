@@ -1162,3 +1162,176 @@ async fn news_geotag_corroboration_place_anomaly_and_restore_roundtrip() -> Test
     );
     Ok(())
 }
+
+fn sample_scrape_spec(
+    id: &str,
+    origin: &str,
+    redirects: RedirectPolicy,
+) -> Result<NewsSourceSpec, Box<dyn std::error::Error>> {
+    Ok(NewsSourceSpec {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        mode: NewsMode::Scrape,
+        feed_url: None,
+        origin: origin.to_owned(),
+        language_hint: None,
+        network: NetworkScope::PinnedAddress {
+            address: "127.0.0.1".parse()?,
+        },
+        redirects,
+        poll_floor_ms: DEFAULT_POLL_FLOOR_MS,
+        coverage: NewsCoverageArea {
+            country_code: "US".to_owned(),
+            city: None,
+            lat_e5: None,
+            lon_e5: None,
+            radius_km: None,
+            geo_origin: NewsGeoOrigin::SourceDeclared,
+        },
+        scrape: Some(NewsScrapePolicy {
+            allowed_origin: origin.to_owned(),
+            listing_urls: vec![format!("{origin}/listing")],
+            article_url_prefix: None,
+            max_pages: 5,
+            max_bytes_per_page: 256 * 1024,
+            min_delay_ms: 5_000,
+        }),
+    })
+}
+
+async fn wait_source_condition(
+    dir: &std::path::Path,
+    source_id: &str,
+    timeout_secs: u64,
+    pred: impl Fn(&sigy_service::news::NewsSourceView) -> bool,
+) -> Result<sigy_service::news::NewsSourceView, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
+    while Instant::now() < deadline {
+        let snap = control::request(
+            dir,
+            Operation::News {
+                command: NewsOperation::ShowSource {
+                    id: source_id.to_owned(),
+                },
+            },
+        )
+        .await?;
+        if let Some(news) = &snap.news
+            && let Some(src) = &news.selected_source
+            && pred(src)
+        {
+            return Ok(src.clone());
+        }
+        sleep(Duration::from_millis(50)).await;
+    }
+    Err("timed out waiting for news source state".into())
+}
+
+#[tokio::test]
+async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestResult {
+    let srv = LoopbackNewsServer::start().await?;
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    srv.set("/robots.txt", "429 Too Many Requests", "text/plain", "");
+    srv.set(
+        "/sitemap.xml",
+        "200 OK",
+        "application/xml",
+        &format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
+               <url><loc>http://third-party.example/pwn</loc></url>\
+               <url><loc>{origin}.attacker.invalid/pwn</loc></url>\
+               <url><loc>{origin}/articles/local</loc></url>\
+             </urlset>"
+        ),
+    );
+    srv.set(
+        "/listing",
+        "200 OK",
+        "text/html",
+        "<html><body>No links</body></html>",
+    );
+    srv.set(
+        "/articles/local",
+        "200 OK",
+        "text/html",
+        "<html><head><title>Local</title></head><body><article><p>Local origin article body text.</p></article></body></html>",
+    );
+
+    let root = tempfile::tempdir()?;
+    let lib_dir = root.path().join("lib");
+    let (shutdown, task) = start_service(&lib_dir).await?;
+
+    let bad_redirects = control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::AddSource {
+                spec: Box::new(sample_scrape_spec(
+                    "bad-red",
+                    &origin,
+                    RedirectPolicy::Public,
+                )?),
+            },
+        },
+    )
+    .await;
+    assert!(bad_redirects.is_err());
+
+    control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::AddSource {
+                spec: Box::new(sample_scrape_spec(
+                    "safe-scrape",
+                    &origin,
+                    RedirectPolicy::Deny,
+                )?),
+            },
+        },
+    )
+    .await?;
+
+    control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: "safe-scrape".to_owned(),
+                force: true,
+            },
+        },
+    )
+    .await?;
+    let first =
+        wait_source_condition(&lib_dir, "safe-scrape", 8, |s| s.last_refresh_ms.is_some()).await?;
+    assert_eq!(first.health.pages_fetched, 0);
+    assert!(first.health.robots_skipped_count >= 1);
+    assert!(!srv.hits().iter().any(|h| h == "/listing"));
+
+    sleep(Duration::from_millis(5_100)).await;
+    srv.set(
+        "/robots.txt",
+        "200 OK",
+        "text/plain",
+        &format!("User-agent: *\nAllow: /\nSitemap: {origin}/sitemap.xml\n"),
+    );
+    control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: "safe-scrape".to_owned(),
+                force: true,
+            },
+        },
+    )
+    .await?;
+    let second =
+        wait_source_condition(&lib_dir, "safe-scrape", 20, |s| s.health.pages_fetched >= 3).await?;
+    assert!(second.health.articles_extracted >= 1);
+    let hits = srv.hits();
+    assert!(hits.iter().any(|h| h == "/articles/local"));
+    assert!(!hits.iter().any(|h| h.contains("pwn")));
+
+    let _ = shutdown.send(());
+    let _ = timeout(Duration::from_secs(5), task).await;
+    Ok(())
+}

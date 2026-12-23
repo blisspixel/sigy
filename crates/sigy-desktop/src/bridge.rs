@@ -208,14 +208,7 @@ async fn execute_command(
         | DesktopCommand::StartLocalService
         | DesktopCommand::RefreshDirectory { .. }
         | DesktopCommand::RefreshChanges => {
-            execute_lifecycle_and_refresh_command(
-                client,
-                command,
-                event_tx,
-                notify,
-                event_floor_tx,
-            )
-            .await;
+            execute_lifecycle_and_refresh_command(client, command, event_tx, notify).await;
         }
         DesktopCommand::StartStationListen { .. }
         | DesktopCommand::StopListen { .. }
@@ -614,11 +607,18 @@ async fn refresh_all(
             .await;
         }
         Err(err) => {
+            let reason = err.to_string();
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::ServiceEvents(sigy_client::EventUpdate::Disconnected(reason.clone())),
+            )
+            .await;
             emit(
                 event_tx,
                 notify,
                 BackendEvent::StationsFailed {
-                    message: err.to_string(),
+                    message: reason,
                     generation,
                 },
             )
@@ -875,7 +875,6 @@ async fn execute_lifecycle_and_refresh_command(
     command: DesktopCommand,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
-    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
     match command {
         DesktopCommand::InitLocalLibrary => {
@@ -885,7 +884,6 @@ async fn execute_lifecycle_and_refresh_command(
                 "Initialized local Sigy library.",
                 event_tx,
                 notify,
-                event_floor_tx,
             )
             .await;
         }
@@ -896,7 +894,6 @@ async fn execute_lifecycle_and_refresh_command(
                 "Started shared local sigy-service.",
                 event_tx,
                 notify,
-                event_floor_tx,
             )
             .await;
         }
@@ -1026,7 +1023,6 @@ async fn run_cli_lifecycle(
     success_notice: &str,
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
-    event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
     let dir = client.data_dir().to_path_buf();
     let outcome = tokio::task::spawn_blocking(move || invoke_sibling_sigy(&dir, args)).await;
@@ -1040,16 +1036,6 @@ async fn run_cli_lifecycle(
                     library_exists,
                     notice: success_notice.to_owned(),
                 },
-            )
-            .await;
-            refresh_all(
-                client,
-                StationFilter::default(),
-                false,
-                0,
-                event_tx,
-                notify,
-                event_floor_tx,
             )
             .await;
         }

@@ -346,6 +346,27 @@ fn backup_manifest_bounds_reject_excessive_media_or_catalog() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn backup_verify_refuses_symlinked_root_and_media_directory() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let original = populated(&root.path().join("library"))?;
+    let real_backup = root.path().join("real-backup");
+    backup(&original, &real_backup)?;
+    drop(original);
+
+    let root_link = root.path().join("backup-root-link");
+    std::os::unix::fs::symlink(&real_backup, &root_link)?;
+    assert!(matches!(verify(&root_link), Err(Error::InvalidInput(_))));
+
+    let media_target = root.path().join("external-media");
+    fs::create_dir(&media_target)?;
+    fs::remove_dir_all(real_backup.join("media"))?;
+    std::os::unix::fs::symlink(&media_target, real_backup.join("media"))?;
+    assert!(verify(&real_backup).is_err());
+    Ok(())
+}
+
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir(to)?;
     for entry in fs::read_dir(from)? {
