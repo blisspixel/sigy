@@ -1,6 +1,7 @@
 //! Typed async IPC client with generation-fenced bounded lanes and per-client playback isolation.
 
 use std::{
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -17,11 +18,12 @@ use sigy_service::{
         DirectoryOperation, DoctorReport, DvrOperation, EventBatch, ListenOperation, ListenView,
         MonitorOperation, MonitorPage, Operation, OrderedStationPage, PlaybackOperation,
         PlaybackView, RecognitionView, RecordingOperation, RecordingPage, ScheduleOperation,
-        SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage,
+        SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage, WorkerOperation,
     },
     discovery::{RefreshRequest, StationFilter},
     monitor::{BriefingPage, FindingPage, MonitorCoverage, MonitorMatches},
     recognition::TranscriptCuePage,
+    remote_tls::RemoteTlsClientConfig,
     sources::{NetworkScope, RedirectPolicy},
     storage::{
         discovery::RefreshStatus,
@@ -34,6 +36,7 @@ use sigy_service::{
         planner::{PlannerProfileView, TaskPlanView},
     },
     translation::TranslationPage,
+    worker_lease::{ExecutorClass, MemoStats, WorkerRegistration, WorkerSnapshot},
 };
 use tokio::sync::Semaphore;
 
@@ -42,7 +45,15 @@ use crate::{ClientId, ClientRole, EventStream, WorkspaceSummary};
 const CONTROL_LANE_PERMITS: usize = 4;
 const METADATA_LANE_PERMITS: usize = 4;
 
-/// Bounded multi-client IPC handle targeting one `sigy-service` data directory.
+/// Opt-in PQ-hybrid mTLS target for controlling a remote `sigy-service` instance.
+#[derive(Debug, Clone)]
+pub struct RemoteEndpoint {
+    pub addr: SocketAddr,
+    pub server_name: String,
+    pub tls: RemoteTlsClientConfig,
+}
+
+/// Bounded multi-client IPC handle targeting one `sigy-service` data directory or remote mTLS host.
 ///
 /// Separate semaphores fence control/playback mutations from metadata queries so a
 /// slow read cannot starve playback stop or client disconnect. Every connection loads
@@ -51,6 +62,7 @@ const METADATA_LANE_PERMITS: usize = 4;
 #[derive(Debug, Clone)]
 pub struct SigyClient {
     data_dir: PathBuf,
+    remote: Option<RemoteEndpoint>,
     client_id: ClientId,
     control_lane: Arc<Semaphore>,
     metadata_lane: Arc<Semaphore>,
@@ -63,6 +75,20 @@ impl SigyClient {
     pub fn new(data_dir: impl Into<PathBuf>, client_id: ClientId) -> Self {
         Self {
             data_dir: data_dir.into(),
+            remote: None,
+            client_id,
+            control_lane: Arc::new(Semaphore::new(CONTROL_LANE_PERMITS)),
+            metadata_lane: Arc::new(Semaphore::new(METADATA_LANE_PERMITS)),
+            generation: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    /// Construct a client targeting an authenticated remote PQ-hybrid mTLS `sigy-service`.
+    #[must_use]
+    pub fn connect_remote(remote: RemoteEndpoint, client_id: ClientId) -> Self {
+        Self {
+            data_dir: PathBuf::new(),
+            remote: Some(remote),
             client_id,
             control_lane: Arc::new(Semaphore::new(CONTROL_LANE_PERMITS)),
             metadata_lane: Arc::new(Semaphore::new(METADATA_LANE_PERMITS)),
@@ -76,6 +102,26 @@ impl SigyClient {
     /// Fails closed if OS randomness is unavailable.
     pub fn for_role(data_dir: impl Into<PathBuf>, role: ClientRole) -> Result<Self> {
         Ok(Self::new(data_dir, ClientId::generated(role)?))
+    }
+
+    /// Construct a remote mTLS client with a freshly generated role-tagged [`ClientId`].
+    ///
+    /// # Errors
+    /// Fails closed if OS randomness is unavailable.
+    pub fn remote_for_role(remote: RemoteEndpoint, role: ClientRole) -> Result<Self> {
+        Ok(Self::connect_remote(remote, ClientId::generated(role)?))
+    }
+
+    /// Whether this client connects over authenticated remote mTLS rather than local IPC.
+    #[must_use]
+    pub const fn is_remote(&self) -> bool {
+        self.remote.is_some()
+    }
+
+    /// Remote endpoint details when configured via [`SigyClient::connect_remote`].
+    #[must_use]
+    pub const fn remote_endpoint(&self) -> Option<&RemoteEndpoint> {
+        self.remote.as_ref()
     }
 
     /// Data directory hosting the target `sigy-service` local IPC endpoint.
@@ -104,6 +150,20 @@ impl SigyClient {
             .saturating_add(1)
     }
 
+    async fn request_transport(&self, operation: Operation) -> Result<Snapshot> {
+        if let Some(remote) = &self.remote {
+            Box::pin(control::remote::request_remote_snapshot(
+                remote.addr,
+                &remote.server_name,
+                &remote.tls,
+                operation,
+            ))
+            .await
+        } else {
+            Box::pin(control::request(&self.data_dir, operation)).await
+        }
+    }
+
     /// Execute one operation on the control/mutation lane.
     ///
     /// # Errors
@@ -114,7 +174,7 @@ impl SigyClient {
             .acquire()
             .await
             .map_err(|_| Error::ServiceStopped)?;
-        control::request(&self.data_dir, operation).await
+        self.request_transport(operation).await
     }
 
     /// Execute one read-only operation on the bounded metadata lane.
@@ -127,7 +187,7 @@ impl SigyClient {
             .acquire()
             .await
             .map_err(|_| Error::ServiceStopped)?;
-        control::request(&self.data_dir, operation).await
+        self.request_transport(operation).await
     }
 
     /// Fetch the current live service status snapshot.
@@ -1177,6 +1237,83 @@ impl SigyClient {
             .context_envelope
             .map(|boxed| *boxed)
             .ok_or(Error::Protocol("context envelope missing from response"))
+    }
+
+    /// Inspect worker registrations, lease occupancy, and bounded memo status (Wave 17).
+    ///
+    /// # Errors
+    /// Returns IPC, remote mTLS, or protocol errors if `worker` is missing.
+    pub async fn worker_status(&self) -> Result<WorkerSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Worker {
+                command: WorkerOperation::Status {},
+            })
+            .await?;
+        snapshot
+            .worker
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("worker snapshot missing from response"))
+    }
+
+    /// List registered local and remote execution workers (Wave 17).
+    ///
+    /// # Errors
+    /// Returns IPC, remote mTLS, or protocol errors if `worker` is missing.
+    pub async fn worker_list(&self) -> Result<Vec<WorkerRegistration>> {
+        let snapshot = self
+            .metadata_request(Operation::Worker {
+                command: WorkerOperation::List {},
+            })
+            .await?;
+        snapshot
+            .worker
+            .map(|boxed| boxed.workers)
+            .ok_or(Error::Protocol("worker snapshot missing from response"))
+    }
+
+    /// Register or deterministically replay one execution worker identity (Wave 17).
+    ///
+    /// # Errors
+    /// Returns validation, idempotency conflict, IPC, or mTLS errors.
+    pub async fn worker_register(
+        &self,
+        id: impl Into<String>,
+        executor_class: ExecutorClass,
+        device_label: impl Into<String>,
+        declared_profiles: Vec<String>,
+        max_concurrent_leases: u32,
+    ) -> Result<WorkerSnapshot> {
+        let snapshot = self
+            .control_request(Operation::Worker {
+                command: WorkerOperation::Register {
+                    id: id.into(),
+                    executor_class,
+                    device_label: device_label.into(),
+                    declared_profiles,
+                    max_concurrent_leases,
+                },
+            })
+            .await?;
+        snapshot
+            .worker
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("worker snapshot missing from response"))
+    }
+
+    /// Read bounded exact translation memoization statistics (Wave 17).
+    ///
+    /// # Errors
+    /// Returns IPC, remote mTLS, or protocol errors if `worker` is missing.
+    pub async fn worker_memo_stats(&self) -> Result<MemoStats> {
+        let snapshot = self
+            .metadata_request(Operation::Worker {
+                command: WorkerOperation::MemoStats {},
+            })
+            .await?;
+        snapshot
+            .worker
+            .map(|boxed| boxed.memo)
+            .ok_or(Error::Protocol("worker snapshot missing from response"))
     }
 
     /// Load a unified UI-independent workspace summary over the bounded metadata lane.

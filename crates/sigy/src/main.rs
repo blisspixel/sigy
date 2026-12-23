@@ -42,6 +42,7 @@ mod sources;
 mod style;
 mod task;
 mod update;
+mod worker;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -174,6 +175,11 @@ enum Command {
     Service {
         #[command(subcommand)]
         command: service::ServiceCommand,
+    },
+    /// Inspect and manage remote workers and memo.
+    Worker {
+        #[command(subcommand)]
+        command: worker::WorkerCommand,
     },
     /// Initialize and inspect local durable storage.
     Library {
@@ -412,6 +418,8 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
         } else if let Command::Claim { command } = &cli.command {
             command.operation()?
         } else if let Command::Task { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Worker { command } = &cli.command {
             command.operation()?
         } else if let Command::Provider { command } = &cli.command {
             command.operation()
@@ -735,6 +743,8 @@ fn render_library_snapshot(
         monitor::render_topic_projection(stdout, topic)?;
     } else if let Some(context) = &view.context_envelope {
         monitor::render_context_envelope(stdout, context)?;
+    } else if let Some(worker_view) = &view.worker {
+        worker::render(stdout, worker_view)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {
@@ -1009,6 +1019,11 @@ fn main() -> ExitCode {
         }
         if let Command::Report { command } = &cli.command
             && report::execute_offline(command, cli.json)?
+        {
+            return Ok(());
+        }
+        if let Command::Worker { command } = &cli.command
+            && worker::execute_offline(command, cli.json)?
         {
             return Ok(());
         }

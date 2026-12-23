@@ -29,6 +29,7 @@ pub mod sandbox;
 mod spec;
 mod stage;
 mod translate;
+pub mod translate_batch;
 
 #[cfg(test)]
 mod tests;

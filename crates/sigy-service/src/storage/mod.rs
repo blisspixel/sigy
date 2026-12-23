@@ -23,6 +23,7 @@ pub use clicks::ClickStatus;
 pub(crate) mod analysis;
 pub(crate) mod analysis_jobs;
 mod archive;
+pub mod backend_conformance;
 pub(crate) mod backup;
 pub(crate) mod briefings;
 pub(crate) mod claims;
@@ -39,6 +40,7 @@ pub(crate) mod job_pool;
 pub mod knowledge;
 pub mod lexical_projection;
 pub mod media_store;
+pub mod memo;
 pub(crate) mod monitors;
 pub(crate) mod providers;
 pub mod publication_log;
@@ -55,8 +57,9 @@ mod widen;
 #[cfg(test)]
 mod widen_tests;
 pub(crate) mod withdrawals;
+pub mod worker_leases;
 
-pub const SCHEMA_VERSION: u32 = 62;
+pub const SCHEMA_VERSION: u32 = 63;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -158,6 +161,7 @@ impl Store {
         store.audit_media_stores()?;
         store.audit_lexical_projection()?;
         store.audit_knowledge_memory()?;
+        store.audit_worker_leases_and_memo()?;
         Ok(store)
     }
 
@@ -402,6 +406,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=61).contains(&version) {
         knowledge::migrate_062(transaction)?;
+    }
+    if (0..=62).contains(&version) {
+        worker_leases::migrate_063(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,

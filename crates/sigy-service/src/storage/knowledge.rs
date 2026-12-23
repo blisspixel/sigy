@@ -49,6 +49,7 @@ pub(super) fn migrate_062(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v62 -> v61 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_062_for_tests(connection: &Connection) -> Result<()> {
+    crate::storage::worker_leases::revert_063_for_tests(connection)?;
     let tables = [
         "topic_projection_meta",
         "topic_projection_edges",

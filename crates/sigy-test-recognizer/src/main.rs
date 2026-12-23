@@ -200,6 +200,39 @@ fn plan(mode: &str, arguments: &[String]) -> Result<u8, Box<dyn std::error::Erro
     Ok(0)
 }
 
+fn extract_ordinal(raw: &str) -> u32 {
+    let Some(idx) = raw.find("\"ordinal\":") else {
+        return 0;
+    };
+    let rest = raw[idx + "\"ordinal\":".len()..].trim_start();
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().unwrap_or(0)
+}
+
+/// Stand-in for a per-job pipe translator (`translator-batch-<mode>`): reads JSON lines on stdin.
+fn translate_batch(mode: &str) -> Result<u8, Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let raw = line?;
+        if raw.trim().is_empty() {
+            continue;
+        }
+        let ordinal = extract_ordinal(&raw);
+        match mode {
+            "ok" => {
+                writeln!(stdout, "{{\"ordinal\":{ordinal},\"text\":\"EN batch\"}}")?;
+                stdout.flush()?;
+            }
+            "hang" => std::thread::sleep(Duration::from_secs(600)),
+            "fail" => return Ok(3),
+            _ => return Ok(8),
+        }
+    }
+    Ok(0)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.iter().any(|argument| argument == "--grandchild") {
@@ -213,6 +246,12 @@ fn main() -> ExitCode {
                 .map(|stem| stem.to_string_lossy().into_owned())
         })
         .unwrap_or_default();
+    if let Some(mode) = stem.strip_prefix("translator-batch-") {
+        return match translate_batch(mode) {
+            Ok(code) => ExitCode::from(code),
+            Err(_) => ExitCode::from(7),
+        };
+    }
     if let Some(mode) = stem.strip_prefix("translator-") {
         return match translate(mode, &arguments) {
             Ok(code) => ExitCode::from(code),

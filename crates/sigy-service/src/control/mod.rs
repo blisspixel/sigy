@@ -16,6 +16,7 @@ mod playback;
 mod playlist;
 mod podcast;
 mod provider;
+pub mod remote;
 mod retained;
 mod schedule;
 mod server;
@@ -72,11 +73,11 @@ pub use retained::{
     RetainedReadView,
 };
 pub use schedule::{ScheduleOccurrenceView, ScheduleOperation, SchedulePage, ScheduleRuleView};
-pub use server::{request, run};
+pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 66;
+pub const PROTOCOL_VERSION: u32 = 67;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -207,6 +208,10 @@ pub enum Operation {
     Knowledge {
         command: KnowledgeOperation,
     },
+    /// Inspect or manage registered workers, lease reaping, and bounded translation memoization (schema v63, Wave 17).
+    Worker {
+        command: WorkerOperation,
+    },
 }
 
 /// Temporal topic projection and frozen task-context operations (IPC v66, Wave 16C).
@@ -263,6 +268,29 @@ pub enum StorageOperation {
     },
 }
 
+/// Fenced worker registration, lease reaping, and bounded translation memo operations (IPC v67, Wave 17).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkerOperation {
+    Status {},
+    List {},
+    Register {
+        id: String,
+        executor_class: crate::worker_lease::ExecutorClass,
+        device_label: String,
+        #[serde(default)]
+        declared_profiles: Vec<String>,
+        max_concurrent_leases: u32,
+    },
+    SetState {
+        id: String,
+        state: crate::worker_lease::WorkerState,
+    },
+    ReapExpired {},
+    MemoStats {},
+    MemoClear {},
+}
+
 impl std::fmt::Debug for Operation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self {
@@ -293,6 +321,7 @@ impl std::fmt::Debug for Operation {
             Self::Changes { .. } => "changes",
             Self::Storage { .. } => "storage",
             Self::Knowledge { .. } => "knowledge",
+            Self::Worker { .. } => "worker",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -425,6 +454,9 @@ pub struct Snapshot {
     /// Immutable versioned frozen task context envelope (KM-03, IPC v66).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_envelope: Option<Box<crate::knowledge::FrozenContextEnvelope>>,
+    /// Worker registry, lease occupancy, and bounded translation memo view (Wave 17, IPC v67).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<Box<crate::worker_lease::WorkerSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,6 +560,7 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         }
         Operation::Storage { command } => return apply_storage(store, command),
         Operation::Knowledge { command } => return apply_knowledge(store, command),
+        Operation::Worker { command } => return apply_worker(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -553,24 +586,7 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
             None
         }
         Operation::Dvr { command } => {
-            match command {
-                DvrOperation::Status {} => (),
-                DvrOperation::Configure {
-                    quota_bytes,
-                    minimum_free_bytes,
-                    retention_days,
-                    decoder,
-                } => store.configure_dvr(
-                    quota_bytes,
-                    minimum_free_bytes,
-                    retention_days,
-                    &decoder,
-                )?,
-                DvrOperation::Prune {} => {
-                    return Err(Error::InvalidInput("pruning requires library ownership"));
-                }
-            }
-            dvr_status = Some(store.dvr_status()?);
+            dvr_status = Some(apply_dvr(store, command)?);
             None
         }
         Operation::SetBudget { scope, limit_usd } => {
@@ -604,6 +620,22 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
     view.dvr = dvr_status;
     view.recording_metadata = recording_metadata;
     Ok(view)
+}
+
+fn apply_dvr(store: &mut Store, command: DvrOperation) -> Result<crate::storage::dvr::DvrStatus> {
+    match command {
+        DvrOperation::Status {} => (),
+        DvrOperation::Configure {
+            quota_bytes,
+            minimum_free_bytes,
+            retention_days,
+            decoder,
+        } => store.configure_dvr(quota_bytes, minimum_free_bytes, retention_days, &decoder)?,
+        DvrOperation::Prune {} => {
+            return Err(Error::InvalidInput("pruning requires library ownership"));
+        }
+    }
+    store.dvr_status()
 }
 
 fn apply_storage(store: &mut Store, command: StorageOperation) -> Result<Snapshot> {
@@ -694,6 +726,41 @@ fn apply_knowledge(store: &mut Store, command: KnowledgeOperation) -> Result<Sna
             Ok(view)
         }
     }
+}
+
+fn apply_worker(store: &mut Store, command: WorkerOperation) -> Result<Snapshot> {
+    match command {
+        WorkerOperation::Status {} | WorkerOperation::List {} | WorkerOperation::MemoStats {} => {}
+        WorkerOperation::Register {
+            id,
+            executor_class,
+            device_label,
+            declared_profiles,
+            max_concurrent_leases,
+        } => {
+            let _ = store.register_worker(
+                &id,
+                executor_class,
+                &device_label,
+                &declared_profiles,
+                max_concurrent_leases,
+                Store::clock_ms()?,
+            )?;
+        }
+        WorkerOperation::SetState { id, state } => {
+            let _ = store.set_worker_state(&id, state, Store::clock_ms()?)?;
+        }
+        WorkerOperation::ReapExpired {} => {
+            let _ = store.reap_expired_leases(Store::clock_ms()?)?;
+        }
+        WorkerOperation::MemoClear {} => {
+            let _ = store.clear_translation_memo()?;
+        }
+    }
+    let summary = store.worker_status_summary()?;
+    let mut view = snapshot(store)?;
+    view.worker = Some(Box::new(summary));
+    Ok(view)
 }
 
 fn apply_register_source(
@@ -811,6 +878,7 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         projection: None,
         topic_projection: None,
         context_envelope: None,
+        worker: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

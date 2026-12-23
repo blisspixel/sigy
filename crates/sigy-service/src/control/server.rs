@@ -1,20 +1,24 @@
-use std::{future::Future, path::Path, time::Duration};
+use std::{future::Future, net::SocketAddr, path::Path, sync::Arc, time::Duration};
 
 use interprocess::local_socket::tokio::prelude::*;
 use tokio::{
+    net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinSet,
     time::timeout,
 };
+use tokio_rustls::TlsAcceptor;
 
 use super::{
     Failure, MAX_CLIENTS, MAX_REQUEST_BYTES, MAX_RESPONSE_BYTES, Operation, PROTOCOL_VERSION,
     REQUEST_TIMEOUT, Request, Response, Snapshot,
     actor::{self, Message},
     endpoint::{self, Endpoint},
-    frame,
+    frame, remote,
 };
-use crate::{Error, Result, library::Library, local_stream::LocalStream};
+use crate::{Error, Result, library::Library, local_stream::LocalStream, remote_tls};
+
+type RemoteListenerState = (TcpListener, Arc<TlsAcceptor>, bool);
 
 /// Serves until a stop operation or caller shutdown signal. Client exit does
 /// not own this lifetime. Library ownership remains held through final cleanup.
@@ -24,16 +28,41 @@ pub async fn run(library: Library, shutdown: impl Future<Output = ()>) -> Result
     serve(library, shutdown, REQUEST_TIMEOUT).await
 }
 
-/// `deadline` bounds each whole client exchange, including the wait for its close.
 async fn serve(
-    mut library: Library,
+    library: Library,
     shutdown: impl Future<Output = ()>,
     deadline: Duration,
 ) -> Result<()> {
-    // The actor may fail. Retain ownership until endpoint cleanup even if its
-    // catalog connection has already unwound.
-    let _ownership = library.hold_ownership();
-    let directory = endpoint::directory(library.directory())?;
+    serve_with_remote(library, shutdown, deadline, None).await
+}
+
+/// Serves both local IPC and an opt-in PQ-hybrid mTLS remote TCP control listener.
+///
+/// # Errors
+/// Returns TLS config, TCP bind, endpoint, recovery, or catalog-thread errors.
+pub async fn run_with_remote(
+    library: Library,
+    remote_bind: SocketAddr,
+    tls: remote_tls::RemoteTlsServerConfig,
+    bound_tx: Option<oneshot::Sender<SocketAddr>>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    let acceptor = Arc::new(remote_tls::build_server_acceptor(&tls)?);
+    let tcp = TcpListener::bind(remote_bind).await?;
+    let local_addr = tcp.local_addr()?;
+    if let Some(tx) = bound_tx {
+        let _ = tx.send(local_addr);
+    }
+    serve_with_remote(
+        library,
+        shutdown,
+        REQUEST_TIMEOUT,
+        Some((tcp, acceptor, tls.require_pq_hybrid)),
+    )
+    .await
+}
+
+fn recover_catalog(library: &mut Library) -> Result<()> {
     while library.store_mut().recover_submitted()? != 0 {}
     while library.store_mut().recover_captures()? != 0 {}
     library.store_mut().recover_directory_refreshes()?;
@@ -52,7 +81,31 @@ async fn serve(
     if !library.store().native_completion_unproven()? {
         crate::recognizer::clear_scratch(library.directory())?;
     }
-    crate::recordings::recover_deletions(&mut library)?;
+    crate::recordings::recover_deletions(library)
+}
+
+async fn accept_remote_or_pending(listener: Option<&TcpListener>) -> std::io::Result<TcpStream> {
+    match listener {
+        Some(tcp) => {
+            let (stream, _) = tcp.accept().await?;
+            Ok(stream)
+        }
+        None => std::future::pending().await,
+    }
+}
+
+/// `deadline` bounds each whole client exchange, including the wait for its close.
+async fn serve_with_remote(
+    mut library: Library,
+    shutdown: impl Future<Output = ()>,
+    deadline: Duration,
+    remote_listener: Option<RemoteListenerState>,
+) -> Result<()> {
+    // The actor may fail. Retain ownership until endpoint cleanup even if its
+    // catalog connection has already unwound.
+    let _ownership = library.hold_ownership();
+    let directory = endpoint::directory(library.directory())?;
+    recover_catalog(&mut library)?;
     let endpoint = Endpoint::new()?;
     let listener = endpoint.listen(&directory)?;
     let publication = endpoint.publish(&directory)?;
@@ -61,8 +114,6 @@ async fn serve(
     let mut clients = JoinSet::new();
     let mut retention_tick = tokio::time::interval(std::time::Duration::from_secs(60));
     retention_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    // Local due checks for recording schedules and a saved directory page.
-    // The directory fetch starts only when that page's slot is due.
     let mut schedule_tick = tokio::time::interval(std::time::Duration::from_secs(1));
     schedule_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     tokio::pin!(shutdown);
@@ -85,9 +136,6 @@ async fn serve(
                         let event_notify = event_notify.clone();
                         let stop_rx = stopped.clone();
                         clients.spawn(async move {
-                            // Per-client faults are isolated. An accepted operation
-                            // remains owned by the catalog even after this deadline.
-                            // Expiry drops the stream here, with no detached owner.
                             let _ = timeout(
                                 deadline,
                                 handle(stream, catalog, event_notify, stop_rx),
@@ -98,9 +146,40 @@ async fn serve(
                     Err(error) => break Err(error.into()),
                 }
             }
+            accepted_remote = accept_remote_or_pending(
+                remote_listener.as_ref().map(|(tcp, _, _)| tcp),
+            ), if remote_listener.is_some() && clients.len() < MAX_CLIENTS => {
+                match accepted_remote {
+                    Ok(tcp_stream) => {
+                        if let Some((_, acceptor, require_pq_hybrid)) = &remote_listener {
+                            let acceptor = Arc::clone(acceptor);
+                            let require_pq = *require_pq_hybrid;
+                            let catalog = catalog.clone();
+                            let event_notify = event_notify.clone();
+                            let stop_rx = stopped.clone();
+                            clients.spawn(async move {
+                                let _ = timeout(
+                                    deadline,
+                                    remote::handle_connection(
+                                        tcp_stream,
+                                        acceptor,
+                                        require_pq,
+                                        catalog,
+                                        event_notify,
+                                        stop_rx,
+                                    ),
+                                )
+                                .await;
+                            });
+                        }
+                    }
+                    Err(error) => break Err(error.into()),
+                }
+            }
         }
     };
     drop(listener);
+    drop(remote_listener);
     // Every handler has a fixed deadline. Drain replies before dropping the actor.
     while clients.join_next().await.is_some() {}
     drop(publication);
@@ -113,15 +192,13 @@ async fn serve(
     result
 }
 
-async fn handle(
-    mut stream: LocalStream,
-    catalog: mpsc::Sender<Message>,
-    event_notify: broadcast::Sender<u64>,
-    mut stopping: watch::Receiver<bool>,
-) -> Result<()> {
-    endpoint::verify_peer(stream.get())?;
-    let request: Request = frame::read(&mut stream, MAX_REQUEST_BYTES).await?;
-    let response = if request.version == PROTOCOL_VERSION {
+pub(super) async fn dispatch_request(
+    request: Request,
+    catalog: &mpsc::Sender<Message>,
+    event_notify: &broadcast::Sender<u64>,
+    stopping: &mut watch::Receiver<bool>,
+) -> Result<Response> {
+    if request.version == PROTOCOL_VERSION {
         match request.operation {
             Operation::Events {
                 since_cursor,
@@ -130,27 +207,38 @@ async fn handle(
                 wait_ms,
             } => {
                 handle_events(
-                    &catalog,
-                    &event_notify,
-                    &mut stopping,
+                    catalog,
+                    event_notify,
+                    stopping,
                     since_cursor,
                     expected_epoch,
                     max_events,
                     wait_ms,
                 )
-                .await?
+                .await
             }
-            operation => send_actor(&catalog, operation).await?,
+            operation => send_actor(catalog, operation).await,
         }
     } else {
-        Response {
+        Ok(Response {
             version: PROTOCOL_VERSION,
             result: Err(Failure {
                 code: "protocol_version".into(),
                 message: "unsupported control protocol version".into(),
             }),
-        }
-    };
+        })
+    }
+}
+
+async fn handle(
+    mut stream: LocalStream,
+    catalog: mpsc::Sender<Message>,
+    event_notify: broadcast::Sender<u64>,
+    mut stopping: watch::Receiver<bool>,
+) -> Result<()> {
+    endpoint::verify_peer(stream.get())?;
+    let request: Request = frame::read(&mut stream, MAX_REQUEST_BYTES).await?;
+    let response = dispatch_request(request, &catalog, &event_notify, &mut stopping).await?;
     frame::write(&mut stream, &response, MAX_RESPONSE_BYTES).await?;
     // Close after the client has read the response and closed its end, within
     // the caller's deadline. Older clients also close after their response.

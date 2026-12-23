@@ -22,6 +22,21 @@ pub enum ServiceCommand {
     Run {
         #[arg(long, hide = true)]
         background: bool,
+        /// Opt-in TCP bind address for PQ-hybrid mTLS remote control (`X25519MLKEM768` + TLS 1.3).
+        #[arg(long, requires_all = ["tls_cert", "tls_key", "tls_client_ca"])]
+        remote_bind: Option<std::net::SocketAddr>,
+        /// PEM or DER server certificate chain for `--remote-bind`.
+        #[arg(long, requires = "remote_bind")]
+        tls_cert: Option<PathBuf>,
+        /// PEM or DER server private key for `--remote-bind`.
+        #[arg(long, requires = "remote_bind")]
+        tls_key: Option<PathBuf>,
+        /// PEM or DER client CA trust anchors for mandatory mTLS authentication.
+        #[arg(long, requires = "remote_bind")]
+        tls_client_ca: Option<PathBuf>,
+        /// Allow classical X25519 fallback when a peer lacks RFC 10024 `X25519MLKEM768`.
+        #[arg(long, requires = "remote_bind")]
+        allow_classical_tls: bool,
     },
     /// Start a detached per-user process and wait for a successful connection.
     Start,
@@ -106,7 +121,10 @@ pub fn detach_if_requested(command: &super::Command) -> Result<()> {
     if matches!(
         command,
         super::Command::Service {
-            command: ServiceCommand::Run { background: true }
+            command: ServiceCommand::Run {
+                background: true,
+                ..
+            }
         }
     ) {
         rustix::process::setsid()?;
@@ -116,9 +134,34 @@ pub fn detach_if_requested(command: &super::Command) -> Result<()> {
 
 pub async fn execute(directory: &Path, command: &ServiceCommand) -> Result<Option<Snapshot>> {
     match command {
-        ServiceCommand::Run { .. } => {
+        ServiceCommand::Run {
+            background: _,
+            remote_bind,
+            tls_cert,
+            tls_key,
+            tls_client_ca,
+            allow_classical_tls,
+        } => {
             let library = Library::open(directory, false)?;
-            control::run(library, shutdown_signal()).await?;
+            if let Some(addr) = remote_bind {
+                let (Some(cert), Some(key), Some(ca)) =
+                    (tls_cert.clone(), tls_key.clone(), tls_client_ca.clone())
+                else {
+                    return Err(
+                        "mTLS remote listener requires --tls-cert, --tls-key, and --tls-client-ca"
+                            .into(),
+                    );
+                };
+                let tls = sigy_service::remote_tls::RemoteTlsServerConfig {
+                    cert_chain_path: cert,
+                    private_key_path: key,
+                    client_ca_path: ca,
+                    require_pq_hybrid: !*allow_classical_tls,
+                };
+                control::run_with_remote(library, *addr, tls, None, shutdown_signal()).await?;
+            } else {
+                control::run(library, shutdown_signal()).await?;
+            }
             Ok(None)
         }
         ServiceCommand::Start => start(directory).await.map(Some),

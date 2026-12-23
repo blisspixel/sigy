@@ -1426,6 +1426,12 @@ mod tests {
                 sigy_service::control::KnowledgeOperation::TopicProjection { .. }
                     | sigy_service::control::KnowledgeOperation::ShowContext { .. }
             ),
+            Operation::Worker { command } => !matches!(
+                command,
+                sigy_service::control::WorkerOperation::Status {}
+                    | sigy_service::control::WorkerOperation::List {}
+                    | sigy_service::control::WorkerOperation::MemoStats {}
+            ),
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }
