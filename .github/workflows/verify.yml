@@ -151,6 +151,11 @@ jobs:
           cargo test --locked -p sigy-service --lib storage::anomaly -- --test-threads=2
           cargo test --locked -p sigy-service --test news_sources -- --test-threads=2
           cargo test --locked -p sigy-service --test music_and_signals -- --test-threads=2
+          cargo test --locked -p sigy-service --lib workbench:: -- --test-threads=2
+          cargo test --locked -p sigy-service --lib crypto:: -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::workbench -- --test-threads=2
+          cargo test --locked -p sigy-service --lib storage::crypto -- --test-threads=2
+          cargo test --locked -p sigy-service --test workbench_and_crypto -- --test-threads=2
           cargo test --locked -p sigy-service --lib control::playback -- --test-threads=2
           cargo test --locked -p sigy-service --lib lifecycle -- --test-threads=2
           cargo test --locked -p sigy-service --lib recordings::audio::meter -- --test-threads=2

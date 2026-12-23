@@ -1854,6 +1854,70 @@ impl SigyClient {
             .ok_or(Error::Protocol("anomaly snapshot missing from response"))
     }
 
+    /// Run any Stage 11 offline workbench operation through typed IPC v70.
+    ///
+    /// # Errors
+    /// Returns validation, isolation, IPC, or protocol errors.
+    pub async fn workbench_request(
+        &self,
+        command: sigy_service::control::WorkbenchOperation,
+    ) -> Result<sigy_service::workbench::WorkbenchSnapshot> {
+        let snapshot = self
+            .control_request(Operation::Workbench { command })
+            .await?;
+        snapshot
+            .workbench
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("workbench snapshot missing from response"))
+    }
+
+    /// List built-in offline Stage 11 learning lessons without side effects.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn workbench_lessons(&self) -> Result<sigy_service::workbench::WorkbenchSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Workbench {
+                command: sigy_service::control::WorkbenchOperation::ListLessons {},
+            })
+            .await?;
+        snapshot
+            .workbench
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("workbench snapshot missing from response"))
+    }
+
+    /// Run any Stage 12 modern/PQC demonstration crypto operation (zero secret material returned).
+    ///
+    /// # Errors
+    /// Returns cryptographic, nonce-reuse, validation, IPC, or protocol errors.
+    pub async fn crypto_request(
+        &self,
+        command: sigy_service::control::CryptoOperation,
+    ) -> Result<sigy_service::crypto::CryptoSnapshot> {
+        let snapshot = self.control_request(Operation::Crypto { command }).await?;
+        snapshot
+            .crypto
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("crypto snapshot missing from response"))
+    }
+
+    /// List finalized AEAD/PQC profiles alongside fail-closed research trackers.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn crypto_profiles(&self) -> Result<sigy_service::crypto::CryptoSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Crypto {
+                command: sigy_service::control::CryptoOperation::ListProfiles {},
+            })
+            .await?;
+        snapshot
+            .crypto
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("crypto snapshot missing from response"))
+    }
+
     async fn playback_single(&self, command: PlaybackOperation) -> Result<PlaybackView> {
         let snapshot = self
             .control_request(Operation::Playback { command })

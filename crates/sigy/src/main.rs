@@ -18,6 +18,7 @@ mod backup;
 mod changes;
 mod claim;
 mod copy;
+mod crypto;
 #[cfg(target_os = "linux")]
 mod delegation;
 mod diagnostics;
@@ -46,6 +47,7 @@ mod sources;
 mod style;
 mod task;
 mod update;
+mod workbench;
 mod worker;
 
 #[derive(Debug, Parser)]
@@ -204,6 +206,16 @@ enum Command {
     Signal {
         #[command(subcommand)]
         command: signal::SignalCommand,
+    },
+    /// Offline Morse, Enigma, and learning workbench.
+    Workbench {
+        #[command(subcommand)]
+        command: workbench::WorkbenchCommand,
+    },
+    /// Offline AEAD and post-quantum crypto demos.
+    Crypto {
+        #[command(subcommand)]
+        command: crypto::CryptoCommand,
     },
     /// Initialize and inspect local durable storage.
     Library {
@@ -452,6 +464,10 @@ fn build_operation(cli: &Cli) -> Result<Operation, Box<dyn std::error::Error>> {
         } else if let Command::Music { command } = &cli.command {
             command.operation()?
         } else if let Command::Signal { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Workbench { command } = &cli.command {
+            command.operation()?
+        } else if let Command::Crypto { command } = &cli.command {
             command.operation()?
         } else if let Command::Provider { command } = &cli.command {
             command.operation()
@@ -785,6 +801,10 @@ fn render_library_snapshot(
         music::render(stdout, music_snap)?;
     } else if let Some(signal_snap) = &view.signal {
         signal::render(stdout, signal_snap)?;
+    } else if let Some(wb_snap) = &view.workbench {
+        workbench::render(stdout, wb_snap)?;
+    } else if let Some(crypto_snap) = &view.crypto {
+        crypto::render(stdout, crypto_snap)?;
     } else if let Some(comparison) = &view.revision_comparison {
         analysis::render_revision_comparison(stdout, comparison)?;
     } else if let Some(dependencies) = &view.revision_dependencies {

@@ -367,3 +367,64 @@ fn news_mcp_tools_are_read_only_and_refuse_mutations_and_anomaly() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn workbench_and_crypto_mcp_stay_strictly_read_only() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("library");
+    let init = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("--json")
+        .args(["library", "init"])
+        .output()?;
+    assert!(init.status.success());
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    for req in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"workbench_lessons","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"crypto_algorithms","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"workbench_reveal","arguments":{"challenge_id":"c1","attempt_id":"a1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workbench_challenge_create","arguments":{"id":"c1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"crypto_demo_keygen","arguments":{"id":"k1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"crypto_aead_open","arguments":{"envelope_id":"e1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"crypto_sign_demo","arguments":{"key_id":"k1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"crypto_profiles","arguments":{}}}"#,
+    ] {
+        stdin.write_all(req.as_bytes())?;
+        stdin.write_all(b"\n")?;
+    }
+    stdin.flush()?;
+    drop(stdin);
+    let replies = BufReader::new(stdout)
+        .lines()
+        .collect::<Result<Vec<_>, _>>()?;
+    let status = child.wait()?;
+    assert!(status.success());
+    assert_eq!(replies.len(), 8);
+
+    for ok_reply in &replies[..2] {
+        let parsed: serde_json::Value = serde_json::from_str(ok_reply)?;
+        assert_eq!(parsed["result"]["isError"], false, "{parsed}");
+    }
+    for reply in &replies[2..] {
+        let refused: serde_json::Value = serde_json::from_str(reply)?;
+        assert_eq!(refused["result"]["isError"], true);
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or("err")?
+                .contains("unknown tool")
+        );
+    }
+    Ok(())
+}

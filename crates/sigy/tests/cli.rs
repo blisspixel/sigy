@@ -1551,3 +1551,320 @@ fn signal_cli_roundtrip() -> TestResult {
 
     run_signal_analytics_cli(&lib_dir)
 }
+
+fn run_workbench_challenge_cli(lib_dir: &std::path::Path) -> TestResult {
+    let create = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "workbench",
+                "challenge-create",
+                "ch-cli",
+                "WETTERVORHERSAGE",
+                "--crib",
+                "WETTER",
+                "--variant",
+                "enigma_i",
+                "--reflector",
+                "ukw_b",
+                "--rotors",
+                "I,II,III",
+                "--rings",
+                "AAA",
+                "--window",
+                "ABA",
+            ]),
+    )?;
+    assert!(create.status.success());
+
+    let listed = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "workbench", "challenges", "--limit", "10"]),
+    )?;
+    assert!(listed.status.success());
+    assert!(
+        !String::from_utf8_lossy(&listed.stdout).contains("WETTERVORHERSAGE"),
+        "public challenge list leaked withheld plaintext"
+    );
+
+    let attempt = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "workbench",
+                "attempt",
+                "ch-cli",
+                "att-cli",
+                "--budget",
+                "200",
+            ]),
+    )?;
+    assert!(attempt.status.success());
+
+    let reveal = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "workbench", "reveal", "ch-cli", "att-cli"]),
+    )?;
+    assert!(reveal.status.success());
+    let rev_doc: serde_json::Value = serde_json::from_slice(&reveal.stdout)?;
+    assert_eq!(rev_doc["workbench"]["reveal"]["plaintext_matched"], true);
+    Ok(())
+}
+
+#[test]
+fn workbench_cli_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    for args in [
+        vec!["--json", "workbench", "lessons"],
+        vec!["--json", "workbench", "guidance"],
+        vec![
+            "--json",
+            "workbench",
+            "set-guidance",
+            "DE",
+            "--region",
+            "BW",
+        ],
+        vec![
+            "--json",
+            "workbench",
+            "morse-encode",
+            "CQ DE SIGY",
+            "--wpm",
+            "20",
+        ],
+        vec![
+            "--json",
+            "workbench",
+            "morse-decode",
+            "--events",
+            "m:180,g:60,m:60,g:60,m:180,g:60,m:60",
+            "--wpm",
+            "20",
+        ],
+        vec![
+            "--json",
+            "workbench",
+            "enigma-trace",
+            "AAAAAA",
+            "--variant",
+            "enigma_i",
+            "--reflector",
+            "ukw_b",
+            "--rotors",
+            "III,II,I",
+            "--rings",
+            "AAA",
+            "--window",
+            "ADO",
+        ],
+    ] {
+        let out = common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(args),
+        )?;
+        assert!(out.status.success());
+    }
+
+    run_workbench_challenge_cli(&lib_dir)
+}
+
+fn verify_crypto_pqc_cli(lib_dir: &std::path::Path) -> TestResult {
+    let kem = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "crypto",
+                "keygen",
+                "k-hyb",
+                "--profile",
+                "x25519-ml-kem-768-hkdf-sha256-aes-256-gcm-siv",
+            ]),
+    )?;
+    assert!(kem.status.success());
+
+    let kem_seal = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "crypto",
+                "kem-seal",
+                "env-hyb",
+                "--key",
+                "k-hyb",
+                "--aad",
+                "hyb",
+                "--text",
+                "secret pq payload",
+            ]),
+    )?;
+    assert!(kem_seal.status.success());
+
+    let open_ok = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "crypto", "open", "env-hyb"]),
+    )?;
+    assert!(open_ok.status.success());
+    let open_doc: serde_json::Value = serde_json::from_slice(&open_ok.stdout)?;
+    assert_eq!(
+        open_doc["crypto"]["opened"]["plaintext_utf8"],
+        "secret pq payload"
+    );
+
+    let open_bad = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "crypto", "open", "env-hyb", "--aad", "wrong"]),
+    )?;
+    assert!(!open_bad.status.success());
+
+    verify_crypto_sign_cli(lib_dir)
+}
+
+fn verify_crypto_sign_cli(lib_dir: &std::path::Path) -> TestResult {
+    let dsa = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "crypto",
+                "keygen",
+                "k-dsa",
+                "--profile",
+                "ml-dsa-65",
+            ]),
+    )?;
+    assert!(dsa.status.success());
+    let signed = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args(["--json", "crypto", "sign", "k-dsa", "--text", "signed note"]),
+    )?;
+    assert!(signed.status.success());
+    let sign_doc: serde_json::Value = serde_json::from_slice(&signed.stdout)?;
+    let sig_hex = sign_doc["crypto"]["signed"]["signature_hex"]
+        .as_str()
+        .ok_or("signature_hex missing")?;
+
+    let ver_ok = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "crypto",
+                "verify",
+                "k-dsa",
+                "--sig-hex",
+                sig_hex,
+                "--text",
+                "signed note",
+            ]),
+    )?;
+    assert!(ver_ok.status.success());
+    Ok(())
+}
+
+#[test]
+fn crypto_cli_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let seal_help = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy")).args(["crypto", "seal", "--help"]),
+    )?;
+    let help_txt = String::from_utf8_lossy(&seal_help.stdout);
+    assert!(!help_txt.contains("secret-key") && !help_txt.contains("private-key"));
+
+    let bad_hqc = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "crypto",
+                "keygen",
+                "bad",
+                "--profile",
+                "hqc-draft",
+            ]),
+    )?;
+    assert!(!bad_hqc.status.success());
+
+    for args in [
+        vec!["--json", "crypto", "profiles"],
+        vec![
+            "--json",
+            "crypto",
+            "keygen",
+            "k-siv",
+            "--profile",
+            "aes-256-gcm-siv",
+        ],
+        vec!["--json", "crypto", "keys", "--limit", "10"],
+        vec![
+            "--json",
+            "crypto",
+            "seal",
+            "env-1",
+            "--key",
+            "k-siv",
+            "--aad",
+            "stage12",
+            "--text",
+            "hello pqc",
+        ],
+        vec!["--json", "crypto", "open", "env-1"],
+    ] {
+        let out = common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(args),
+        )?;
+        assert!(out.status.success());
+    }
+
+    verify_crypto_pqc_cli(&lib_dir)
+}

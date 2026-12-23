@@ -557,6 +557,38 @@ sigy --data-dir PATH_TO_LIBRARY signal rfi-check [--on-label on-source] --on-fre
 
 Stage 10 RF, SDR, and `LoRa` workbench operations fail closed on any non-receive mode (such as `transmit` or `tx`). `signal bands` lists five receive-only reference profiles (CB, AM, FM, HF, and `LoRa` ISM RX) without authorizing hardware tuning or emission. `signal import` preserves uncalibrated `relative`, `dbfs`, or physical-unit calibration (`--physical-unit` required when `--calibration physical`), explicit dropped-sample counts, and `metadata_complete` flags (`false` when IQ sample rate, center frequency, or duration is omitted). `signal waterfall` renders a bounded ASCII grid (`max 256x256`) using exact integer `i128` scaling with explicit units and axis labels. `signal lora-inspect` parses bounded receive-only `LoRa` frames (`<= 256` bytes), keeping RF occupancy detection distinct from MAC header identity (`dev_addr` and `fcnt` alone never verify cryptographic identity). `signal rfi-check` compares ON-source and OFF-source cadence samples against interference baselines cleanly (`LikelyTerrestrialRfi`, `Inconclusive`, or `CandidateRequiresFollowUp`). `signal_list` exposes stored artifact summaries read-only over MCP. See [Decision 0149](decisions/0149-news-integration-music-and-receive-only-signals.md).
 
+## Workbench
+
+```text
+sigy --data-dir PATH_TO_LIBRARY workbench morse-encode "CQ DE SIGY" [--wpm 20]
+sigy --data-dir PATH_TO_LIBRARY workbench morse-decode --events "m:180,g:60,m:60,g:60,m:180,g:60,m:60" [--wpm 20]
+sigy --data-dir PATH_TO_LIBRARY workbench enigma-trace AAAAAA --variant enigma_i|enigma_m3|enigma_m4 --reflector ukw_b --rotors III,II,I --rings AAA --window ADO [--plugs AM,FI]
+sigy --data-dir PATH_TO_LIBRARY workbench challenge-create CHALLENGE_ID PLAINTEXT --crib CRIB [--crib CRIB2] --variant enigma_i --reflector ukw_b --rotors I,II,III --rings AAA --window ABA [--plugs AM,FI]
+sigy --data-dir PATH_TO_LIBRARY workbench challenges [--limit 25]
+sigy --data-dir PATH_TO_LIBRARY workbench attempt CHALLENGE_ID ATTEMPT_ID [--budget 128]
+sigy --data-dir PATH_TO_LIBRARY workbench reveal CHALLENGE_ID ATTEMPT_ID
+sigy --data-dir PATH_TO_LIBRARY workbench lessons
+sigy --data-dir PATH_TO_LIBRARY workbench guidance
+sigy --data-dir PATH_TO_LIBRARY workbench set-guidance COUNTRY_CODE [--region CODE]
+```
+
+Stage 11 workbench commands run offline with zero network, RF, or paid dispatch. `morse-encode` and `morse-decode` apply ITU-R M.1677-1 timing at `5..=60` WPM and surface ambiguous marks or gaps explicitly as `?` with uncertainty counters. `enigma-trace` implements Enigma I, Naval M3, and 4-rotor Naval M4 (`Beta`/`Gamma` stationary Greek wheels with `ukw_b_thin`/`ukw_c_thin`) including middle-rotor double-stepping and dual notches. `challenge-create` stores withheld solutions in a separate catalog table unreachable by `challenges` and bounded `attempt` (`1..=17576` candidate start windows) searches until explicit `reveal`. `lessons` lists six built-in offline exercises, and `guidance` defaults to `US` without IP or GPS inference (`set-guidance` edits local setup reminders without conferring legal or radio authority). See [Decision 0150](decisions/0150-workbench-morse-enigma-and-modern-pqc-crypto.md).
+
+## Crypto
+
+```text
+sigy --data-dir PATH_TO_LIBRARY crypto profiles
+sigy --data-dir PATH_TO_LIBRARY crypto keygen KEY_ID --profile aes-256-gcm-siv|aes-256-gcm|chacha20-poly1305|ml-kem-768|ml-kem-1024|x25519-ml-kem-768-hkdf-sha256-aes-256-gcm-siv|ed25519|ml-dsa-65|ml-dsa-87|slh-dsa-sha2-128f|slh-dsa-sha2-128s
+sigy --data-dir PATH_TO_LIBRARY crypto keys [--limit 25]
+sigy --data-dir PATH_TO_LIBRARY crypto seal ENVELOPE_ID --key KEY_ID [--nonce-hex HEX24] [--aad TEXT | --aad-hex HEX] (--text TEXT | --hex HEX)
+sigy --data-dir PATH_TO_LIBRARY crypto kem-seal ENVELOPE_ID --key KEY_ID [--aad TEXT | --aad-hex HEX] (--text TEXT | --hex HEX)
+sigy --data-dir PATH_TO_LIBRARY crypto open ENVELOPE_ID [--aad TEXT | --aad-hex HEX]
+sigy --data-dir PATH_TO_LIBRARY crypto sign KEY_ID (--text TEXT | --hex HEX)
+sigy --data-dir PATH_TO_LIBRARY crypto verify KEY_ID --sig-hex HEX (--text TEXT | --hex HEX)
+```
+
+Stage 12 commands demonstrate modern AEAD and NIST FIPS 203/204/205 post-quantum primitives backed by `aws-lc-rs` and `slh-dsa` using catalog-isolated demonstration keys (`--key` handles only; no CLI flag accepts raw secret key bytes and `keys` exposes only public bytes and SHA-256 fingerprints). `crypto profiles` separates finalized operational algorithms from fail-closed `ResearchTrackerOnly` entries (`hqc-draft`, `fn-dsa-fips206-draft`, and `nist-ir-8610-round3` citing the July 2026 `HAWK` withdrawal), which `keygen` refuses. `aes-256-gcm` and `chacha20-poly1305` persist used nonces per key across restarts and refuse nonce reuse, whereas `aes-256-gcm-siv` permits deterministic reuse. `open` verifies tags, AAD, and hybrid `X25519 + ML-KEM-768` encapsulations atomically before releasing plaintext, and `slh-dsa-sha2-128f` provides fast interactive signing alongside the compact `slh-dsa-sha2-128s` signing profile used in `sigy-release-sig-v1`. See [Decision 0150](decisions/0150-workbench-morse-enigma-and-modern-pqc-crypto.md).
+
 ## Tasks
 
 ```text
@@ -813,7 +845,7 @@ sigy --data-dir PATH_TO_LIBRARY panel stop
 
 ## Agents
 
-`sigy mcp` speaks MCP 2026-07-28 on stdio. The portable package is `agent-plugin/`, in the Agent Plugins 1.0.0 layout. The server library is the `--data-dir` from startup. A tool cannot point at another directory, change a budget, or run a shell command. Discovery tools include read-only `radio_places` (offline GeoNames lookup) and radius slots on `radio_search`. Catalog inspection tools `news_list`, `news_items`, `news_show`, `news_translations`, `music_summary`, and `signal_list` read stored catalog entries only and never add sources, fetch feeds, transmit, access monitor findings/briefings, or access the opt-in anomaly lens. Analysis tools let an agent queue local recognition and translation with profiles you configured (accepting optional canonical `target` tags on `analysis_translate`, `analysis_translation`, and `analysis_search`), then read the results; no tool adds a profile or a paid provider. `analysis_search` reads stored text across the library with the same bounds as `analysis search` and publishes nothing. Monitor tools read monitors, coverage and matches and record proposals as `model`; no tool creates or revises a monitor. Source maintenance mutations, local task planner mutations, and diagnostics mutations stay off MCP. See [agent plugin](decisions/0021-agent-plugin.md).
+`sigy mcp` speaks MCP 2026-07-28 on stdio. The portable package is `agent-plugin/`, in the Agent Plugins 1.0.0 layout. The server library is the `--data-dir` from startup. A tool cannot point at another directory, change a budget, or run a shell command. Discovery tools include read-only `radio_places` (offline GeoNames lookup) and radius slots on `radio_search`. Catalog inspection tools `news_list`, `news_items`, `news_show`, `news_translations`, `music_summary`, `signal_list`, `workbench_lessons`, and `crypto_algorithms` read stored catalog entries or built-in offline definitions only and never add sources, fetch feeds, transmit, generate or expose crypto keys, reveal withheld challenge answers, modify guidance, access monitor findings/briefings, or access the opt-in anomaly lens. Analysis tools let an agent queue local recognition and translation with profiles you configured (accepting optional canonical `target` tags on `analysis_translate`, `analysis_translation`, and `analysis_search`), then read the results; no tool adds a profile or a paid provider. `analysis_search` reads stored text across the library with the same bounds as `analysis search` and publishes nothing. Monitor tools read monitors, coverage and matches and record proposals as `model`; no tool creates or revises a monitor. Source maintenance mutations, local task planner mutations, and diagnostics mutations stay off MCP. See [agent plugin](decisions/0021-agent-plugin.md).
 
 `listen_file` accepts an optional bounded `request` replay ID. `listen_reader_show` and `listen_reader_list` inspect its durable receipts without new work. No reader-stop tool is added; the existing library and finite tool-process limits remain in force.
 
@@ -829,7 +861,7 @@ From the repository root, `cargo verify` checks native-source hashes, formatting
 
 ## Lawful use
 
-The planned cipher learning tools start with offline, self-generated messages. Country and state/province guidance during setup is planned with US guidance as the initial default, editable and stored locally. The current CLI has no jurisdiction setup or cipher commands. A location choice or acknowledgment cannot authorize an operation. Historical exercises and modern supplied-key cryptography have separate boundaries in the [workbench plan](planning/08-signal-extensions-and-workbench.md).
+`sigy workbench` runs offline with self-generated exercises, classical historical Enigma traces, and an editable local setup reminder (`workbench set-guidance`, defaulting to `US`, never inferred from IP/GPS). `sigy crypto` runs isolated local demonstrations using generated handles rather than arbitrary external traffic keys. Choosing or acknowledging a region grants no legal, operational, network, or RF authority. Historical exercises and modern supplied-key cryptography keep separate boundaries in the [workbench plan](planning/08-signal-extensions-and-workbench.md) and [Decision 0150](decisions/0150-workbench-morse-enigma-and-modern-pqc-crypto.md).
 
 Sigy is intended for lawful listening, research, learning, and analysis of sources you are authorized to access. You are responsible for complying with the laws and permissions applicable to your location, equipment, and use, including rules governing reception, interception, recording, privacy, decryption, radio transmission, copyright, and redistribution. A signal being receivable or a stream being accessible does not by itself establish permission to record, decrypt, publish, or reuse it.
 

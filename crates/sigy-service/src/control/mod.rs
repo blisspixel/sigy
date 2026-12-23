@@ -22,6 +22,7 @@ mod schedule;
 mod server;
 mod source_maintenance;
 mod task;
+mod workbench_crypto;
 
 use serde::{Deserialize, Serialize};
 
@@ -77,9 +78,9 @@ pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 69;
+pub const PROTOCOL_VERSION: u32 = 70;
 pub const MAX_CLIENTS: usize = 32;
-pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -227,6 +228,14 @@ pub enum Operation {
     /// Stage 10 strictly receive-only typed signal artifacts and workbench tools (schema v65, Wave 18B).
     Signal {
         command: SignalOperation,
+    },
+    /// Stage 11 offline Morse, historical Enigma, challenges, guidance, and learning lessons (schema v66, Wave 18C).
+    Workbench {
+        command: WorkbenchOperation,
+    },
+    /// Stage 12 modern AEAD and post-quantum cryptography demonstrations (schema v66, Wave 18C).
+    Crypto {
+        command: CryptoOperation,
     },
 }
 
@@ -412,6 +421,88 @@ pub enum SignalOperation {
     },
 }
 
+/// Stage 11 offline Morse, Enigma, challenges, guidance, and learning operations (IPC v70, Wave 18C).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkbenchOperation {
+    MorseEncode {
+        text: String,
+        wpm: u16,
+    },
+    MorseDecode {
+        events: Vec<crate::workbench::MorseTimingEvent>,
+        wpm: u16,
+    },
+    EnigmaTrace {
+        config: crate::workbench::EnigmaConfig,
+        plaintext: String,
+    },
+    CreateChallenge {
+        spec: Box<crate::workbench::ChallengeSpec>,
+    },
+    ListChallenges {
+        limit: u32,
+    },
+    AttemptChallenge {
+        challenge_id: String,
+        attempt_id: String,
+        budget: u32,
+    },
+    RevealChallenge {
+        challenge_id: String,
+        attempt_id: String,
+    },
+    ListLessons {},
+    GetGuidance {},
+    SetGuidance {
+        country_code: String,
+        #[serde(default)]
+        region: Option<String>,
+    },
+}
+
+/// Stage 12 modern AEAD and post-quantum demonstration operations (IPC v70, Wave 18C).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CryptoOperation {
+    ListProfiles {},
+    DemoKeygen {
+        key_id: String,
+        algorithm: String,
+    },
+    ListKeys {
+        limit: u32,
+    },
+    AeadSeal {
+        envelope_id: String,
+        key_id: String,
+        #[serde(default)]
+        nonce_hex: Option<String>,
+        aad_hex: String,
+        plaintext_hex: String,
+    },
+    KemSeal {
+        envelope_id: String,
+        key_id: String,
+        aad_hex: String,
+        plaintext_hex: String,
+    },
+    OpenEnvelope {
+        envelope_id: String,
+        #[serde(default)]
+        aad_hex: Option<String>,
+    },
+    SignDemo {
+        key_id: String,
+        message_hex: String,
+    },
+    VerifyDemo {
+        key_id: String,
+        message_hex: String,
+        signature_hex: String,
+    },
+}
+
 /// Isolated opt-in anomaly lens operations (OFF by default, never coupled to claims; IPC v68).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -458,6 +549,8 @@ impl std::fmt::Debug for Operation {
             Self::Anomaly { .. } => "anomaly",
             Self::Music { .. } => "music",
             Self::Signal { .. } => "signal",
+            Self::Workbench { .. } => "workbench",
+            Self::Crypto { .. } => "crypto",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -605,6 +698,12 @@ pub struct Snapshot {
     /// Stage 10 strictly receive-only signal artifacts and workbench checks (Wave 18B, IPC v69).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signal: Option<Box<crate::signals::SignalSnapshot>>,
+    /// Stage 11 offline Morse, Enigma, challenges, guidance, and learning snapshot (Wave 18C, IPC v70).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<Box<crate::workbench::WorkbenchSnapshot>>,
+    /// Stage 12 modern AEAD and PQC cryptography snapshot without secrets (Wave 18C, IPC v70).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crypto: Option<Box<crate::crypto::CryptoSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -713,6 +812,10 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Anomaly { command } => return apply_anomaly(store, command),
         Operation::Music { command } => return apply_music(store, command),
         Operation::Signal { command } => return apply_signal(store, command),
+        Operation::Workbench { command } => {
+            return workbench_crypto::apply_workbench(store, command);
+        }
+        Operation::Crypto { command } => return workbench_crypto::apply_crypto(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -1228,6 +1331,8 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         anomaly: None,
         music: None,
         signal: None,
+        workbench: None,
+        crypto: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

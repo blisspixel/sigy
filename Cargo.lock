@@ -4117,6 +4117,7 @@ dependencies = [
 name = "sigy-service"
 version = "0.1.0-dev"
 dependencies = [
+ "aws-lc-rs",
  "flate2",
  "fs4",
  "getrandom 0.4.4",
@@ -4133,6 +4134,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sigy-core",
+ "slh-dsa",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

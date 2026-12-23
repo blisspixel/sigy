@@ -1426,7 +1426,77 @@ mod tests {
         )
     }
 
+    fn forbidden_stage_op(operation: &Operation) -> Option<bool> {
+        use sigy_service::control::{
+            AnomalyOperation, CryptoOperation, KnowledgeOperation, MusicOperation, NewsOperation,
+            SignalOperation, StorageOperation, WorkbenchOperation, WorkerOperation,
+        };
+        Some(match operation {
+            Operation::Storage { command } => !matches!(
+                command,
+                StorageOperation::Placement {} | StorageOperation::ProjectionStatus {}
+            ),
+            Operation::Knowledge { command } => !matches!(
+                command,
+                KnowledgeOperation::TopicProjection { .. } | KnowledgeOperation::ShowContext { .. }
+            ),
+            Operation::Worker { command } => !matches!(
+                command,
+                WorkerOperation::Status {}
+                    | WorkerOperation::List {}
+                    | WorkerOperation::MemoStats {}
+            ),
+            Operation::News { command } => !matches!(
+                command,
+                NewsOperation::ListSources {}
+                    | NewsOperation::ShowSource { .. }
+                    | NewsOperation::ListItems { .. }
+                    | NewsOperation::ShowItem { .. }
+                    | NewsOperation::MatchPassages { .. }
+                    | NewsOperation::ListTranslations { .. }
+                    | NewsOperation::ShowFinding { .. }
+                    | NewsOperation::ListFindings { .. }
+            ),
+            Operation::Music { command } => !matches!(
+                command,
+                MusicOperation::ListObservations { .. } | MusicOperation::WeeklyReport { .. }
+            ),
+            Operation::Signal { command } => !matches!(
+                command,
+                SignalOperation::ListArtifacts { .. }
+                    | SignalOperation::ShowArtifact { .. }
+                    | SignalOperation::ListBands {}
+                    | SignalOperation::InspectLoraFrame { .. }
+                    | SignalOperation::RenderWaterfall { .. }
+                    | SignalOperation::RfiCheck { .. }
+            ),
+            Operation::Anomaly { command } => !matches!(
+                command,
+                AnomalyOperation::Status {} | AnomalyOperation::List { .. }
+            ),
+            Operation::Workbench { command } => !matches!(
+                command,
+                WorkbenchOperation::MorseEncode { .. }
+                    | WorkbenchOperation::MorseDecode { .. }
+                    | WorkbenchOperation::EnigmaTrace { .. }
+                    | WorkbenchOperation::ListChallenges { .. }
+                    | WorkbenchOperation::ListLessons {}
+                    | WorkbenchOperation::GetGuidance {}
+            ),
+            Operation::Crypto { command } => !matches!(
+                command,
+                CryptoOperation::ListProfiles {}
+                    | CryptoOperation::ListKeys { .. }
+                    | CryptoOperation::VerifyDemo { .. }
+            ),
+            _ => return None,
+        })
+    }
+
     fn forbidden(operation: &Operation) -> bool {
+        if let Some(flag) = forbidden_stage_op(operation) {
+            return flag;
+        }
         match operation {
             Operation::Stop {}
             | Operation::Listen { .. }
@@ -1468,52 +1538,15 @@ mod tests {
                     | DirectoryOperation::SetFavorite { .. }
             ),
             Operation::Dvr { command } => !matches!(command, DvrOperation::Status {}),
-            Operation::Storage { command } => !matches!(
-                command,
-                sigy_service::control::StorageOperation::Placement {}
-                    | sigy_service::control::StorageOperation::ProjectionStatus {}
-            ),
-            Operation::Knowledge { command } => !matches!(
-                command,
-                sigy_service::control::KnowledgeOperation::TopicProjection { .. }
-                    | sigy_service::control::KnowledgeOperation::ShowContext { .. }
-            ),
-            Operation::Worker { command } => !matches!(
-                command,
-                sigy_service::control::WorkerOperation::Status {}
-                    | sigy_service::control::WorkerOperation::List {}
-                    | sigy_service::control::WorkerOperation::MemoStats {}
-            ),
-            Operation::News { command } => !matches!(
-                command,
-                sigy_service::control::NewsOperation::ListSources {}
-                    | sigy_service::control::NewsOperation::ShowSource { .. }
-                    | sigy_service::control::NewsOperation::ListItems { .. }
-                    | sigy_service::control::NewsOperation::ShowItem { .. }
-                    | sigy_service::control::NewsOperation::MatchPassages { .. }
-                    | sigy_service::control::NewsOperation::ListTranslations { .. }
-                    | sigy_service::control::NewsOperation::ShowFinding { .. }
-                    | sigy_service::control::NewsOperation::ListFindings { .. }
-            ),
-            Operation::Music { command } => !matches!(
-                command,
-                sigy_service::control::MusicOperation::ListObservations { .. }
-                    | sigy_service::control::MusicOperation::WeeklyReport { .. }
-            ),
-            Operation::Signal { command } => !matches!(
-                command,
-                sigy_service::control::SignalOperation::ListArtifacts { .. }
-                    | sigy_service::control::SignalOperation::ShowArtifact { .. }
-                    | sigy_service::control::SignalOperation::ListBands {}
-                    | sigy_service::control::SignalOperation::InspectLoraFrame { .. }
-                    | sigy_service::control::SignalOperation::RenderWaterfall { .. }
-                    | sigy_service::control::SignalOperation::RfiCheck { .. }
-            ),
-            Operation::Anomaly { command } => !matches!(
-                command,
-                sigy_service::control::AnomalyOperation::Status {}
-                    | sigy_service::control::AnomalyOperation::List { .. }
-            ),
+            Operation::Storage { .. }
+            | Operation::Knowledge { .. }
+            | Operation::Worker { .. }
+            | Operation::News { .. }
+            | Operation::Music { .. }
+            | Operation::Signal { .. }
+            | Operation::Anomaly { .. }
+            | Operation::Workbench { .. }
+            | Operation::Crypto { .. } => unreachable!("handled above"),
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }
