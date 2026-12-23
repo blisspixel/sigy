@@ -1,9 +1,37 @@
 //! Bounded metadata reads through the same destination and transport policy.
 
-use super::{AcquisitionLimits, HttpAcquirer};
+use super::{AcquisitionLimits, HttpAcquirer, OpenRequest};
 use crate::{Error, Result, sources::HttpSource};
 use std::{fmt, io::Read, time::Duration};
 use tokio::time::{Instant, timeout, timeout_at};
+
+/// Identifying User-Agent sent for bounded news feed, robots, sitemap, and page requests.
+pub const NEWS_USER_AGENT: &str = "sigy/0.1.0-dev (+https://github.com/blisspixel/sigy)";
+
+/// Outcome of a bounded conditional HTTP GET request (`If-None-Match` / `If-Modified-Since`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConditionalFetch {
+    Ok {
+        status: u16,
+        bytes: Vec<u8>,
+        final_url: reqwest::Url,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        content_type: Option<String>,
+        x_robots_tag: Option<String>,
+    },
+    NotModified {
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+    RateLimited {
+        status: u16,
+        retry_after_secs: Option<u64>,
+    },
+    HttpStatus {
+        status: u16,
+    },
+}
 
 /// One decoded feed body. Callers parse it and do not fetch URLs inside it.
 pub(crate) struct FeedDocument {
@@ -383,6 +411,131 @@ impl HttpAcquirer {
         .await
         .map_err(|_| Error::Acquisition("document deadline"))?
     }
+
+    /// Reads one conditional HTTP(S) document (`304`, `Retry-After`, `X-Robots-Tag`, gzip/deflate).
+    ///
+    /// # Errors
+    /// Fails closed on capacity, destination/redirect policy, decompression bombs, size caps, or deadline.
+    pub async fn conditional_document(
+        &self,
+        source: &HttpSource,
+        limits: AcquisitionLimits,
+        accept: &'static str,
+        if_none_match: Option<&str>,
+        if_modified_since: Option<&str>,
+    ) -> Result<ConditionalFetch> {
+        let _slot = self
+            .attempts
+            .try_acquire()
+            .map_err(|_| Error::Acquisition("capacity reached"))?;
+        let maximum = usize::try_from(limits.bytes)
+            .map_err(|_| Error::InvalidInput("conditional document byte ceiling"))?;
+        let deadline = Instant::now() + limits.duration;
+        let open_req = OpenRequest {
+            accept,
+            encoding: super::AcceptEncoding::Feed,
+            metadata: crate::sources::icy::MetadataPolicy::Off,
+            if_none_match,
+            if_modified_since,
+            user_agent: NEWS_USER_AGENT,
+            allow_non_200: true,
+        };
+        timeout_at(
+            deadline,
+            read_conditional_body(self, source, limits, maximum, deadline, &open_req),
+        )
+        .await
+        .map_err(|_| Error::Acquisition("conditional document deadline"))?
+    }
+}
+
+async fn read_conditional_body(
+    acquirer: &HttpAcquirer,
+    source: &HttpSource,
+    limits: AcquisitionLimits,
+    maximum: usize,
+    deadline: Instant,
+    open_req: &OpenRequest<'_>,
+) -> Result<ConditionalFetch> {
+    let (mut response, _) = acquirer
+        .open_with(source, limits, deadline, open_req)
+        .await?;
+    let status = response.status().as_u16();
+    let etag = header_string(response.headers(), reqwest::header::ETAG, 256);
+    let last_modified = header_string(response.headers(), reqwest::header::LAST_MODIFIED, 128);
+    if status == 304 {
+        return Ok(ConditionalFetch::NotModified {
+            etag,
+            last_modified,
+        });
+    }
+    if status == 429 || status == 503 {
+        let retry_after_secs = header_string(response.headers(), reqwest::header::RETRY_AFTER, 32)
+            .and_then(|v| crate::news::politeness::parse_retry_after_secs(&v));
+        return Ok(ConditionalFetch::RateLimited {
+            status,
+            retry_after_secs,
+        });
+    }
+    if status != 200 {
+        return Ok(ConditionalFetch::HttpStatus { status });
+    }
+    if response.headers().contains_key("icy-metaint") {
+        return Err(Error::Acquisition(
+            "interleaved ICY metadata is unsupported",
+        ));
+    }
+    let encoding = feed_encoding(response.headers())?;
+    let content_type = header_string(response.headers(), reqwest::header::CONTENT_TYPE, 256);
+    let x_robots_tag = header_string(
+        response.headers(),
+        reqwest::header::HeaderName::from_static("x-robots-tag"),
+        256,
+    );
+    if response
+        .content_length()
+        .is_some_and(|declared| declared > limits.bytes)
+    {
+        return Err(Error::Acquisition("conditional document size limit"));
+    }
+    let final_url = response.url().clone();
+    let mut wire = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|_| Error::Acquisition("conditional body interrupted"))?
+    {
+        if chunk.len() > maximum.saturating_sub(wire.len()) {
+            return Err(Error::Acquisition("conditional document size limit"));
+        }
+        wire.extend_from_slice(&chunk);
+    }
+    let bytes = if wire.is_empty() {
+        Vec::new()
+    } else {
+        decode_bounded(&wire, encoding, maximum)?
+    };
+    Ok(ConditionalFetch::Ok {
+        status,
+        bytes,
+        final_url,
+        etag,
+        last_modified,
+        content_type,
+        x_robots_tag,
+    })
+}
+
+fn header_string(
+    headers: &reqwest::header::HeaderMap,
+    name: reqwest::header::HeaderName,
+    max_len: usize,
+) -> Option<String> {
+    let raw = headers.get(name)?.to_str().ok()?.trim();
+    if raw.is_empty() || raw.len() > max_len || raw.chars().any(crate::sources::unsafe_display) {
+        return None;
+    }
+    Some(raw.to_owned())
 }
 
 async fn read_publisher_text(
@@ -534,16 +687,20 @@ fn text_content_type(headers: &reqwest::header::HeaderMap) -> Result<String> {
 }
 
 fn decode_feed(wire: &[u8], encoding: FeedEncoding) -> Result<Vec<u8>> {
+    decode_bounded(wire, encoding, MAX_FEED_DOCUMENT)
+}
+
+fn decode_bounded(wire: &[u8], encoding: FeedEncoding, max_bytes: usize) -> Result<Vec<u8>> {
     let document = match encoding {
         FeedEncoding::Identity => {
-            if wire.len() > MAX_FEED_DOCUMENT {
+            if wire.len() > max_bytes {
                 return Err(Error::Acquisition("feed size limit"));
             }
             wire.to_vec()
         }
         FeedEncoding::Gzip => {
             let mut decoder = flate2::bufread::GzDecoder::new(wire);
-            let document = inflate(&mut decoder, wire.len())?;
+            let document = inflate_bounded(&mut decoder, wire.len(), max_bytes)?;
             if !decoder.get_ref().is_empty() {
                 return Err(Error::Acquisition("feed compression is invalid"));
             }
@@ -551,23 +708,25 @@ fn decode_feed(wire: &[u8], encoding: FeedEncoding) -> Result<Vec<u8>> {
         }
         FeedEncoding::Deflate => {
             let mut decoder = flate2::bufread::ZlibDecoder::new(wire);
-            let document = inflate(&mut decoder, wire.len())?;
+            let document = inflate_bounded(&mut decoder, wire.len(), max_bytes)?;
             if !decoder.get_ref().is_empty() {
                 return Err(Error::Acquisition("feed compression is invalid"));
             }
             document
         }
     };
-    if document.is_empty() || document.len() > MAX_FEED_DOCUMENT {
+    if document.is_empty() || document.len() > max_bytes {
         return Err(Error::Acquisition("feed size limit"));
     }
     Ok(document)
 }
 
-fn inflate<R: Read>(mut decoder: R, compressed: usize) -> Result<Vec<u8>> {
-    let cap = compressed
-        .saturating_mul(MAX_FEED_EXPANSION)
-        .min(MAX_FEED_DOCUMENT);
+fn inflate_bounded<R: Read>(
+    mut decoder: R,
+    compressed: usize,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    let cap = compressed.saturating_mul(MAX_FEED_EXPANSION).min(max_bytes);
     if cap == 0 {
         return Err(Error::Acquisition("feed expansion limit"));
     }

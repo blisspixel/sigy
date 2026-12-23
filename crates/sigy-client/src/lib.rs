@@ -1,6 +1,6 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v67 exchanges (both local socket IPC and opt-in
+//! `sigy-client` owns typed IPC v68 exchanges (both local socket IPC and opt-in
 //! PQ-hybrid mTLS remote control), per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
@@ -26,12 +26,12 @@ pub use sigy_service::{
         ClaimRelation, ClaimSighting, ClaimStatus, ClaimTextRevision, ClaimTimeline, ClaimView,
     },
     control::{
-        AnalysisOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage, DoctorReport,
-        DoctorState, EVENT_RING_CAPACITY, EventBatch, KnowledgeOperation, ListenView,
-        MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION,
-        PlaybackView, RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage,
-        ScheduleRuleView, ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage,
-        StorageOperation, TaskPage, WorkerOperation,
+        AnalysisOperation, AnomalyOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage,
+        DoctorReport, DoctorState, EVENT_RING_CAPACITY, EventBatch, KnowledgeOperation, ListenView,
+        MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, NewsOperation, OrderedStationPage,
+        PROTOCOL_VERSION, PlaybackView, RecognitionView, RecordingPage, ScheduleOccurrenceView,
+        SchedulePage, ScheduleRuleView, ServiceEvent, ServiceEventKind, ServiceView, Snapshot,
+        SourcePage, StorageOperation, TaskPage, WorkerOperation,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::{RefreshRequest, StationFilter},
@@ -49,6 +49,11 @@ pub use sigy_service::{
         BriefingExport, BriefingMember, BriefingPage, FindingOriginal, FindingPage,
         MonitorCoverage, MonitorMatches, MonitorView, PassageMatch, SourceCoverage,
     },
+    news::{
+        NewsCoverageArea, NewsExtractionHealth, NewsExtractionState, NewsGeoOrigin,
+        NewsItemIdentityKind, NewsItemView, NewsMode, NewsScrapePolicy, NewsSnapshot,
+        NewsSourceSpec, NewsSourceView,
+    },
     recognition::{RecognitionCue, TranscriptCuePage, TranscriptSummary},
     recordings::audio::{
         DEFAULT_WINDOW_MS, FULL_SCALE_MILLI, MeterChannel, MeterFrame, MeterPublisher,
@@ -58,6 +63,7 @@ pub use sigy_service::{
     report_bundle::{BundleKind, ReportBundleManifest, VerifiedReportBundle},
     sources::{NetworkScope, RedirectPolicy},
     storage::{
+        anomaly::{AnomalyLensStatus, AnomalySignalView, AnomalySnapshot},
         discovery::RefreshStatus,
         dvr::{DvrStatus, Retention},
         lexical_projection::LexicalProjectionStatus,

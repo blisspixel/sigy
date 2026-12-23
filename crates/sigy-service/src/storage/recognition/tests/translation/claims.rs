@@ -1203,3 +1203,226 @@ fn a_v53_finding_sighting_keeps_its_evidence_and_status() -> TestResult {
     assert_eq!(holds, 0);
     Ok(())
 }
+
+struct StationCueSeed<'a> {
+    source_id: &'a str,
+    url: &'a str,
+    recording_id: &'a str,
+    analysis_id: &'a str,
+    asr_id: &'a str,
+    mt_id: &'a str,
+    english: &'a str,
+    now_ms: i64,
+}
+
+fn seed_station_cue(store: &mut Store, seed: &StationCueSeed<'_>) -> Result<()> {
+    use crate::sources::HttpHop;
+    use crate::storage::dvr::{Publication, Retention};
+    let source = HttpSource::new(seed.source_id, seed.url, NetworkScope::PublicInternet {})?;
+    let origin = source.origin();
+    store.register_source(seed.source_id, &source)?;
+    let job = store
+        .admit_recording(
+            seed.recording_id,
+            seed.source_id,
+            60,
+            600,
+            Retention::Temporary,
+            false,
+        )?
+        .ok_or(Error::StorageIntegrity)?;
+    store.publish_recording(
+        &job.version,
+        &Publication {
+            bytes: 100,
+            sha256: "a".repeat(64),
+            format: "wav",
+            decoded_microseconds: 1_000_000,
+            end_reason: "end_of_body",
+            http_route: vec![HttpHop {
+                origin,
+                peer: ([8, 8, 8, 8], 443).into(),
+                status: 200,
+            }],
+            observations: Vec::new(),
+            segments_sealed: false,
+            gap: None,
+        },
+    )?;
+    store.admit_analysis(seed.analysis_id, seed.recording_id, false, seed.now_ms)?;
+    store.publish_analysis(seed.analysis_id, 1)?;
+    let asr_work = store
+        .admit_local_asr(
+            &LocalAsrRequest {
+                id: seed.asr_id.to_owned(),
+                analysis_id: seed.analysis_id.to_owned(),
+                analysis_revision: 1,
+                profile: "synthetic-storage-fixture-v1".to_owned(),
+                profile_sha256: "b".repeat(64),
+                parent_revision: 0,
+            },
+            seed.now_ms + 1,
+        )?
+        .1
+        .ok_or(Error::StorageIntegrity)?;
+    store.finish_local_asr(
+        &asr_work,
+        &super::super::proof(&asr_work, seed.english),
+        seed.now_ms + 2,
+    )?;
+    let profile = super::profile()?;
+    let (mt_job, mt_work) = store.admit_translation(
+        &crate::translation::TranslationRequest {
+            id: seed.mt_id.to_owned(),
+            transcript_id: seed.analysis_id.to_owned(),
+            transcript_revision: 1,
+            profile: profile.id,
+            profile_sha256: profile.profile_sha256,
+            target: "en".to_owned(),
+        },
+        seed.now_ms + 3,
+    )?;
+    let outcome = TranslationOutcome::synthetic_fixture(
+        &mt_job,
+        TranslationResult::Succeeded(vec![super::translated(0, seed.english)]),
+    );
+    store.finish_translation(
+        &mt_work.ok_or(Error::StorageIntegrity)?,
+        &outcome,
+        seed.now_ms + 4,
+    )?;
+    Ok(())
+}
+
+fn setup_three_station_wire_claim(store: &mut Store) -> Result<()> {
+    let wire_report = "Hydrology engineers reported that heavy alpine snowmelt filled the northern \
+        valley reservoir throughout Thursday morning before spillway gates opened smoothly under \
+        scheduled supervision from regional water authorities across three rural townships today.";
+    let syndicated_copy = format!("{wire_report} Read full bulletin at localwire.");
+    let unrelated_report = "Municipal transit commissioners voted unanimously Tuesday evening to \
+        expand weekend bus corridors across eastern neighborhoods after budget hearings concluded \
+        with revised maintenance allocations and winter tire procurement guarantees.";
+
+    for seed in [
+        StationCueSeed {
+            source_id: "station:alpha",
+            url: "https://alpha.example/stream",
+            recording_id: "rec-a",
+            analysis_id: "ana-a",
+            asr_id: "asr-a",
+            mt_id: "mt-a",
+            english: wire_report,
+            now_ms: 100,
+        },
+        StationCueSeed {
+            source_id: "station:beta",
+            url: "https://beta.example/stream",
+            recording_id: "rec-b",
+            analysis_id: "ana-b",
+            asr_id: "asr-b",
+            mt_id: "mt-b",
+            english: &syndicated_copy,
+            now_ms: 200,
+        },
+        StationCueSeed {
+            source_id: "station:gamma",
+            url: "https://gamma.example/stream",
+            recording_id: "rec-c",
+            analysis_id: "ana-c",
+            asr_id: "asr-c",
+            mt_id: "mt-c",
+            english: unrelated_report,
+            now_ms: 300,
+        },
+    ] {
+        seed_station_cue(store, &seed)?;
+    }
+
+    store.create_claim(
+        "wire-claim",
+        "Reservoir spillway gates opened smoothly.",
+        400,
+    )?;
+    for (sighting, analysis_id, now) in [
+        ("see-a", "ana-a", 410),
+        ("see-b", "ana-b", 420),
+        ("see-c", "ana-c", 430),
+    ] {
+        store.add_passage(
+            PassageRequest {
+                claim: "wire-claim",
+                sighting,
+                transcript_id: analysis_id,
+                transcript_revision: 1,
+                translation_revision: 1,
+                cue_ordinal: 0,
+            },
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn multi_station_syndicated_carriers_group_while_independent_stays_unknown_and_correction_triggers_review()
+-> TestResult {
+    let directory = tempfile::tempdir()?;
+    let mut store = super::super::setup(&directory.path().join("catalog"), false)?;
+    store.add_translation_profile(&super::profile()?, 22)?;
+    setup_three_station_wire_claim(&mut store)?;
+
+    store.add_evidence(
+        EvidenceRequest {
+            claim: "wire-claim",
+            evidence: "ev-1",
+            sighting: "see-a",
+            kind: ClaimEvidenceKind::Supports,
+            note: "User linked syndicated broadcast citation.",
+            relation: Some(ClaimRelation::SharedPressRelease),
+        },
+        440,
+    )?;
+    store.set_claim_status(
+        StatusRequest {
+            claim: "wire-claim",
+            expected_revision: 0,
+            status: ClaimStatus::Corroborated,
+            evidence: "ev-1",
+        },
+        450,
+    )?;
+
+    let view = store.claim("wire-claim")?;
+    assert_eq!(view.carriers.len(), 3);
+    let alpha = view
+        .carriers
+        .iter()
+        .find(|c| c.source_revision == "station:alpha")
+        .ok_or("alpha carrier missing")?;
+    let beta = view
+        .carriers
+        .iter()
+        .find(|c| c.source_revision == "station:beta")
+        .ok_or("beta carrier missing")?;
+    let gamma = view
+        .carriers
+        .iter()
+        .find(|c| c.source_revision == "station:gamma")
+        .ok_or("gamma carrier missing")?;
+    assert!(alpha.repetition_group.starts_with("rep:"));
+    assert_eq!(alpha.repetition_group, beta.repetition_group);
+    assert_eq!(gamma.repetition_group, "unknown");
+    assert!(view.carriers.iter().all(|c| c.independence == "unknown"));
+
+    // A later transcript correction forces claim basis review.
+    store.correct_transcript("ana-a", 1, 0, "Corrected bulletin", 500)?;
+    let reviewed = store.claim("wire-claim")?;
+    assert_eq!(reviewed.basis.state, "review");
+    assert!(
+        reviewed
+            .basis
+            .reasons
+            .contains(&ClaimBasisReason::Correction)
+    );
+    Ok(())
+}

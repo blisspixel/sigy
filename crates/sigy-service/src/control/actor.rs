@@ -29,6 +29,7 @@ mod click;
 mod discovery;
 mod listen;
 mod monitor;
+mod news;
 mod planner;
 mod playlist;
 mod podcast;
@@ -93,6 +94,10 @@ pub(super) enum Message {
         id: String,
         result: Result<crate::storage::podcast_text::TextDocument>,
     },
+    NewsFinished {
+        source_id: String,
+        result: Result<crate::storage::news_items::NewsRefreshCommit>,
+    },
     Schedules,
     ListenReady {
         id: String,
@@ -153,6 +158,7 @@ struct Actor {
     click_worker: Option<Worker>,
     podcast_worker: Option<Worker>,
     text_worker: Option<Worker>,
+    news_worker: Option<Worker>,
     validation_worker: Option<Worker>,
     planner_worker: Option<(String, Worker)>,
     diagnostics: crate::diagnostics::DiagnosticSink,
@@ -213,6 +219,9 @@ impl Actor {
                     super::PodcastOperation::Refresh { .. }
                     | super::PodcastOperation::Download { .. }
                     | super::PodcastOperation::Text { .. },
+            }
+            | Operation::News {
+                command: super::NewsOperation::Refresh { .. },
             } => self.stage_network_operation(operation)?,
             Operation::Record { command }
                 if matches!(
@@ -316,6 +325,14 @@ impl Actor {
                 })
             }
             Operation::Podcast { command } => self.stage_podcast(command),
+            Operation::News {
+                command: super::NewsOperation::Refresh { id, force },
+            } => {
+                self.start_news_refresh(&id, force)?;
+                Ok(Operation::News {
+                    command: super::NewsOperation::ShowSource { id },
+                })
+            }
             other => Ok(other),
         }
     }
@@ -1083,6 +1100,9 @@ impl Actor {
         if let Some(worker) = &self.text_worker {
             worker.stop.send_replace(true);
         }
+        if let Some(worker) = &self.news_worker {
+            worker.stop.send_replace(true);
+        }
         if let Some(worker) = &self.validation_worker {
             worker.stop.send_replace(true);
         }
@@ -1106,6 +1126,7 @@ impl Actor {
             && self.click_worker.is_none()
             && self.podcast_worker.is_none()
             && self.text_worker.is_none()
+            && self.news_worker.is_none()
             && self.validation_worker.is_none()
             && self.planner_worker.is_none()
             && self.pool.is_empty()
@@ -1146,6 +1167,7 @@ pub(super) fn spawn(
         click_worker: None,
         podcast_worker: None,
         text_worker: None,
+        news_worker: None,
         validation_worker: None,
         planner_worker: None,
         diagnostics: crate::diagnostics::DiagnosticSink::new(diagnostics_dir),
@@ -1424,6 +1446,16 @@ fn dispatch_analysis_worker_event(actor: &mut Actor, message: Message) -> bool {
                 "plan",
             )
         }
+        Message::NewsFinished { source_id, result } => {
+            let ok = actor.finish_news_refresh(&source_id, result).is_ok();
+            emit_if_ok(
+                &mut actor.events,
+                ok,
+                ServiceEventKind::SourceChanged,
+                &source_id,
+                "news_refresh",
+            )
+        }
         _ => false,
     }
 }
@@ -1618,7 +1650,24 @@ fn mutation_event(
                 | super::DirectoryOperation::SetPolicy { id, .. }
                 | super::DirectoryOperation::ClearPolicy { id },
         } => Some((ServiceEventKind::DirectoryChanged, Some(id.clone()))),
+        Operation::News { command } => news_mutation_event(command),
         Operation::Stop {} => Some((ServiceEventKind::ServiceStopping, None)),
+        _ => None,
+    }
+}
+
+fn news_mutation_event(
+    command: &super::NewsOperation,
+) -> Option<(super::events::ServiceEventKind, Option<String>)> {
+    match command {
+        super::NewsOperation::AddSource { spec } => Some((
+            super::events::ServiceEventKind::SourceChanged,
+            Some(spec.id.clone()),
+        )),
+        super::NewsOperation::Refresh { id, .. } => Some((
+            super::events::ServiceEventKind::SourceChanged,
+            Some(id.clone()),
+        )),
         _ => None,
     }
 }
@@ -1853,6 +1902,56 @@ mod event_tests {
             },
             Operation::Worker {
                 command: super::super::WorkerOperation::MemoStats {},
+            },
+        ] {
+            assert_eq!(mutation_event(&op), None, "unexpected event for {op:?}");
+        }
+    }
+
+    #[test]
+    fn news_and_anomaly_operations_emit_expected_events() {
+        for op in [
+            Operation::News {
+                command: super::super::NewsOperation::ListSources {},
+            },
+            Operation::News {
+                command: super::super::NewsOperation::ShowSource { id: "n1".into() },
+            },
+            Operation::News {
+                command: super::super::NewsOperation::ListItems {
+                    source_id: None,
+                    limit: 10,
+                },
+            },
+            Operation::News {
+                command: super::super::NewsOperation::ShowItem {
+                    source_id: "n1".into(),
+                    item_id: "i1".into(),
+                    revision: None,
+                },
+            },
+            Operation::News {
+                command: super::super::NewsOperation::MatchPassages {
+                    term: "test".into(),
+                    limit: 10,
+                },
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::Status {},
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::Enable {},
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::Disable {},
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::List { limit: 10 },
+            },
+            Operation::Anomaly {
+                command: super::super::AnomalyOperation::Evaluate {
+                    keywords: vec!["k".into()],
+                },
             },
         ] {
             assert_eq!(mutation_event(&op), None, "unexpected event for {op:?}");

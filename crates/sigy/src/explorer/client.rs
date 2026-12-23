@@ -1432,6 +1432,19 @@ mod tests {
                     | sigy_service::control::WorkerOperation::List {}
                     | sigy_service::control::WorkerOperation::MemoStats {}
             ),
+            Operation::News { command } => !matches!(
+                command,
+                sigy_service::control::NewsOperation::ListSources {}
+                    | sigy_service::control::NewsOperation::ShowSource { .. }
+                    | sigy_service::control::NewsOperation::ListItems { .. }
+                    | sigy_service::control::NewsOperation::ShowItem { .. }
+                    | sigy_service::control::NewsOperation::MatchPassages { .. }
+            ),
+            Operation::Anomaly { command } => !matches!(
+                command,
+                sigy_service::control::AnomalyOperation::Status {}
+                    | sigy_service::control::AnomalyOperation::List { .. }
+            ),
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }

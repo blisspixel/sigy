@@ -66,6 +66,7 @@ pub(super) fn migrate_063(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v63 -> v62 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_063_for_tests(connection: &Connection) -> Result<()> {
+    crate::storage::news_items::revert_064_for_tests(connection)?;
     let tables = [
         "worker_registrations",
         "worker_leases",

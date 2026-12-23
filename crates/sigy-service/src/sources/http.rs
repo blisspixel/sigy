@@ -5,6 +5,7 @@ mod resolver;
 pub mod tls;
 
 pub(crate) use documents::PlaylistKind;
+pub use documents::{ConditionalFetch, NEWS_USER_AGENT};
 
 use std::{
     future::{Future, poll_fn},
@@ -44,6 +45,16 @@ const MAX_ATTEMPTS: usize = 2;
 pub(crate) enum AcceptEncoding {
     Identity,
     Feed,
+}
+
+pub(crate) struct OpenRequest<'a> {
+    pub accept: &'a str,
+    pub encoding: AcceptEncoding,
+    pub metadata: MetadataPolicy,
+    pub if_none_match: Option<&'a str>,
+    pub if_modified_since: Option<&'a str>,
+    pub user_agent: &'static str,
+    pub allow_non_200: bool,
 }
 
 impl AcceptEncoding {
@@ -339,13 +350,35 @@ impl HttpAcquirer {
         encoding: AcceptEncoding,
         metadata: MetadataPolicy,
     ) -> Result<(reqwest::Response, Vec<HttpHop>)> {
+        self.open_with(
+            source,
+            limits,
+            deadline,
+            &OpenRequest {
+                accept,
+                encoding,
+                metadata,
+                if_none_match: None,
+                if_modified_since: None,
+                user_agent: "Sigy/0.1",
+                allow_non_200: false,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn open_with(
+        &self,
+        source: &HttpSource,
+        limits: AcquisitionLimits,
+        deadline: Instant,
+        req: &OpenRequest<'_>,
+    ) -> Result<(reqwest::Response, Vec<HttpHop>)> {
         let mut current = source.clone();
         let mut visited = vec![current.url.clone()];
         let mut route = Vec::new();
         loop {
-            let response = self
-                .open_once(&current, limits, deadline, accept, encoding, metadata)
-                .await?;
+            let response = self.open_once(&current, limits, deadline, req).await?;
             route.push(HttpHop {
                 origin: current.origin(),
                 peer: response.remote_addr().ok_or(Error::DestinationDenied)?,
@@ -355,6 +388,9 @@ impl HttpAcquirer {
                 return Ok((response, route));
             }
             if !is_redirect(response.status().as_u16()) {
+                if req.allow_non_200 {
+                    return Ok((response, route));
+                }
                 if response.status().is_server_error() {
                     return Err(Error::Acquisition("upstream HTTP server failure"));
                 }
@@ -390,9 +426,7 @@ impl HttpAcquirer {
         source: &HttpSource,
         limits: AcquisitionLimits,
         deadline: Instant,
-        accept: &'static str,
-        encoding: AcceptEncoding,
-        metadata: MetadataPolicy,
+        req: &OpenRequest<'_>,
     ) -> Result<reqwest::Response> {
         // Platform verification can retrieve certificate-supplied AIA/OCSP URLs
         // outside the source policy. Use our explicit rustls configuration with
@@ -417,22 +451,27 @@ impl HttpAcquirer {
                 source.network,
                 self.dns.clone(),
             ))
-            .user_agent("Sigy/0.1")
+            .user_agent(req.user_agent)
             .build()
             .map_err(|_| Error::Acquisition("HTTP client initialization"))?;
-        let request = client
+        let mut builder = client
             .get(source.url.clone())
-            .header(header::ACCEPT, accept)
-            .header(header::ACCEPT_ENCODING, encoding.header())
+            .header(header::ACCEPT, req.accept)
+            .header(header::ACCEPT_ENCODING, req.encoding.header())
             .header(
                 "icy-metadata",
-                match metadata {
+                match req.metadata {
                     MetadataPolicy::Off => "0",
                     MetadataPolicy::Requested => "1",
                 },
-            )
-            .send();
-        let response = timeout_at(deadline, request)
+            );
+        if let Some(etag) = req.if_none_match {
+            builder = builder.header(header::IF_NONE_MATCH, etag);
+        }
+        if let Some(modified) = req.if_modified_since {
+            builder = builder.header(header::IF_MODIFIED_SINCE, modified);
+        }
+        let response = timeout_at(deadline, builder.send())
             .await
             .map_err(|_| Error::Acquisition("connection deadline reached"))?
             .map_err(|_| Error::Acquisition("connection or response headers"))?;
