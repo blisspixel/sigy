@@ -1,6 +1,6 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v68 exchanges (both local socket IPC and opt-in
+//! `sigy-client` owns typed IPC v69 exchanges (both local socket IPC and opt-in
 //! PQ-hybrid mTLS remote control), per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
@@ -28,10 +28,11 @@ pub use sigy_service::{
     control::{
         AnalysisOperation, AnomalyOperation, BudgetView, CaptureStatus, ClaimPage, DiagnosticsPage,
         DoctorReport, DoctorState, EVENT_RING_CAPACITY, EventBatch, KnowledgeOperation, ListenView,
-        MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, NewsOperation, OrderedStationPage,
-        PROTOCOL_VERSION, PlaybackView, RecognitionView, RecordingPage, ScheduleOccurrenceView,
-        SchedulePage, ScheduleRuleView, ServiceEvent, ServiceEventKind, ServiceView, Snapshot,
-        SourcePage, StorageOperation, TaskPage, WorkerOperation,
+        MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, MusicOperation, NewsOperation,
+        OrderedStationPage, PROTOCOL_VERSION, PlaybackView, RecognitionView, RecordingPage,
+        ScheduleOccurrenceView, SchedulePage, ScheduleRuleView, ServiceEvent, ServiceEventKind,
+        ServiceView, SignalOperation, Snapshot, SourcePage, StorageOperation, TaskPage,
+        WorkerOperation,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::{RefreshRequest, StationFilter},
@@ -49,10 +50,14 @@ pub use sigy_service::{
         BriefingExport, BriefingMember, BriefingPage, FindingOriginal, FindingPage,
         MonitorCoverage, MonitorMatches, MonitorView, PassageMatch, SourceCoverage,
     },
+    music::{
+        MusicAirplayWindowSpec, MusicObservationInput, MusicObservationView, MusicProvenance,
+        MusicRankingEntry, MusicSnapshot, MusicWeeklyReport,
+    },
     news::{
-        NewsCoverageArea, NewsExtractionHealth, NewsExtractionState, NewsGeoOrigin,
-        NewsItemIdentityKind, NewsItemView, NewsMode, NewsScrapePolicy, NewsSnapshot,
-        NewsSourceSpec, NewsSourceView,
+        NewsCoverageArea, NewsExtractionHealth, NewsExtractionState, NewsFindingSpec,
+        NewsFindingView, NewsGeoOrigin, NewsItemIdentityKind, NewsItemTranslationView,
+        NewsItemView, NewsMode, NewsScrapePolicy, NewsSnapshot, NewsSourceSpec, NewsSourceView,
     },
     recognition::{RecognitionCue, TranscriptCuePage, TranscriptSummary},
     recordings::audio::{
@@ -61,6 +66,11 @@ pub use sigy_service::{
     },
     remote_tls::{NegotiatedTlsInfo, REMOTE_CONTROL_ALPN, RemoteTlsClientConfig},
     report_bundle::{BundleKind, ReportBundleManifest, VerifiedReportBundle},
+    signals::{
+        BandPlanView, BandProfile, CalibrationState, LoraFrameSummary, NumericSampleFormat,
+        ReceiveMode, RfiCheckResult, RfiVerdict, SignalArtifactKind, SignalArtifactSpec,
+        SignalArtifactView, SignalCadenceSample, SignalSnapshot, TuningEpoch, WaterfallView,
+    },
     sources::{NetworkScope, RedirectPolicy},
     storage::{
         anomaly::{AnomalyLensStatus, AnomalySignalView, AnomalySnapshot},

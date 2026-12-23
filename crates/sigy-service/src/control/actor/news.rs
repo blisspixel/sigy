@@ -163,6 +163,71 @@ impl Actor {
             }
         }
     }
+
+    pub(super) fn start_news_translation(
+        &mut self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+        profile_id: &str,
+        target: &str,
+    ) -> Result<i64> {
+        if self.news_translation_worker.is_some() {
+            return Err(Error::InvalidInput("news translation already in progress"));
+        }
+        let target = crate::translation::canonical_target(target)?;
+        let item = self
+            .library
+            .store()
+            .show_news_item(source_id, item_id, revision)?;
+        let profile = self.library.store().translation_profile(profile_id)?;
+        if profile.identity().ok().as_deref() != Some(profile.profile_sha256.as_str()) {
+            return Err(Error::Analysis("profile-unavailable"));
+        }
+        if !profile.declares_target(&target) {
+            return Err(Error::InvalidInput(
+                "translation target not declared by profile",
+            ));
+        }
+        let item_rev = item.revision;
+        let msg_source = item.source_id.clone();
+        let msg_item = item.id.clone();
+        let task = crate::recognizer::translate::NewsTranslationTask {
+            directory: self.library.directory().to_path_buf(),
+            source_id: item.source_id,
+            item_id: item.id,
+            item_revision: item_rev,
+            profile,
+            target,
+            language: item.language_hint,
+            title: item.title,
+            summary_text: item.summary_text,
+            body_text: item.body_text,
+        };
+        self.news_translation_worker = Some(self.spawn_worker(
+            move |signal| crate::recognizer::translate::run_news_item(task, signal),
+            move |result| Message::NewsTranslationFinished {
+                source_id: msg_source,
+                item_id: msg_item,
+                result,
+            },
+        )?);
+        Ok(item_rev)
+    }
+
+    pub(super) fn finish_news_translation(
+        &mut self,
+        result: Result<crate::storage::news_items::NewsItemTranslationInput>,
+    ) -> Result<()> {
+        self.news_translation_worker.take();
+        let input = result?;
+        let now = now_ms()?;
+        let _ = self
+            .library
+            .store_mut()
+            .store_news_translation(&input, now)?;
+        Ok(())
+    }
 }
 
 async fn fetch_news_source(

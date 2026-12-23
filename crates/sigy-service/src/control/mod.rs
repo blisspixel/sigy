@@ -77,7 +77,7 @@ pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 68;
+pub const PROTOCOL_VERSION: u32 = 69;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -220,6 +220,14 @@ pub enum Operation {
     Anomaly {
         command: AnomalyOperation,
     },
+    /// Stage 8 receive-only music intelligence observations and weekly airplay reports (schema v65, Wave 18B).
+    Music {
+        command: MusicOperation,
+    },
+    /// Stage 10 strictly receive-only typed signal artifacts and workbench tools (schema v65, Wave 18B).
+    Signal {
+        command: SignalOperation,
+    },
 }
 
 /// Temporal topic projection and frozen task-context operations (IPC v66, Wave 16C).
@@ -330,6 +338,78 @@ pub enum NewsOperation {
         term: String,
         limit: u32,
     },
+    TranslateItem {
+        source_id: String,
+        item_id: String,
+        #[serde(default)]
+        revision: Option<i64>,
+        profile: String,
+        target: String,
+    },
+    ListTranslations {
+        source_id: String,
+        item_id: String,
+        #[serde(default)]
+        revision: Option<i64>,
+    },
+    PublishFinding {
+        spec: Box<crate::news::NewsFindingSpec>,
+    },
+    ShowFinding {
+        monitor_id: String,
+        finding_id: String,
+    },
+    ListFindings {
+        #[serde(default)]
+        monitor_id: Option<String>,
+        limit: u32,
+    },
+}
+
+/// Stage 8 receive-only music intelligence operations (IPC v69, Wave 18B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum MusicOperation {
+    RecordObservation {
+        input: Box<crate::music::MusicObservationInput>,
+    },
+    ListObservations {
+        #[serde(default)]
+        recording_id: Option<String>,
+        limit: u32,
+    },
+    WeeklyReport {
+        spec: crate::music::MusicAirplayWindowSpec,
+    },
+}
+
+/// Stage 10 strictly receive-only RF/SDR/`LoRa` operations (IPC v69, Wave 18B).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SignalOperation {
+    RegisterArtifact {
+        spec: Box<crate::signals::SignalArtifactSpec>,
+    },
+    ListArtifacts {
+        limit: u32,
+    },
+    ShowArtifact {
+        id: String,
+    },
+    ListBands {},
+    InspectLoraFrame {
+        frame_hex: String,
+    },
+    RenderWaterfall {
+        min_hz: u64,
+        max_hz: u64,
+        calibration: crate::signals::CalibrationState,
+        matrix: Vec<Vec<i32>>,
+    },
+    RfiCheck {
+        on_source: crate::signals::SignalCadenceSample,
+        off_source: crate::signals::SignalCadenceSample,
+    },
 }
 
 /// Isolated opt-in anomaly lens operations (OFF by default, never coupled to claims; IPC v68).
@@ -376,6 +456,8 @@ impl std::fmt::Debug for Operation {
             Self::Worker { .. } => "worker",
             Self::News { .. } => "news",
             Self::Anomaly { .. } => "anomaly",
+            Self::Music { .. } => "music",
+            Self::Signal { .. } => "signal",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -517,6 +599,12 @@ pub struct Snapshot {
     /// Opt-in isolated anomaly lens status and unverified signals (Wave 18A, IPC v68).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anomaly: Option<Box<crate::storage::anomaly::AnomalySnapshot>>,
+    /// Stage 8 music intelligence observations and weekly airplay reports (Wave 18B, IPC v69).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub music: Option<Box<crate::music::MusicSnapshot>>,
+    /// Stage 10 strictly receive-only signal artifacts and workbench checks (Wave 18B, IPC v69).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signal: Option<Box<crate::signals::SignalSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -623,6 +711,8 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
         Operation::Worker { command } => return apply_worker(store, command),
         Operation::News { command } => return apply_news(store, command),
         Operation::Anomaly { command } => return apply_anomaly(store, command),
+        Operation::Music { command } => return apply_music(store, command),
+        Operation::Signal { command } => return apply_signal(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -832,6 +922,9 @@ fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
         items: Vec::new(),
         selected_item: None,
         refresh_outcome: None,
+        translations: Vec::new(),
+        finding: None,
+        findings: Vec::new(),
     };
     match command {
         NewsOperation::ListSources {} => {
@@ -845,7 +938,7 @@ fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
             news_snap.sources = store.list_news_sources()?;
             news_snap.selected_source = Some(selected);
         }
-        NewsOperation::Refresh { .. } => {
+        NewsOperation::Refresh { .. } | NewsOperation::TranslateItem { .. } => {
             return Err(Error::ServiceRequired);
         }
         NewsOperation::ListItems { source_id, limit } => {
@@ -861,10 +954,134 @@ fn apply_news(store: &mut Store, command: NewsOperation) -> Result<Snapshot> {
         NewsOperation::MatchPassages { term, limit } => {
             news_snap.items = store.match_news_passages(&term, limit)?;
         }
+        NewsOperation::ListTranslations {
+            source_id,
+            item_id,
+            revision,
+        } => {
+            news_snap.translations =
+                store.list_news_translations(&source_id, &item_id, revision)?;
+        }
+        NewsOperation::PublishFinding { spec } => {
+            let finding = store.publish_news_finding(&spec, Store::clock_ms()?)?;
+            news_snap.finding = Some(finding);
+        }
+        NewsOperation::ShowFinding {
+            monitor_id,
+            finding_id,
+        } => {
+            news_snap.finding = Some(store.news_finding(&monitor_id, &finding_id)?);
+        }
+        NewsOperation::ListFindings { monitor_id, limit } => {
+            news_snap.findings = store.list_news_findings(monitor_id.as_deref(), limit)?;
+        }
     }
     let mut view = snapshot(store)?;
     view.news = Some(Box::new(news_snap));
     Ok(view)
+}
+
+fn apply_music(store: &mut Store, command: MusicOperation) -> Result<Snapshot> {
+    let mut music_snap = crate::music::MusicSnapshot {
+        observations: Vec::new(),
+        weekly_report: None,
+    };
+    match command {
+        MusicOperation::RecordObservation { input } => {
+            let saved = store.record_music_observation(&input, Store::clock_ms()?)?;
+            music_snap.observations = vec![saved];
+        }
+        MusicOperation::ListObservations {
+            recording_id,
+            limit,
+        } => {
+            music_snap.observations =
+                store.list_music_observations(recording_id.as_deref(), limit)?;
+        }
+        MusicOperation::WeeklyReport { spec } => {
+            music_snap.weekly_report = Some(store.music_weekly_report(&spec)?);
+        }
+    }
+    let mut view = snapshot(store)?;
+    view.music = Some(Box::new(music_snap));
+    Ok(view)
+}
+
+fn apply_signal(store: &mut Store, command: SignalOperation) -> Result<Snapshot> {
+    let mut signal_snap = crate::signals::SignalSnapshot {
+        artifacts: Vec::new(),
+        band_profiles: Vec::new(),
+        waterfall: None,
+        lora_frame: None,
+        rfi_check: None,
+    };
+    match command {
+        SignalOperation::RegisterArtifact { spec } => {
+            let saved = store.register_signal_artifact(&spec, Store::clock_ms()?)?;
+            signal_snap.artifacts = vec![saved];
+        }
+        SignalOperation::ListArtifacts { limit } => {
+            signal_snap.artifacts = store.list_signal_artifacts(limit)?;
+        }
+        SignalOperation::ShowArtifact { id } => {
+            signal_snap.artifacts = vec![store.show_signal_artifact(&id)?];
+        }
+        SignalOperation::ListBands {} => {
+            signal_snap.band_profiles = crate::signals::default_band_plans();
+        }
+        SignalOperation::InspectLoraFrame { frame_hex } => {
+            let bytes = decode_signal_hex(&frame_hex)?;
+            signal_snap.lora_frame = Some(crate::signals::analysis::inspect_lora_frame(&bytes)?);
+        }
+        SignalOperation::RenderWaterfall {
+            min_hz,
+            max_hz,
+            calibration,
+            matrix,
+        } => {
+            signal_snap.waterfall = Some(crate::signals::analysis::render_ascii_waterfall(
+                min_hz,
+                max_hz,
+                &calibration,
+                &matrix,
+            )?);
+        }
+        SignalOperation::RfiCheck {
+            on_source,
+            off_source,
+        } => {
+            signal_snap.rfi_check = Some(crate::signals::analysis::rfi_cadence_check(
+                &on_source,
+                &off_source,
+            )?);
+        }
+    }
+    let mut view = snapshot(store)?;
+    view.signal = Some(Box::new(signal_snap));
+    Ok(view)
+}
+
+fn decode_signal_hex(raw: &str) -> Result<Vec<u8>> {
+    let cleaned = raw.trim();
+    if cleaned.is_empty()
+        || !cleaned.len().is_multiple_of(2)
+        || cleaned.len() > crate::signals::MAX_LORA_FRAME_BYTES * 2
+    {
+        return Err(Error::InvalidInput("signal frame hex length"));
+    }
+    let (chunks, rem) = cleaned.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
+        return Err(Error::InvalidInput("signal frame hex length"));
+    }
+    let mut bytes = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let pair =
+            std::str::from_utf8(chunk).map_err(|_| Error::InvalidInput("signal frame hex"))?;
+        let byte =
+            u8::from_str_radix(pair, 16).map_err(|_| Error::InvalidInput("signal frame hex"))?;
+        bytes.push(byte);
+    }
+    Ok(bytes)
 }
 
 fn apply_anomaly(store: &mut Store, command: AnomalyOperation) -> Result<Snapshot> {
@@ -1009,6 +1226,8 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         worker: None,
         news: None,
         anomaly: None,
+        music: None,
+        signal: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,

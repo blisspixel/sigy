@@ -318,9 +318,16 @@ fn news_mcp_tools_are_read_only_and_refuse_mutations_and_anomaly() -> TestResult
     for req in [
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"news_list","arguments":{}}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"news_items","arguments":{"source":"basel-post","limit":10}}}"#,
-        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"news_add","arguments":{"id":"x"}}}"#,
-        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"news_refresh","arguments":{"id":"basel-post"}}}"#,
-        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"anomaly_enable","arguments":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"music_summary","arguments":{"limit":10}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"signal_list","arguments":{"limit":10}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"news_findings","arguments":{"limit":10}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"news_add","arguments":{"id":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"news_refresh","arguments":{"id":"basel-post"}}}"#,
+        r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"news_translate","arguments":{"source":"basel-post","item":"s1","profile":"mt"}}}"#,
+        r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"news_find","arguments":{"monitor":"m","finding":"f","source":"basel-post","item":"s1","revision":1,"term":"x"}}}"#,
+        r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"music_record","arguments":{"id":"m1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"signal_import","arguments":{"id":"s1"}}}"#,
+        r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"anomaly_enable","arguments":{}}}"#,
     ] {
         stdin.write_all(req.as_bytes())?;
         stdin.write_all(b"\n")?;
@@ -332,7 +339,7 @@ fn news_mcp_tools_are_read_only_and_refuse_mutations_and_anomaly() -> TestResult
         .collect::<Result<Vec<_>, _>>()?;
     let status = child.wait()?;
     assert!(status.success());
-    assert_eq!(replies.len(), 5);
+    assert_eq!(replies.len(), 12);
 
     let list: serde_json::Value = serde_json::from_str(&replies[0])?;
     assert_eq!(list["result"]["isError"], false, "{list}");
@@ -343,10 +350,12 @@ fn news_mcp_tools_are_read_only_and_refuse_mutations_and_anomaly() -> TestResult
             .contains("basel-post")
     );
 
-    let items: serde_json::Value = serde_json::from_str(&replies[1])?;
-    assert_eq!(items["result"]["isError"], false, "{items}");
+    for ok_reply in &replies[1..4] {
+        let parsed: serde_json::Value = serde_json::from_str(ok_reply)?;
+        assert_eq!(parsed["result"]["isError"], false, "{parsed}");
+    }
 
-    for reply in &replies[2..5] {
+    for reply in &replies[4..12] {
         let refused: serde_json::Value = serde_json::from_str(reply)?;
         assert_eq!(refused["result"]["isError"], true);
         assert!(

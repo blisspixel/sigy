@@ -115,6 +115,64 @@ pub enum NewsCommand {
         #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=100))]
         limit: u32,
     },
+    /// Translate one stored news item revision using a local translation profile.
+    Translate {
+        /// News source key.
+        source: String,
+        /// News item key.
+        item: String,
+        /// Optional immutable item revision ordinal (`>= 1`).
+        #[arg(long)]
+        revision: Option<i64>,
+        /// Translation profile ID.
+        #[arg(long)]
+        profile: String,
+        /// Canonical BCP 47 target tag declared by the profile (for example `en` or `fr-CA`).
+        #[arg(long, default_value = "en")]
+        target: String,
+    },
+    /// List append-only translations stored for a news item revision.
+    Translations {
+        /// News source key.
+        source: String,
+        /// News item key.
+        item: String,
+        /// Optional immutable item revision ordinal (`>= 1`).
+        #[arg(long)]
+        revision: Option<i64>,
+    },
+    /// Cite an exact literal passage match from a news item into a topic monitor finding.
+    Find {
+        /// Topic monitor ID.
+        monitor: String,
+        /// New or replay finding ID.
+        finding: String,
+        /// Cited news source key.
+        source: String,
+        /// Cited news item key.
+        item: String,
+        /// Cited immutable item revision ordinal (`>= 1`).
+        #[arg(long)]
+        revision: i64,
+        /// Exact literal term matched in the cited item (or cited translation).
+        #[arg(long)]
+        term: String,
+        /// Optional translation target tag when citing a translation revision.
+        #[arg(long, requires = "translation_revision")]
+        translation_target: Option<String>,
+        /// Optional translation revision ordinal (`>= 1`).
+        #[arg(long, requires = "translation_target")]
+        translation_revision: Option<i64>,
+    },
+    /// List stored cross-source monitor findings anchored to news items.
+    Findings {
+        /// Filter to one monitor ID.
+        #[arg(long)]
+        monitor: Option<String>,
+        /// Maximum findings to return (`1..=100`).
+        #[arg(long, default_value_t = 25, value_parser = clap::value_parser!(u32).range(1..=100))]
+        limit: u32,
+    },
 }
 
 impl NewsCommand {
@@ -148,6 +206,53 @@ impl NewsCommand {
             },
             Self::Match { term, limit } => NewsOperation::MatchPassages {
                 term: term.clone(),
+                limit: *limit,
+            },
+            Self::Translate {
+                source,
+                item,
+                revision,
+                profile,
+                target,
+            } => NewsOperation::TranslateItem {
+                source_id: source.clone(),
+                item_id: item.clone(),
+                revision: *revision,
+                profile: profile.clone(),
+                target: target.clone(),
+            },
+            Self::Translations {
+                source,
+                item,
+                revision,
+            } => NewsOperation::ListTranslations {
+                source_id: source.clone(),
+                item_id: item.clone(),
+                revision: *revision,
+            },
+            Self::Find {
+                monitor,
+                finding,
+                source,
+                item,
+                revision,
+                term,
+                translation_target,
+                translation_revision,
+            } => NewsOperation::PublishFinding {
+                spec: Box::new(sigy_service::news::NewsFindingSpec {
+                    monitor_id: monitor.clone(),
+                    finding_id: finding.clone(),
+                    source_id: source.clone(),
+                    item_id: item.clone(),
+                    item_revision: *revision,
+                    translation_target: translation_target.clone(),
+                    translation_revision: *translation_revision,
+                    matched_term: term.clone(),
+                }),
+            },
+            Self::Findings { monitor, limit } => NewsOperation::ListFindings {
+                monitor_id: monitor.clone(),
                 limit: *limit,
             },
         };
@@ -217,6 +322,41 @@ pub fn render(stdout: &mut impl Write, snapshot: &NewsSnapshot) -> io::Result<()
             write_source_line(stdout, src)?;
         }
     }
+    if !snapshot.translations.is_empty() {
+        writeln!(
+            stdout,
+            "News translations: {} shown.",
+            snapshot.translations.len()
+        )?;
+        for tr in &snapshot.translations {
+            writeln!(
+                stdout,
+                "  {}/{} rev={} -> {}#r{} [{}] {}",
+                sanitize(&tr.source_id, 64),
+                sanitize(&tr.item_id, 64),
+                tr.item_revision,
+                sanitize(&tr.target, 24),
+                tr.revision,
+                sanitize(&tr.state, 24),
+                sanitize(
+                    tr.translated_title
+                        .as_deref()
+                        .or(tr.reason.as_deref())
+                        .unwrap_or(""),
+                    96
+                )
+            )?;
+        }
+    }
+    if let Some(finding) = &snapshot.finding {
+        write_finding_line(stdout, finding)?;
+    }
+    if !snapshot.findings.is_empty() {
+        writeln!(stdout, "News findings: {} shown.", snapshot.findings.len())?;
+        for finding in &snapshot.findings {
+            write_finding_line(stdout, finding)?;
+        }
+    }
     if let Some(item) = &snapshot.selected_item {
         write_item_line(stdout, item, true)?;
     } else if !snapshot.items.is_empty() {
@@ -227,10 +367,32 @@ pub fn render(stdout: &mut impl Write, snapshot: &NewsSnapshot) -> io::Result<()
     } else if snapshot.selected_source.is_none()
         && snapshot.sources.is_empty()
         && snapshot.refresh_outcome.is_none()
+        && snapshot.translations.is_empty()
+        && snapshot.finding.is_none()
+        && snapshot.findings.is_empty()
     {
         writeln!(stdout, "News: 0 sources, 0 items.")?;
     }
     Ok(())
+}
+
+fn write_finding_line(
+    stdout: &mut impl Write,
+    finding: &sigy_service::news::NewsFindingView,
+) -> io::Result<()> {
+    writeln!(
+        stdout,
+        "  {}/{} -> {}/{} r{} term='{}' stale_item={} stale_trans={} \"{}\"",
+        sanitize(&finding.monitor_id, 64),
+        sanitize(&finding.id, 64),
+        sanitize(&finding.source_id, 64),
+        sanitize(&finding.item_id, 64),
+        finding.item_revision,
+        sanitize(&finding.matched_term, 64),
+        finding.stale_item,
+        finding.stale_translation,
+        sanitize(&finding.excerpt, 160)
+    )
 }
 
 fn write_source_line(

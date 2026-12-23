@@ -630,6 +630,25 @@ pub enum Effect {
     JobTaskShow {
         id: String,
     },
+    /// Load source-declared news outlet markers for the Globe layer overlay.
+    NewsLayerLoad,
+}
+
+/// Whether the Globe workspace overlays source-declared news outlet markers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NewsLayer {
+    Off,
+    On,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewsGlobeMarker {
+    pub id: String,
+    pub name: String,
+    pub country_code: String,
+    pub city: Option<String>,
+    pub coordinates: Option<Coordinates>,
+    pub geo_origin: sigy_service::news::NewsGeoOrigin,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -744,6 +763,8 @@ pub struct Explorer {
     status: String,
     draw: Draw,
     globe: GlobeView,
+    news_layer: NewsLayer,
+    news_markers: Vec<NewsGlobeMarker>,
     pub monitors: super::monitor::Browser,
     pub findings: super::finding::Browser,
     pub claims: super::claims::Browser,
@@ -858,6 +879,8 @@ impl Explorer {
                 spin: spin::Spin::default(),
                 zoomed: false,
             },
+            news_layer: NewsLayer::Off,
+            news_markers: Vec::new(),
             monitors: super::monitor::Browser::default(),
             findings: super::finding::Browser::default(),
             claims: super::claims::Browser::default(),
@@ -879,6 +902,41 @@ impl Explorer {
     #[must_use]
     pub const fn flat_map(&self) -> bool {
         self.globe.flat
+    }
+
+    #[must_use]
+    pub const fn show_news_layer(&self) -> bool {
+        matches!(self.news_layer, NewsLayer::On)
+    }
+
+    #[must_use]
+    pub fn news_markers(&self) -> &[NewsGlobeMarker] {
+        &self.news_markers
+    }
+
+    pub(super) fn load_news_markers(&mut self, markers: Vec<NewsGlobeMarker>) {
+        self.news_markers = markers;
+        self.draw = Draw::Needed;
+    }
+
+    pub(super) fn fail_news_layer(&mut self, message: &str) {
+        self.note_message(message);
+    }
+
+    fn toggle_news_layer(&mut self) -> Effect {
+        self.draw = Draw::Needed;
+        match self.news_layer {
+            NewsLayer::Off => {
+                self.news_layer = NewsLayer::On;
+                self.note_message("News layer on (source-declared outlet coordinates).");
+                Effect::NewsLayerLoad
+            }
+            NewsLayer::On => {
+                self.news_layer = NewsLayer::Off;
+                self.note_message("News layer off.");
+                Effect::None
+            }
+        }
     }
 
     fn globe_key(&mut self, key: char) -> bool {
@@ -1542,6 +1600,11 @@ impl Explorer {
         }
         if self.focus == Focus::Search {
             return self.edit_search(key);
+        }
+        if self.workspace == Workspace::Globe
+            && let Key::Char('N') = key
+        {
+            return self.toggle_news_layer();
         }
         if self.workspace == Workspace::Globe
             && let Key::Char(character) = key

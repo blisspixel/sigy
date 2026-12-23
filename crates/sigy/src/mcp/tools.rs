@@ -1045,6 +1045,60 @@ const TOOLS: &[Tool] = &[
         ],
         timeout: SHORT,
     },
+    Tool {
+        name: "news_translations",
+        description: "List append-only translations recorded for a stored news item revision offline.",
+        hints: HINT_QUERY,
+        words: &["news", "translations"],
+        slots: &[
+            pos("source", "News source id."),
+            pos("item", "News item id."),
+            count(
+                "revision",
+                "--revision",
+                1,
+                1000,
+                "Optional revision ordinal.",
+            ),
+        ],
+        timeout: SHORT,
+    },
+    Tool {
+        name: "music_summary",
+        description: "List receive-only music observations recorded in the local catalog offline.",
+        hints: HINT_QUERY,
+        words: &["music", "list"],
+        slots: &[
+            text(
+                "recording",
+                "--recording",
+                false,
+                "Optional recording id filter.",
+            ),
+            count(
+                "limit",
+                "--limit",
+                1,
+                256,
+                "Maximum observations to return.",
+            ),
+        ],
+        timeout: SHORT,
+    },
+    Tool {
+        name: "signal_list",
+        description: "List strictly receive-only signal artifacts stored in the local catalog offline.",
+        hints: HINT_QUERY,
+        words: &["signal", "list"],
+        slots: &[count(
+            "limit",
+            "--limit",
+            1,
+            128,
+            "Maximum artifacts to return.",
+        )],
+        timeout: SHORT,
+    },
 ];
 
 const WINDOW: &[Slot] = &[
@@ -1788,6 +1842,28 @@ break"}),
                 json!({"source": "swiss-wire", "item": "story-1", "revision": 2}),
                 vec!["news", "item", "swiss-wire", "story-1", "--revision", "2"],
             ),
+            (
+                "news_translations",
+                json!({"source": "swiss-wire", "item": "story-1", "revision": 2}),
+                vec![
+                    "news",
+                    "translations",
+                    "swiss-wire",
+                    "story-1",
+                    "--revision",
+                    "2",
+                ],
+            ),
+            (
+                "music_summary",
+                json!({"recording": "rec-1", "limit": 12}),
+                vec!["music", "list", "--recording", "rec-1", "--limit", "12"],
+            ),
+            (
+                "signal_list",
+                json!({"limit": 10}),
+                vec!["signal", "list", "--limit", "10"],
+            ),
         ] {
             let tool = TOOLS.iter().find(|t| t.name == name).ok_or(name)?;
             assert_eq!(tool.hints, HINT_QUERY);
@@ -1795,7 +1871,13 @@ break"}),
         }
         assert!(TOOLS.iter().all(|t| {
             (!t.name.starts_with("news_")
-                || matches!(t.name, "news_list" | "news_items" | "news_show"))
+                || matches!(
+                    t.name,
+                    "news_list" | "news_items" | "news_show" | "news_translations"
+                ))
+                && !t.name.contains("finding")
+                && (!t.name.starts_with("music_") || t.name == "music_summary")
+                && (!t.name.starts_with("signal_") || t.name == "signal_list")
                 && !t.name.starts_with("anomaly_")
         }));
         Ok(())

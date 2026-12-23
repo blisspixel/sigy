@@ -1328,3 +1328,226 @@ fn news_and_anomaly_cli_offline_roundtrip() -> TestResult {
     assert!(!eval_refused.status.success());
     Ok(())
 }
+
+#[test]
+fn music_cli_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let record = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "music",
+                "record",
+                "track-1",
+                "--start-ms",
+                "1000",
+                "--duration",
+                "180",
+                "--title",
+                "Suzanna",
+                "--artist",
+                "Sauti Sol",
+                "--language",
+                "sw",
+                "--provenance",
+                "manual",
+            ]),
+    )?;
+    assert!(
+        record.status.success(),
+        "{}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+    let record_doc: serde_json::Value = serde_json::from_slice(&record.stdout)?;
+    assert_eq!(record_doc["music"]["observations"][0]["id"], "track-1");
+
+    let report = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "music",
+                "report",
+                "--week-start-ms",
+                "0",
+                "--week-end-ms",
+                "604800000",
+                "--total-sampled-seconds",
+                "1800",
+                "--observed-music-seconds",
+                "180",
+                "--unknown-airtime-seconds",
+                "900",
+                "--stable-panel",
+            ]),
+    )?;
+    assert!(report.status.success());
+    let report_doc: serde_json::Value = serde_json::from_slice(&report.stdout)?;
+    assert_eq!(
+        report_doc["music"]["weekly_report"]["unknown_share_bps"],
+        5000
+    );
+    Ok(())
+}
+
+fn run_signal_analytics_cli(lib_dir: &std::path::Path) -> TestResult {
+    let wf = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "signal",
+                "waterfall",
+                "--min-hz",
+                "1420000000",
+                "--max-hz",
+                "1420500000",
+                "--rows",
+                "0,500,1000;250,750,1000",
+            ]),
+    )?;
+    assert!(wf.status.success());
+    let lora = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "signal",
+                "lora-inspect",
+                "--hex",
+                "4004030201000700aabbccdd",
+            ]),
+    )?;
+    assert!(lora.status.success());
+    let rfi = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(lib_dir)
+            .args([
+                "--json",
+                "signal",
+                "rfi-check",
+                "--on-freq-hz",
+                "982002000",
+                "--on-power-milli-db",
+                "-85000",
+                "--on-floor-milli-db",
+                "-100000",
+                "--on-duration-ms",
+                "1800000",
+                "--off-freq-hz",
+                "982002000",
+                "--off-power-milli-db",
+                "-91000",
+                "--off-floor-milli-db",
+                "-100000",
+                "--off-duration-ms",
+                "1800000",
+            ]),
+    )?;
+    assert!(rfi.status.success());
+    Ok(())
+}
+
+#[test]
+fn signal_cli_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let bands = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "signal", "bands"]),
+    )?;
+    assert!(bands.status.success());
+
+    let tx_refused = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "signal",
+                "import",
+                "bad-tx",
+                "--mode",
+                "transmit",
+                "--kind",
+                "iq_samples",
+                "--format",
+                "cf32_le",
+                "--provenance",
+                "test",
+                "--license",
+                "CC0-1.0",
+                "--sha256",
+                &"a".repeat(64),
+                "--bytes",
+                "1024",
+            ]),
+    )?;
+    assert!(!tx_refused.status.success());
+
+    let ok_import = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "signal",
+                "import",
+                "rx-lora-1",
+                "--kind",
+                "packet_frame",
+                "--format",
+                "binary_frame",
+                "--center-freq",
+                "915000000",
+                "--provenance",
+                "Local ISM capture",
+                "--license",
+                "user-owned",
+                "--sha256",
+                &"b".repeat(64),
+                "--bytes",
+                "12",
+            ]),
+    )?;
+    assert!(
+        ok_import.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_import.stderr)
+    );
+    let ok_doc: serde_json::Value = serde_json::from_slice(&ok_import.stdout)?;
+    assert_eq!(ok_doc["signal"]["artifacts"][0]["receive_only"], true);
+
+    run_signal_analytics_cli(&lib_dir)
+}

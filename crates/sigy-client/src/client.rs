@@ -1475,6 +1475,336 @@ impl SigyClient {
             .ok_or(Error::Protocol("news snapshot missing from response"))
     }
 
+    /// Translate one stored news item revision asynchronously using a local translation profile.
+    ///
+    /// # Errors
+    /// Returns validation, target-declaration refusal, IPC, or protocol errors.
+    pub async fn news_translate_item(
+        &self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+        profile: &str,
+        target: &str,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .control_request(Operation::News {
+                command: NewsOperation::TranslateItem {
+                    source_id: source_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                    revision,
+                    profile: profile.to_owned(),
+                    target: target.to_owned(),
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// List append-only translations stored for one news item revision.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors if `news` is missing.
+    pub async fn news_list_translations(
+        &self,
+        source_id: &str,
+        item_id: &str,
+        revision: Option<i64>,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ListTranslations {
+                    source_id: source_id.to_owned(),
+                    item_id: item_id.to_owned(),
+                    revision,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Publish an immutable cross-source monitor finding bound to a news item revision.
+    ///
+    /// # Errors
+    /// Returns literal-match refusal, conflict, IPC, or protocol errors.
+    pub async fn news_publish_finding(
+        &self,
+        spec: sigy_service::news::NewsFindingSpec,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .control_request(Operation::News {
+                command: NewsOperation::PublishFinding {
+                    spec: Box::new(spec),
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Show one stored cross-source monitor news finding with live staleness flags.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn news_show_finding(
+        &self,
+        monitor_id: &str,
+        finding_id: &str,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ShowFinding {
+                    monitor_id: monitor_id.to_owned(),
+                    finding_id: finding_id.to_owned(),
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// List stored cross-source monitor news findings.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn news_list_findings(
+        &self,
+        monitor_id: Option<&str>,
+        limit: u32,
+    ) -> Result<NewsSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::News {
+                command: NewsOperation::ListFindings {
+                    monitor_id: monitor_id.map(str::to_owned),
+                    limit,
+                },
+            })
+            .await?;
+        snapshot
+            .news
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("news snapshot missing from response"))
+    }
+
+    /// Record or deterministically replay one immutable receive-only music observation.
+    ///
+    /// # Errors
+    /// Returns validation, conflict, IPC, or protocol errors.
+    pub async fn music_record_observation(
+        &self,
+        input: sigy_service::music::MusicObservationInput,
+    ) -> Result<sigy_service::music::MusicSnapshot> {
+        let snapshot = self
+            .control_request(Operation::Music {
+                command: sigy_service::control::MusicOperation::RecordObservation {
+                    input: Box::new(input),
+                },
+            })
+            .await?;
+        snapshot
+            .music
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("music snapshot missing from response"))
+    }
+
+    /// List recorded music observations ordered newest-first.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn music_list_observations(
+        &self,
+        recording_id: Option<&str>,
+        limit: u32,
+    ) -> Result<sigy_service::music::MusicSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Music {
+                command: sigy_service::control::MusicOperation::ListObservations {
+                    recording_id: recording_id.map(str::to_owned),
+                    limit,
+                },
+            })
+            .await?;
+        snapshot
+            .music
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("music snapshot missing from response"))
+    }
+
+    /// Compute a weekly deduplicated airplay ranking preserving unknown airtime denominators.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn music_weekly_report(
+        &self,
+        spec: sigy_service::music::MusicAirplayWindowSpec,
+    ) -> Result<sigy_service::music::MusicSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Music {
+                command: sigy_service::control::MusicOperation::WeeklyReport { spec },
+            })
+            .await?;
+        snapshot
+            .music
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("music snapshot missing from response"))
+    }
+
+    /// Register or deterministically replay one strictly receive-only signal artifact.
+    ///
+    /// # Errors
+    /// Returns validation, conflict, IPC, or protocol errors.
+    pub async fn signal_register_artifact(
+        &self,
+        spec: sigy_service::signals::SignalArtifactSpec,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .control_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::RegisterArtifact {
+                    spec: Box::new(spec),
+                },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// List registered receive-only signal artifacts.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn signal_list_artifacts(
+        &self,
+        limit: u32,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::ListArtifacts { limit },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// Inspect one registered receive-only signal artifact by ID.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn signal_show_artifact(
+        &self,
+        id: &str,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::ShowArtifact { id: id.to_owned() },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// List supported receive-only radio/ISM band plans with explicit regulatory notices.
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors.
+    pub async fn signal_list_bands(&self) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::ListBands {},
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// Inspect a bounded receive-only `LoRa` hex frame (`<= 256` bytes).
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn signal_inspect_lora_frame(
+        &self,
+        frame_hex: &str,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::InspectLoraFrame {
+                    frame_hex: frame_hex.to_owned(),
+                },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// Render a deterministic ASCII waterfall view with explicit units.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn signal_render_waterfall(
+        &self,
+        min_hz: u64,
+        max_hz: u64,
+        calibration: sigy_service::signals::CalibrationState,
+        matrix: Vec<Vec<i32>>,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::RenderWaterfall {
+                    min_hz,
+                    max_hz,
+                    calibration,
+                    matrix,
+                },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
+    /// Run a BLC1-style ON/OFF RFI cadence check.
+    ///
+    /// # Errors
+    /// Returns validation, IPC, or protocol errors.
+    pub async fn signal_rfi_check(
+        &self,
+        on_source: sigy_service::signals::SignalCadenceSample,
+        off_source: sigy_service::signals::SignalCadenceSample,
+    ) -> Result<sigy_service::signals::SignalSnapshot> {
+        let snapshot = self
+            .metadata_request(Operation::Signal {
+                command: sigy_service::control::SignalOperation::RfiCheck {
+                    on_source,
+                    off_source,
+                },
+            })
+            .await?;
+        snapshot
+            .signal
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("signal snapshot missing from response"))
+    }
+
     /// Inspect the opt-in anomaly lens switch and recorded signals.
     ///
     /// # Errors

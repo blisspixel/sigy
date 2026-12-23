@@ -20,6 +20,7 @@ pub mod library;
 pub mod lifecycle;
 mod local_stream;
 pub mod monitor;
+pub mod music;
 #[cfg(target_os = "linux")]
 pub mod native;
 pub mod native_macos;
@@ -33,6 +34,7 @@ pub mod recordings;
 pub mod remote_tls;
 pub mod report_bundle;
 mod schedule;
+pub mod signals;
 pub mod sources;
 pub mod storage;
 pub mod task;

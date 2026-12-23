@@ -3,12 +3,16 @@
 use std::{
     collections::HashMap,
     fmt::Write as _,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use sigy_service::{
-    control::{self, AnomalyOperation, MAX_EVENT_BATCH, NewsOperation, Operation, Snapshot},
+    control::{
+        self, AnalysisOperation, AnomalyOperation, MAX_EVENT_BATCH, MonitorOperation,
+        NewsOperation, Operation, Snapshot, TranslationProfileOperation,
+    },
     library::Library,
     news::{
         DEFAULT_MIN_DELAY_MS, DEFAULT_POLL_FLOOR_MS, NewsCoverageArea, NewsExtractionState,
@@ -633,4 +637,357 @@ async fn robots_5xx_fails_closed_and_429_retry_after_enforces_cooldown() -> Test
     let _ = shutdown.send(());
     let _ = timeout(Duration::from_secs(5), task).await;
     Ok(())
+}
+
+fn build_mt_bi_profile(
+    dir: &Path,
+) -> Result<sigy_service::translation::TranslationProfile, Box<dyn std::error::Error>> {
+    use sigy_service::recognizer::translate::{
+        TranslationProfileDraft, describe_translation_profile_for_targets,
+    };
+
+    let rt_dir = dir.join("fake-mt-rt");
+    std::fs::create_dir_all(&rt_dir)?;
+    let exe = "fake-mt";
+    std::fs::write(rt_dir.join(exe), b"stub-runtime")?;
+    let model = dir.join("fake-mt.gguf");
+    std::fs::write(&model, b"stub-model")?;
+    Ok(describe_translation_profile_for_targets(
+        &TranslationProfileDraft {
+            id: "mt-bi",
+            runtime_dir: &rt_dir,
+            executable: exe,
+            model: &model,
+            languages: "fr,en",
+            targets: "en,fr-CA",
+            threads: 2,
+            memory_bytes: 512 * 1024 * 1024,
+            cue_deadline_ms: 30_000,
+        },
+    )?)
+}
+
+fn build_river_monitor_spec(profile_id: &str) -> sigy_service::monitor::MonitorSpec {
+    use sigy_service::monitor::{MonitorSpec, MonitorTerm};
+
+    MonitorSpec {
+        name: "River".to_owned(),
+        goal: "Track flood bulletins".to_owned(),
+        terms: vec![MonitorTerm {
+            text: "reservoir".to_owned(),
+            language: "fr".to_owned(),
+        }],
+        sources: vec!["radio:seed:v1".to_owned()],
+        candidate_sources: Vec::new(),
+        schedules: Vec::new(),
+        daily_audio_seconds: 3_600,
+        total_audio_seconds: 7_200,
+        recognition_profile: None,
+        translation_profile: Some(profile_id.to_owned()),
+        translation_target: Some("fr-CA".to_owned()),
+        capture: None,
+    }
+}
+
+fn build_alpine_post_spec(origin: &str) -> sigy_service::Result<NewsSourceSpec> {
+    let spec = NewsSourceSpec {
+        id: "alpine-post".to_owned(),
+        name: "Alpine Post".to_owned(),
+        mode: NewsMode::Feed,
+        feed_url: Some(format!("{origin}/rss.xml")),
+        origin: origin.to_owned(),
+        language_hint: Some("fr".to_owned()),
+        network: NetworkScope::PinnedAddress {
+            address: [127, 0, 0, 1].into(),
+        },
+        redirects: RedirectPolicy::Deny,
+        poll_floor_ms: DEFAULT_POLL_FLOOR_MS,
+        coverage: NewsCoverageArea {
+            country_code: "CH".to_owned(),
+            city: Some("Geneva".to_owned()),
+            lat_e5: Some(4_620_000),
+            lon_e5: Some(614_000),
+            radius_km: Some(25),
+            geo_origin: NewsGeoOrigin::SourceDeclared,
+        },
+        scrape: None,
+    };
+    spec.validate()?;
+    Ok(spec)
+}
+
+fn seed_v1_item_translation(
+    lib_dir: &Path,
+    profile: &sigy_service::translation::TranslationProfile,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use sigy_service::storage::news_items::NewsItemTranslationInput;
+
+    let mut lib = Library::open(lib_dir, false)?;
+    let items = lib.store().list_news_items(Some("alpine-post"), 10)?;
+    let item_id = items
+        .first()
+        .map(|item| item.id.clone())
+        .ok_or("missing polled alpine-post item")?;
+    lib.store_mut().store_news_translation(
+        &NewsItemTranslationInput {
+            source_id: "alpine-post".to_owned(),
+            item_id: item_id.clone(),
+            item_revision: 1,
+            target: "fr-CA".to_owned(),
+            profile_id: profile.id.clone(),
+            profile_sha256: profile.profile_sha256.clone(),
+            source_language: Some("fr".to_owned()),
+            state: "translated".to_owned(),
+            reason: None,
+            translated_title: Some("Alerte reservoir alpin".to_owned()),
+            translated_summary: Some("Les autorites ont ouvert le reservoir.".to_owned()),
+            translated_body: Some("Le debit du reservoir reste stable.".to_owned()),
+        },
+        120,
+    )?;
+    Ok(item_id)
+}
+
+async fn prepare_alpine_post_v1_story(
+    origin: &str,
+    lib_dir: &Path,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use sigy_service::sources::HttpSource;
+
+    {
+        let mut lib = Library::open(lib_dir, true)?;
+        lib.store_mut().register_source(
+            "radio:seed:v1",
+            &HttpSource::new(
+                "Seed Station",
+                "https://radio.invalid/stream",
+                NetworkScope::PublicInternet {},
+            )?,
+        )?;
+    }
+    let profile = build_mt_bi_profile(lib_dir)?;
+    let (shutdown, task) = start_service(lib_dir).await?;
+    let spec = build_alpine_post_spec(origin)?;
+    control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::AddSource {
+                spec: Box::new(spec),
+            },
+        },
+    )
+    .await?;
+    control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: "alpine-post".to_owned(),
+                force: false,
+            },
+        },
+    )
+    .await?;
+    control::request(
+        lib_dir,
+        Operation::Analysis {
+            command: AnalysisOperation::TranslationProfile {
+                command: TranslationProfileOperation::Add {
+                    profile: Box::new(profile.clone()),
+                },
+            },
+        },
+    )
+    .await?;
+    control::request(
+        lib_dir,
+        Operation::Monitor {
+            command: MonitorOperation::Create {
+                id: "mon-river".to_owned(),
+                spec: Box::new(build_river_monitor_spec(&profile.id)),
+            },
+        },
+    )
+    .await?;
+    wait_refresh_count(lib_dir, "alpine-post", 1).await?;
+
+    let _ = shutdown.send(());
+    let _ = timeout(Duration::from_secs(5), task).await;
+    seed_v1_item_translation(lib_dir, &profile)
+}
+
+async fn verify_translations_and_publish_finding(lib_dir: &Path, item_id: &str) -> TestResult {
+    // Undeclared target 'es' fails closed immediately at actor admission.
+    let undeclared = control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::TranslateItem {
+                source_id: "alpine-post".to_owned(),
+                item_id: item_id.to_owned(),
+                revision: Some(1),
+                profile: "mt-bi".to_owned(),
+                target: "es".to_owned(),
+            },
+        },
+    )
+    .await;
+    assert!(undeclared.is_err());
+
+    let tr_list = control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::ListTranslations {
+                source_id: "alpine-post".to_owned(),
+                item_id: item_id.to_owned(),
+                revision: Some(1),
+            },
+        },
+    )
+    .await?;
+    assert_eq!(tr_list.news.as_ref().map(|n| n.translations.len()), Some(1));
+
+    // Unmatched literal term refuses finding publication.
+    let bad_find = control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::PublishFinding {
+                spec: Box::new(sigy_service::news::NewsFindingSpec {
+                    monitor_id: "mon-river".to_owned(),
+                    finding_id: "find-bad".to_owned(),
+                    source_id: "alpine-post".to_owned(),
+                    item_id: item_id.to_owned(),
+                    item_revision: 1,
+                    translation_target: Some("fr-CA".to_owned()),
+                    translation_revision: Some(1),
+                    matched_term: "absent-keyword".to_owned(),
+                }),
+            },
+        },
+    )
+    .await;
+    assert!(bad_find.is_err());
+
+    let find = control::request(
+        lib_dir,
+        Operation::News {
+            command: NewsOperation::PublishFinding {
+                spec: Box::new(sigy_service::news::NewsFindingSpec {
+                    monitor_id: "mon-river".to_owned(),
+                    finding_id: "find-1".to_owned(),
+                    source_id: "alpine-post".to_owned(),
+                    item_id: item_id.to_owned(),
+                    item_revision: 1,
+                    translation_target: Some("fr-CA".to_owned()),
+                    translation_revision: Some(1),
+                    matched_term: "RESERVOIR".to_owned(),
+                }),
+            },
+        },
+    )
+    .await?;
+    let finding = find
+        .news
+        .as_ref()
+        .and_then(|n| n.finding.as_ref())
+        .ok_or("finding missing")?;
+    assert!(!finding.stale_item);
+    assert!(finding.excerpt.contains("reservoir"));
+    Ok(())
+}
+
+fn verify_news_translation_backup(lib_dir: &Path, root: &Path, item_id: &str) -> TestResult {
+    let backup_dir = root.join("backup");
+    let restore_dir = root.join("restored");
+    let lib_closed = Library::open(lib_dir, false)?;
+    sigy_service::backup::backup(&lib_closed, &backup_dir)?;
+    drop(lib_closed);
+    sigy_service::backup::verify(&backup_dir)?;
+    sigy_service::backup::restore(&backup_dir, &restore_dir)?;
+    let restored = Library::open(&restore_dir, false)?;
+    assert_eq!(
+        restored
+            .store()
+            .list_news_findings(Some("mon-river"), 10)?
+            .len(),
+        1
+    );
+    assert_eq!(
+        restored
+            .store()
+            .list_news_translations("alpine-post", item_id, Some(1))?
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn news_translations_findings_and_stale_item_roundtrip() -> TestResult {
+    let srv = LoopbackNewsServer::start().await?;
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    srv.set("/robots.txt", "404 Not Found", "text/plain", "");
+    srv.set(
+        "/rss.xml",
+        "200 OK",
+        "application/rss+xml",
+        &format!(
+            "<rss version=\"2.0\"><channel><title>Alpine</title>\
+             <item><guid>story-1</guid><title>Reservoir Alert</title>\
+             <link>{origin}/articles/1</link><description>{}</description></item>\
+             </channel></rss>",
+            wire_story()
+        ),
+    );
+
+    let root = tempfile::tempdir()?;
+    let lib_dir = root.path().join("lib");
+    let item_id = prepare_alpine_post_v1_story(&origin, &lib_dir).await?;
+    let (shutdown2, task2) = start_service(&lib_dir).await?;
+    verify_translations_and_publish_finding(&lib_dir, &item_id).await?;
+
+    // Poll updated RSS entry -> item rev 2 marks the rev 1 finding stale without overwriting it.
+    srv.set(
+        "/rss.xml",
+        "200 OK",
+        "application/rss+xml",
+        &format!(
+            "<rss version=\"2.0\"><channel><title>Alpine</title>\
+             <item><guid>story-1</guid><title>Reservoir Alert (Updated)</title>\
+             <link>{origin}/articles/1</link><description>Updated bulletin text.</description></item>\
+             </channel></rss>"
+        ),
+    );
+    sleep(Duration::from_millis(5_100)).await;
+    control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: "alpine-post".to_owned(),
+                force: true,
+            },
+        },
+    )
+    .await?;
+    wait_refresh_count(&lib_dir, "alpine-post", 2).await?;
+
+    let shown = control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::ShowFinding {
+                monitor_id: "mon-river".to_owned(),
+                finding_id: "find-1".to_owned(),
+            },
+        },
+    )
+    .await?;
+    let updated_view = shown
+        .news
+        .as_ref()
+        .and_then(|n| n.finding.as_ref())
+        .ok_or("finding missing")?;
+    assert!(updated_view.stale_item);
+    assert_eq!(updated_view.item_revision, 1);
+
+    let _ = shutdown2.send(());
+    let _ = timeout(Duration::from_secs(5), task2).await;
+    verify_news_translation_backup(&lib_dir, root.path(), &item_id)
 }

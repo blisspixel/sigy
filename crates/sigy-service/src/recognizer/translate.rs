@@ -224,6 +224,215 @@ pub(crate) async fn run(
     TranslationOutcome::from_envelope(job, envelope, Some(&spec_sha256))
 }
 
+/// Self-contained news article translation inputs passed to the isolated local runner.
+#[derive(Debug)]
+pub(crate) struct NewsTranslationTask {
+    pub directory: PathBuf,
+    pub source_id: String,
+    pub item_id: String,
+    pub item_revision: i64,
+    pub profile: TranslationProfile,
+    pub target: String,
+    pub language: Option<String>,
+    pub title: Option<String>,
+    pub summary_text: String,
+    pub body_text: String,
+}
+
+/// Translate one stored news item revision using the shared `LocalProcessExecutor`.
+pub(crate) async fn run_news_item(
+    task: NewsTranslationTask,
+    signal: watch::Receiver<bool>,
+) -> Result<crate::storage::news_items::NewsItemTranslationInput> {
+    use crate::{execution::TaskResult, recognition::sha256_hex, translation::TranslationResult};
+
+    if task.profile.identity().ok().as_deref() != Some(task.profile.profile_sha256.as_str()) {
+        return Err(Error::Analysis("profile-unavailable"));
+    }
+    if !task.profile.declares_target(&task.target) {
+        return Err(Error::InvalidInput(
+            "translation target not declared by profile",
+        ));
+    }
+
+    let (inputs, title_ord, summary_ord, body_ord) = collect_news_inline_texts(&task);
+    if inputs.is_empty() {
+        return Ok(untranslated_news_input(&task, "empty-article"));
+    }
+
+    let task_id = format!(
+        "news-{}",
+        &sha256_hex(
+            format!("{}:{}:{}", task.source_id, task.item_id, task.item_revision).as_bytes()
+        )[..32]
+    );
+    let spec = TaskSpec {
+        version: execution::SPEC_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        generation: 1,
+        kind: TaskKind::Translation,
+        engine: task.profile.engine.clone(),
+        template: task.profile.template.clone(),
+        profile_sha256: task.profile.profile_sha256.clone(),
+        inputs,
+        assets: news_assets(&task.profile),
+        params: TaskParams::Translation(TranslationParams {
+            source_language: task.language.clone(),
+            declared_languages: task.profile.languages.clone(),
+            declared_targets: (task.profile.template != HY_MT2_PLAIN
+                || task.profile.targets != DEFAULT_TARGET)
+                .then(|| task.profile.targets.clone()),
+            target: task.target.clone(),
+            threads: task.profile.threads,
+        }),
+        limits: TaskLimits {
+            processes: 1,
+            memory_bytes: task.profile.memory_bytes,
+            cpu_rate: task.profile.threads,
+            wall_ms: task.profile.cue_deadline_ms,
+            output_bytes: TRANSLATION_OUTPUT_BYTES,
+            decoder: None,
+        },
+        spec_sha256: String::new(),
+    }
+    .seal()?;
+    let spec_sha256 = spec.spec_sha256.clone();
+    let stage = LocalStage::new(&task.directory)
+        .asset(
+            AssetRole::Runtime,
+            &task.profile.runtime_sha256,
+            PathBuf::from(&task.profile.runtime_dir),
+        )
+        .asset(
+            AssetRole::Model,
+            &task.profile.model_sha256,
+            PathBuf::from(&task.profile.model_path),
+        );
+    let envelope = LocalProcessExecutor.execute(spec, stage, signal).await?;
+    let (result, _) = envelope.accept(&task_id, 1, Some(&spec_sha256))?;
+    match result {
+        TaskResult::Translation(TranslationResult::Succeeded(cues)) => Ok(
+            build_news_translation_result(&task, &cues, title_ord, summary_ord, body_ord),
+        ),
+        TaskResult::Translation(TranslationResult::Failed(reason)) => Err(Error::Analysis(reason)),
+        TaskResult::Translation(TranslationResult::Cancelled) => {
+            Err(Error::Analysis("translation-cancelled"))
+        }
+        _ => Err(Error::Analysis("translator-failed")),
+    }
+}
+
+fn news_assets(profile: &TranslationProfile) -> Vec<AssetRef> {
+    vec![
+        AssetRef {
+            role: AssetRole::Runtime,
+            sha256: profile.runtime_sha256.clone(),
+            bytes: profile.runtime_bytes,
+            files: profile.runtime_files,
+            entry: Some(profile.executable.clone()),
+        },
+        AssetRef {
+            role: AssetRole::Model,
+            sha256: profile.model_sha256.clone(),
+            bytes: profile.model_bytes,
+            files: 1,
+            entry: None,
+        },
+    ]
+}
+
+fn collect_news_inline_texts(
+    task: &NewsTranslationTask,
+) -> (Vec<TaskInput>, Option<u32>, Option<u32>, Option<u32>) {
+    let mut inputs = Vec::new();
+    let mut next_ord = 0_u32;
+    let mut push_part = |raw: &str| -> Option<u32> {
+        let clipped = clip_utf8_bytes(raw.trim(), 4096);
+        if clipped.is_empty() {
+            return None;
+        }
+        let ord = next_ord;
+        next_ord = next_ord.saturating_add(1);
+        inputs.push(TaskInput::Text(InlineText::new(ord, clipped)));
+        Some(ord)
+    };
+    let title_ord = task.title.as_deref().and_then(&mut push_part);
+    let summary_ord = push_part(&task.summary_text);
+    let body_ord = push_part(&task.body_text);
+    (inputs, title_ord, summary_ord, body_ord)
+}
+
+fn build_news_translation_result(
+    task: &NewsTranslationTask,
+    cues: &[crate::translation::TranslatedCue],
+    title_ord: Option<u32>,
+    summary_ord: Option<u32>,
+    body_ord: Option<u32>,
+) -> crate::storage::news_items::NewsItemTranslationInput {
+    let pick = |ord: Option<u32>| -> Option<String> {
+        let o = ord?;
+        cues.iter()
+            .find(|c| c.ordinal == o && c.state == "translated")
+            .and_then(|c| c.english.clone())
+    };
+    let t_title = pick(title_ord);
+    let t_summary = pick(summary_ord);
+    let t_body = pick(body_ord);
+    if t_title.is_some() || t_summary.is_some() || t_body.is_some() {
+        crate::storage::news_items::NewsItemTranslationInput {
+            source_id: task.source_id.clone(),
+            item_id: task.item_id.clone(),
+            item_revision: task.item_revision,
+            target: task.target.clone(),
+            profile_id: task.profile.id.clone(),
+            profile_sha256: task.profile.profile_sha256.clone(),
+            source_language: task.language.clone(),
+            state: "translated".to_owned(),
+            reason: None,
+            translated_title: t_title,
+            translated_summary: t_summary,
+            translated_body: t_body,
+        }
+    } else {
+        let reason = cues
+            .iter()
+            .find_map(|c| c.reason.as_deref())
+            .unwrap_or("untranslated");
+        untranslated_news_input(task, reason)
+    }
+}
+
+fn untranslated_news_input(
+    task: &NewsTranslationTask,
+    reason: &str,
+) -> crate::storage::news_items::NewsItemTranslationInput {
+    crate::storage::news_items::NewsItemTranslationInput {
+        source_id: task.source_id.clone(),
+        item_id: task.item_id.clone(),
+        item_revision: task.item_revision,
+        target: task.target.clone(),
+        profile_id: task.profile.id.clone(),
+        profile_sha256: task.profile.profile_sha256.clone(),
+        source_language: task.language.clone(),
+        state: "untranslated".to_owned(),
+        reason: Some(reason.to_owned()),
+        translated_title: None,
+        translated_summary: None,
+        translated_body: None,
+    }
+}
+
+fn clip_utf8_bytes(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
