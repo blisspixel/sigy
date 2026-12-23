@@ -6,6 +6,7 @@ pub mod archive;
 pub mod backup;
 pub mod claim;
 pub mod control;
+pub mod crypto;
 pub mod diagnostics;
 pub mod discovery;
 mod error;
@@ -39,6 +40,7 @@ pub mod sources;
 pub mod storage;
 pub mod task;
 pub mod translation;
+pub mod workbench;
 pub mod worker_lease;
 
 pub use error::{Error, Result};

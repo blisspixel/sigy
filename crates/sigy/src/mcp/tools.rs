@@ -1099,6 +1099,22 @@ const TOOLS: &[Tool] = &[
         )],
         timeout: SHORT,
     },
+    Tool {
+        name: "workbench_lessons",
+        description: "List built-in offline Stage 11 learning lessons without starting capture, network, RF, or paid work.",
+        hints: HINT_QUERY,
+        words: &["workbench", "lessons"],
+        slots: &[],
+        timeout: SHORT,
+    },
+    Tool {
+        name: "crypto_algorithms",
+        description: "List supported AEAD and post-quantum suites separately from fail-closed research trackers.",
+        hints: HINT_QUERY,
+        words: &["crypto", "profiles"],
+        slots: &[],
+        timeout: SHORT,
+    },
 ];
 
 const WINDOW: &[Slot] = &[
@@ -1864,6 +1880,8 @@ break"}),
                 json!({"limit": 10}),
                 vec!["signal", "list", "--limit", "10"],
             ),
+            ("workbench_lessons", json!({}), vec!["workbench", "lessons"]),
+            ("crypto_algorithms", json!({}), vec!["crypto", "profiles"]),
         ] {
             let tool = TOOLS.iter().find(|t| t.name == name).ok_or(name)?;
             assert_eq!(tool.hints, HINT_QUERY);
@@ -1878,6 +1896,8 @@ break"}),
                 && !t.name.contains("finding")
                 && (!t.name.starts_with("music_") || t.name == "music_summary")
                 && (!t.name.starts_with("signal_") || t.name == "signal_list")
+                && (!t.name.starts_with("workbench_") || t.name == "workbench_lessons")
+                && (!t.name.starts_with("crypto_") || t.name == "crypto_algorithms")
                 && !t.name.starts_with("anomaly_")
         }));
         Ok(())

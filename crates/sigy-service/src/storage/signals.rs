@@ -35,6 +35,7 @@ pub(super) fn migrate_065(transaction: &Transaction<'_>) -> Result<()> {
 /// Idempotent v65 -> v64 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_065_for_tests(connection: &Connection) -> Result<()> {
+    super::crypto::revert_066_for_tests(connection)?;
     let tables = [
         "news_item_translations",
         "monitor_news_findings",
