@@ -29,12 +29,15 @@ mod providers;
 pub mod recognition;
 pub mod recognizer;
 pub mod recordings;
+pub mod remote_tls;
 pub mod report_bundle;
 mod schedule;
 pub mod sources;
 pub mod storage;
 pub mod task;
 pub mod translation;
+pub mod worker_lease;
 
 pub use error::{Error, Result};
 pub use execution::sandbox;
+pub use execution::translate_batch;

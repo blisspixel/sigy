@@ -1845,6 +1845,15 @@ mod event_tests {
                     after: None,
                 },
             },
+            Operation::Worker {
+                command: super::super::WorkerOperation::Status {},
+            },
+            Operation::Worker {
+                command: super::super::WorkerOperation::List {},
+            },
+            Operation::Worker {
+                command: super::super::WorkerOperation::MemoStats {},
+            },
         ] {
             assert_eq!(mutation_event(&op), None, "unexpected event for {op:?}");
         }

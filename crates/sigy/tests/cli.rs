@@ -1132,3 +1132,119 @@ fn verify_cli_okf_export(lib_dir: &std::path::Path, export_dir: &std::path::Path
     assert_eq!(verify_doc["verified_markdown_pages"], 2);
     Ok(())
 }
+
+#[test]
+fn worker_container_render_emits_network_disabled_specs() -> TestResult {
+    let digest = "a".repeat(64);
+    let container_out = common::output(Command::new(env!("CARGO_BIN_EXE_sigy")).args([
+        "--json",
+        "worker",
+        "render-container",
+        "--image",
+        &format!("ghcr.io/sigy/worker@sha256:{digest}"),
+        "--task",
+        "task-1",
+        "--spec-sha256",
+        &"b".repeat(64),
+        "--workspace",
+        "/tmp/sigy-w1",
+    ]))?;
+    assert!(
+        container_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&container_out.stderr)
+    );
+    let container_doc: serde_json::Value = serde_json::from_slice(&container_out.stdout)?;
+    assert_eq!(container_doc["kind"], "rootless_container");
+    let argv = container_doc["argv"].as_array().ok_or("argv array")?;
+    assert!(argv.iter().any(|v| v == "none"));
+    assert!(argv.iter().any(|v| v == "--cap-drop=ALL"));
+
+    let k8s_out = common::output(Command::new(env!("CARGO_BIN_EXE_sigy")).args([
+        "worker",
+        "render-container",
+        "--k8s",
+        "--image",
+        &format!("ghcr.io/sigy/worker@sha256:{digest}"),
+        "--task",
+        "task-1",
+        "--spec-sha256",
+        &"b".repeat(64),
+        "--workspace",
+        "/tmp/sigy-w1",
+    ]))?;
+    assert!(k8s_out.status.success());
+    let k8s_text = String::from_utf8(k8s_out.stdout)?;
+    assert!(k8s_text.contains("kind: Job"));
+    assert!(k8s_text.contains("backoffLimit: 0"));
+    assert!(k8s_text.contains("deny-default"));
+    Ok(())
+}
+
+#[test]
+fn worker_commands_and_container_spec_render_roundtrip() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let lib_dir = dir.path().join("lib");
+    assert!(
+        common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["library", "init"]),
+        )?
+        .status
+        .success()
+    );
+
+    let reg = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args([
+                "--json",
+                "worker",
+                "register",
+                "gpu-node-1",
+                "--class",
+                "remote_mtls",
+                "--device",
+                "radeon-780m",
+                "--profile",
+                "turbo",
+                "--max-leases",
+                "2",
+            ]),
+    )?;
+    assert!(
+        reg.status.success(),
+        "{}",
+        String::from_utf8_lossy(&reg.stderr)
+    );
+    let reg_doc: serde_json::Value = serde_json::from_slice(&reg.stdout)?;
+    assert_eq!(reg_doc["worker"]["workers"][0]["id"], "gpu-node-1");
+
+    for sub in ["status", "list", "reap-expired", "memo-stats", "memo-clear"] {
+        let out = common::output(
+            Command::new(env!("CARGO_BIN_EXE_sigy"))
+                .arg("--data-dir")
+                .arg(&lib_dir)
+                .args(["--json", "worker", sub]),
+        )?;
+        assert!(
+            out.status.success(),
+            "worker {sub}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let revoke = common::output(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&lib_dir)
+            .args(["--json", "worker", "set-state", "gpu-node-1", "revoked"]),
+    )?;
+    assert!(revoke.status.success());
+    let revoke_doc: serde_json::Value = serde_json::from_slice(&revoke.stdout)?;
+    assert_eq!(revoke_doc["worker"]["workers"][0]["state"], "revoked");
+    Ok(())
+}

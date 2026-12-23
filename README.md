@@ -1,6 +1,6 @@
 # Sigy
 
-**Practical signals intelligence for everyday people.** Explore internet radio and podcasts, keep recordings, read across languages, and trace findings back to their sources. The CLI (`sigy`), terminal explorer (`sigy tui`), and true native macOS/Linux/Windows desktop workstation (`sigy-desktop`, zero web or WebView wrappers) all share one persistent background service on the same machine over IPC v66 (`sigy-client`) so capture keeps running when you close any client.
+**Practical signals intelligence for everyday people.** Explore internet radio and podcasts, keep recordings, read across languages, and trace findings back to their sources. The CLI (`sigy`), terminal explorer (`sigy tui`), and true native macOS/Linux/Windows desktop workstation (`sigy-desktop`, zero web or WebView wrappers) all share one persistent background service on the same machine over IPC v67 (`sigy-client`, plus opt-in PQ-hybrid mTLS remote control) so capture keeps running when you close any client.
 
 **Development preview.** Language quality and broad platform support are not qualified. See [platform limits](docs/install.md#platform-limits).
 
@@ -62,7 +62,7 @@ Your library and local processing stay on your machine by default. Paid processi
 
 ## Where it's going
 
-A full-screen world listening desk with major-city discovery, playback, and a radio DVR across the CLI, terminal explorer, and native desktop. All clients share one service on the machine over IPC v66. Later waves cover larger libraries, remote workers, and measured language quality. The native desktop and target-aware translation identity are implemented. Non-English quality, OS screen-reader tree export, physical audio and display matrices, and scaled storage remain open. See the [roadmap](ROADMAP.md#whats-next) and [near-term briefs](docs/development/near-term-implementation.md).
+A full-screen world listening desk with major-city discovery, playback, and a radio DVR across the CLI, terminal explorer, and native desktop. All clients share one service over IPC v67 (`sigy-client` local sockets by default, plus opt-in `X25519MLKEM768` mTLS remote control and fenced remote workers). Later waves cover external PostgreSQL/S3 production drivers, Stage 8-12 signal and cryptography workbenches, and measured language quality. The native desktop, target-aware translation identity, and Wave 17 worker/mTLS/memo/conformance foundations are implemented. Non-English quality, OS screen-reader tree export, physical audio and display matrices, and physical remote-node benchmarks remain open. See the [roadmap](ROADMAP.md#whats-next) and [near-term briefs](docs/development/near-term-implementation.md).
 
 Later work includes [larger libraries and time-aware knowledge](docs/design/storage-and-memory.md), [receive-only SDR and packet sources](docs/design/recording-metadata.md#receive-only-source-qualification), an optional [learning campaign](docs/design/learning-experiences.md), and a [Strange Signals Desk](docs/design/strange-signals.md). Capacity, language quality, and recovery must be measured before support claims.
 

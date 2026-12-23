@@ -1,16 +1,22 @@
 //! Live multi-client IPC v63 integration tests across simultaneous CLI, TUI, and Desktop clients.
 
-use std::{path::Path, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use sigy_client::{
-    ArchiveQuery, ClientId, ClientRole, EVENT_RING_CAPACITY, EventUpdate, PROTOCOL_VERSION,
-    ServiceEventKind, SigyClient, StationFilter,
+    ArchiveQuery, ClientId, ClientRole, EVENT_RING_CAPACITY, EventUpdate, ExecutorClass,
+    PROTOCOL_VERSION, RemoteEndpoint, RemoteTlsClientConfig, ServiceEventKind, SigyClient,
+    StationFilter,
 };
 use sigy_service::{
     Error,
     control::{self, ClaimOperation, MonitorOperation, Operation, TaskOperation},
     library::Library,
     monitor::{MonitorSpec, MonitorTerm},
+    remote_tls::RemoteTlsServerConfig,
     sources::{HttpSource, NetworkScope, RedirectPolicy},
     storage::Store,
     task::TaskSpec,
@@ -508,5 +514,71 @@ async fn assert_missing_typed_reads_fail(client: &SigyClient) -> TestResult {
             .await
             .is_err()
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_mtls_client_matches_local_ipc_snapshot_and_worker_queries() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("workspace root")?
+        .join("crates/sigy-service/tests/fixtures/mtls");
+    let library = Library::open(dir.path(), true)?;
+    let (shutdown, signal) = oneshot::channel();
+    let (bound_tx, bound_rx) = oneshot::channel();
+    let task = tokio::spawn(control::run_with_remote(
+        library,
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        RemoteTlsServerConfig {
+            cert_chain_path: fixtures.join("server-cert.der"),
+            private_key_path: fixtures.join("server-key.der"),
+            client_ca_path: fixtures.join("ca-cert.der"),
+            require_pq_hybrid: true,
+        },
+        Some(bound_tx),
+        async {
+            let _ = signal.await;
+        },
+    ));
+    let addr = timeout(Duration::from_secs(5), bound_rx).await??;
+
+    let remote_client = SigyClient::remote_for_role(
+        RemoteEndpoint {
+            addr,
+            server_name: "sigy-remote.invalid".to_owned(),
+            tls: RemoteTlsClientConfig {
+                ca_cert_path: fixtures.join("ca-cert.der"),
+                client_cert_path: fixtures.join("client-cert.der"),
+                client_key_path: fixtures.join("client-key.der"),
+                require_pq_hybrid: true,
+            },
+        },
+        ClientRole::Desktop,
+    )?;
+    assert!(remote_client.is_remote());
+
+    let registered = remote_client
+        .worker_register(
+            "worker-alpha",
+            ExecutorClass::RemoteMtls,
+            "radeon-780m",
+            vec!["turbo".to_owned()],
+            2,
+        )
+        .await?;
+    assert_eq!(registered.workers.len(), 1);
+    assert_eq!(registered.workers[0].id, "worker-alpha");
+
+    let local_client = SigyClient::for_role(dir.path(), ClientRole::Cli)?;
+    let local_status = local_client.worker_status().await?;
+    let remote_status = remote_client.worker_status().await?;
+    assert_eq!(local_status, remote_status);
+    assert_eq!(remote_client.worker_list().await?.len(), 1);
+    assert_eq!(remote_client.worker_memo_stats().await?.capacity, 16_384);
+
+    let _ = shutdown.send(());
+    timeout(Duration::from_secs(5), task).await???;
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! Shared UI-independent client SDK for Sigy CLI, TUI, and native desktop applications.
 //!
-//! `sigy-client` owns typed IPC v66 exchanges, per-client playback session isolation,
+//! `sigy-client` owns typed IPC v67 exchanges (both local socket IPC and opt-in
+//! PQ-hybrid mTLS remote control), per-client playback session isolation,
 //! generation-fenced bounded concurrency lanes, cursor-based event subscription with
 //! gap-safe resynchronization, and Operation 37 metered PCM activity channels.
 //! It never opens a SQLite catalog or library lock directly; all durable authority stays
@@ -11,7 +12,7 @@ mod events;
 mod identity;
 mod workspace;
 
-pub use client::SigyClient;
+pub use client::{RemoteEndpoint, SigyClient};
 pub use events::{EventStream, EventUpdate};
 pub use identity::{ClientId, ClientRole};
 pub use sigy_service::{
@@ -30,7 +31,7 @@ pub use sigy_service::{
         MAX_EVENT_BATCH, MAX_EVENT_WAIT_MS, MonitorPage, OrderedStationPage, PROTOCOL_VERSION,
         PlaybackView, RecognitionView, RecordingPage, ScheduleOccurrenceView, SchedulePage,
         ScheduleRuleView, ServiceEvent, ServiceEventKind, ServiceView, Snapshot, SourcePage,
-        StorageOperation, TaskPage,
+        StorageOperation, TaskPage, WorkerOperation,
     },
     diagnostics::{DiagnosticComponent, DiagnosticEvent, DiagnosticsStatus},
     discovery::{RefreshRequest, StationFilter},
@@ -53,6 +54,7 @@ pub use sigy_service::{
         DEFAULT_WINDOW_MS, FULL_SCALE_MILLI, MeterChannel, MeterFrame, MeterPublisher,
         MeterSubscriber, PcmMeter,
     },
+    remote_tls::{NegotiatedTlsInfo, REMOTE_CONTROL_ALPN, RemoteTlsClientConfig},
     report_bundle::{BundleKind, ReportBundleManifest, VerifiedReportBundle},
     sources::{NetworkScope, RedirectPolicy},
     storage::{
@@ -75,5 +77,9 @@ pub use sigy_service::{
         planner::{PlanStepView, PlannerProfileView, TaskPlanView},
     },
     translation::{TranslationPage, TranslationPairView},
+    worker_lease::{
+        ContainmentKind, ExecutorClass, LeaseState, MemoHit, MemoStats, WorkerHeartbeatOutcome,
+        WorkerLeaseView, WorkerRegistration, WorkerSnapshot, WorkerState, WorkerSubmissionOutcome,
+    },
 };
 pub use workspace::WorkspaceSummary;
