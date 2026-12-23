@@ -1421,6 +1421,11 @@ mod tests {
                 sigy_service::control::StorageOperation::Placement {}
                     | sigy_service::control::StorageOperation::ProjectionStatus {}
             ),
+            Operation::Knowledge { command } => !matches!(
+                command,
+                sigy_service::control::KnowledgeOperation::TopicProjection { .. }
+                    | sigy_service::control::KnowledgeOperation::ShowContext { .. }
+            ),
             Operation::Status {}
             | Operation::ListSources { .. }
             | Operation::ShowSource { .. }

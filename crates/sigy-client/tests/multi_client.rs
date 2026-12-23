@@ -449,6 +449,10 @@ async fn wave15_typed_metadata_and_favorite_helpers_work_over_ipc() -> TestResul
     let matches = client.monitor_matches("mon-cov", 0, 86_400_000).await?;
     assert_eq!(matches.id, "mon-cov");
 
+    let topic = client.topic_projection("mon-cov", Some(16), None).await?;
+    assert_eq!(topic.monitor_id.as_deref(), Some("mon-cov"));
+    assert_eq!(topic.edges, Vec::new());
+
     let claim = client.show_claim("claim-cov").await?;
     assert_eq!(claim.id, "claim-cov");
 
@@ -496,6 +500,7 @@ async fn assert_missing_typed_reads_fail(client: &SigyClient) -> TestResult {
     );
     assert!(client.show_finding("mon-cov", "missing-f").await.is_err());
     assert!(client.show_briefing("mon-cov", "missing-b").await.is_err());
+    assert!(client.task_context("task-cov", None).await.is_err());
     assert!(client.task_plan_status("missing-plan").await.is_err());
     assert!(
         client

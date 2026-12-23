@@ -11,7 +11,7 @@ use clap::Subcommand;
 use sigy_service::{
     control::{self, Operation, Snapshot},
     library::Library,
-    lifecycle::{ServicePlatform, ServiceUnitSpec, render_unit},
+    lifecycle::{HostDeploymentProfile, ServicePlatform, ServiceUnitSpec, render_unit},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -37,7 +37,28 @@ pub enum ServiceCommand {
         /// Explicit sigy executable path to embed. Defaults to the current binary path.
         #[arg(long)]
         executable: Option<PathBuf>,
+        /// Optional single-host capacity profile (`desktop_local`, `small_server_arm64`, `dedicated_storage_host`).
+        #[arg(long, value_parser = ["desktop_local", "small_server_arm64", "dedicated_storage_host"])]
+        host_profile: Option<String>,
+        /// Explicit non-default local/external media volume root to annotate in the unit environment.
+        #[arg(long)]
+        media_store_root: Option<PathBuf>,
+        /// Explicit bounded scratch directory to annotate in the unit environment.
+        #[arg(long)]
+        scratch_dir: Option<PathBuf>,
+        /// Service cgroup / advisory memory ceiling in MiB (256..=65536).
+        #[arg(long)]
+        memory_max_mib: Option<u32>,
     },
+}
+
+/// Optional host profile and volume overrides for [`execute_unit`].
+#[derive(Debug, Default)]
+pub struct UnitProfileOptions<'a> {
+    pub host_profile: Option<&'a str>,
+    pub media_store_root: Option<&'a Path>,
+    pub scratch_dir: Option<&'a Path>,
+    pub memory_max_mib: Option<u32>,
 }
 
 /// Render a read-only OS service definition without contacting any running service or modifying OS state.
@@ -45,6 +66,7 @@ pub fn execute_unit(
     directory: &Path,
     platform: Option<&str>,
     executable: Option<&Path>,
+    options: &UnitProfileOptions<'_>,
     json: bool,
 ) -> Result<()> {
     let target = match platform {
@@ -55,10 +77,18 @@ pub fn execute_unit(
         Some(path) => path.to_path_buf(),
         None => std::env::current_exe()?,
     };
+    let host_profile = options
+        .host_profile
+        .map(HostDeploymentProfile::parse)
+        .transpose()?;
     let spec = ServiceUnitSpec {
         platform: target,
         executable: exe_path.display().to_string(),
         data_dir: directory.display().to_string(),
+        host_profile,
+        media_store_root: options.media_store_root.map(|p| p.display().to_string()),
+        scratch_dir: options.scratch_dir.map(|p| p.display().to_string()),
+        memory_max_mib: options.memory_max_mib,
     };
     let rendered = render_unit(&spec)?;
     let mut stdout = io::stdout().lock();
@@ -177,11 +207,19 @@ mod tests {
     fn service_unit_renders_all_platforms_in_text_and_json() -> Result<()> {
         let dir = Path::new("/tmp/sigy-unit-test");
         let exe = Path::new("/usr/local/bin/sigy");
+        let defaults = UnitProfileOptions::default();
         for platform in ["linux", "macos", "windows"] {
-            execute_unit(dir, Some(platform), Some(exe), false)?;
-            execute_unit(dir, Some(platform), Some(exe), true)?;
+            execute_unit(dir, Some(platform), Some(exe), &defaults, false)?;
+            execute_unit(dir, Some(platform), Some(exe), &defaults, true)?;
         }
-        assert!(execute_unit(dir, Some("unknown-os"), Some(exe), false).is_err());
+        let profiled = UnitProfileOptions {
+            host_profile: Some("small_server_arm64"),
+            media_store_root: Some(Path::new("/mnt/media")),
+            scratch_dir: Some(Path::new("/var/tmp/sigy")),
+            memory_max_mib: Some(1_024),
+        };
+        execute_unit(dir, Some("linux"), Some(exe), &profiled, false)?;
+        assert!(execute_unit(dir, Some("unknown-os"), Some(exe), &defaults, false).is_err());
         Ok(())
     }
 }

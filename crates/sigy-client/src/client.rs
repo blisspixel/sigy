@@ -1131,6 +1131,54 @@ impl SigyClient {
             .ok_or(Error::Protocol("projection status missing from response"))
     }
 
+    /// Inspect read-only topic projection edges and chronological timeline for a monitor (KM-02).
+    ///
+    /// # Errors
+    /// Returns IPC or protocol errors if `topic_projection` is missing.
+    pub async fn topic_projection(
+        &self,
+        monitor_id: &str,
+        max_items: Option<u32>,
+        cutoff_seq: Option<u64>,
+    ) -> Result<sigy_service::knowledge::TopicProjectionView> {
+        let snapshot = self
+            .metadata_request(Operation::Knowledge {
+                command: sigy_service::control::KnowledgeOperation::TopicProjection {
+                    monitor_id: monitor_id.to_owned(),
+                    max_items,
+                    cutoff_seq,
+                },
+            })
+            .await?;
+        snapshot
+            .topic_projection
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("topic projection missing from response"))
+    }
+
+    /// Inspect the latest (or specific versioned) frozen working-context envelope for a task (KM-03).
+    ///
+    /// # Errors
+    /// Returns IPC, protocol, or not-found errors if missing.
+    pub async fn task_context(
+        &self,
+        task_id: &str,
+        version: Option<u32>,
+    ) -> Result<sigy_service::knowledge::FrozenContextEnvelope> {
+        let snapshot = self
+            .metadata_request(Operation::Knowledge {
+                command: sigy_service::control::KnowledgeOperation::ShowContext {
+                    task_id: task_id.to_owned(),
+                    version,
+                },
+            })
+            .await?;
+        snapshot
+            .context_envelope
+            .map(|boxed| *boxed)
+            .ok_or(Error::Protocol("context envelope missing from response"))
+    }
+
     /// Load a unified UI-independent workspace summary over the bounded metadata lane.
     ///
     /// # Errors

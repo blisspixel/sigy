@@ -10,6 +10,80 @@ use serde::{Deserialize, Serialize};
 use crate::{Error, Result};
 
 const MAX_PATH_BYTES: usize = 4_096;
+const MIN_MEMORY_MAX_MIB: u32 = 256;
+const MAX_MEMORY_MAX_MIB: u32 = 65_536;
+
+/// Single-host deployment profile identifying pinned capacity targets without auto-measuring hardware (ST-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostDeploymentProfile {
+    DesktopLocal,
+    SmallServerArm64,
+    DedicatedStorageHost,
+}
+
+impl HostDeploymentProfile {
+    /// Canonical CLI and environment token.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DesktopLocal => "desktop_local",
+            Self::SmallServerArm64 => "small_server_arm64",
+            Self::DedicatedStorageHost => "dedicated_storage_host",
+        }
+    }
+
+    /// Parse a profile token (`desktop_local`, `small_server_arm64`, `dedicated_storage_host`).
+    ///
+    /// # Errors
+    /// Refuses unknown host profile names.
+    pub fn parse(token: &str) -> Result<Self> {
+        match token.trim().to_ascii_lowercase().as_str() {
+            "desktop" | "desktop_local" => Ok(Self::DesktopLocal),
+            "arm64" | "small_server" | "small_server_arm64" => Ok(Self::SmallServerArm64),
+            "storage" | "dedicated_storage" | "dedicated_storage_host" => {
+                Ok(Self::DedicatedStorageHost)
+            }
+            _ => Err(Error::InvalidInput("host deployment profile")),
+        }
+    }
+
+    /// Human-readable label for generated service unit notes and descriptions.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DesktopLocal => "Desktop Local Workstation",
+            Self::SmallServerArm64 => "Small Server ARM64 Node",
+            Self::DedicatedStorageHost => "Dedicated Storage Host",
+        }
+    }
+
+    /// Conservative default service memory cap in MiB for systemd cgroup rendering.
+    #[must_use]
+    pub const fn default_memory_max_mib(self) -> u32 {
+        match self {
+            Self::DesktopLocal => 2_048,
+            Self::SmallServerArm64 => 1_024,
+            Self::DedicatedStorageHost => 4_096,
+        }
+    }
+
+    /// Honest qualification disclaimer stating profile limits do not measure physical endurance.
+    #[must_use]
+    pub const fn unmeasured_profile_note(self) -> &'static str {
+        match self {
+            Self::DesktopLocal => {
+                "Profile limits are unmeasured workstation defaults; thermal, battery, and disk endurance require host qualification."
+            }
+            Self::SmallServerArm64 => {
+                "Profile limits are unmeasured ARM64 server defaults; flash endurance, thermal throttling, and CPU speed remain unmeasured until qualified."
+            }
+            Self::DedicatedStorageHost => {
+                "Profile limits are unmeasured storage-host defaults; local authority stays out of network mounts and storage endurance remains unmeasured."
+            }
+        }
+    }
+}
 
 /// Target OS user-level service manager supported by Sigy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,17 +153,43 @@ pub struct ServiceUnitSpec {
     pub platform: ServicePlatform,
     pub executable: String,
     pub data_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_profile: Option<HostDeploymentProfile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_store_root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratch_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max_mib: Option<u32>,
 }
 
 impl ServiceUnitSpec {
-    /// Validate executable and library paths against control characters and empty values.
+    /// Validate executable, library, volume paths, and optional memory caps.
     ///
     /// # Errors
-    /// Refuses empty, overlong, or control-bearing paths.
+    /// Refuses empty, overlong, or control-bearing paths, or out-of-range memory caps.
     pub fn validate(&self) -> Result<()> {
         validate_service_path(&self.executable, "service executable path")?;
         validate_service_path(&self.data_dir, "service data directory path")?;
+        if let Some(root) = &self.media_store_root {
+            validate_service_path(root, "service media store root path")?;
+        }
+        if let Some(scratch) = &self.scratch_dir {
+            validate_service_path(scratch, "service scratch directory path")?;
+        }
+        if let Some(mem) = self.memory_max_mib
+            && !(MIN_MEMORY_MAX_MIB..=MAX_MEMORY_MAX_MIB).contains(&mem)
+        {
+            return Err(Error::InvalidInput("service memory_max_mib out of bounds"));
+        }
         Ok(())
+    }
+
+    fn effective_memory_max_mib(&self) -> Option<u32> {
+        self.memory_max_mib.or_else(|| {
+            self.host_profile
+                .map(HostDeploymentProfile::default_memory_max_mib)
+        })
     }
 }
 
@@ -130,8 +230,34 @@ fn validate_service_path(value: &str, field: &'static str) -> Result<()> {
 }
 
 fn render_linux_systemd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
+    use std::fmt::Write as _;
+
     let exe = escape_systemd_arg(&spec.executable);
     let dir = escape_systemd_arg(&spec.data_dir);
+    let mut extras = String::new();
+    let mut notes = vec![
+        "Delegates cpu, memory, and pids controllers so native workers run in bounded sub-cgroups."
+            .to_owned(),
+        "UMask=0077 keeps catalog, IPC endpoint, and diagnostics strictly owner-private."
+            .to_owned(),
+        "Never modifies systemd automatically; write and enable explicitly as the local user."
+            .to_owned(),
+    ];
+    if let Some(mem) = spec.effective_memory_max_mib() {
+        let _ = writeln!(extras, "MemoryMax={mem}M");
+    }
+    if let Some(profile) = spec.host_profile {
+        let _ = writeln!(extras, "Environment=SIGY_HOST_PROFILE={}", profile.as_str());
+        notes.push(profile.unmeasured_profile_note().to_owned());
+    }
+    if let Some(root) = &spec.media_store_root {
+        let escaped = escape_systemd_arg(root);
+        let _ = writeln!(extras, "Environment=\"SIGY_MEDIA_STORE_ROOT={escaped}\"");
+    }
+    if let Some(scratch) = &spec.scratch_dir {
+        let escaped = escape_systemd_arg(scratch);
+        let _ = writeln!(extras, "Environment=\"SIGY_SCRATCH_DIR={escaped}\"");
+    }
     let content = format!(
         "[Unit]\n\
          Description=Sigy local-first signals service\n\
@@ -149,6 +275,7 @@ fn render_linux_systemd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
          TimeoutStopSec=5s\n\
          UMask=0077\n\
          Environment=SIGY_DELEGATED_LAUNCH=1\n\
+         {extras}\
          \n\
          [Install]\n\
          WantedBy=default.target\n"
@@ -165,17 +292,57 @@ fn render_linux_systemd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
             "systemctl --user daemon-reload".to_owned(),
             "systemctl --user enable --now sigy-service.service".to_owned(),
         ],
-        notes: vec![
-            "Delegates cpu, memory, and pids controllers so native workers run in bounded sub-cgroups.".to_owned(),
-            "UMask=0077 keeps catalog, IPC endpoint, and diagnostics strictly owner-private.".to_owned(),
-            "Never modifies systemd automatically; write and enable explicitly as the local user.".to_owned(),
-        ],
+        notes,
     }
 }
 
 fn render_macos_launchd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
+    use std::fmt::Write as _;
+
     let exe = escape_xml(&spec.executable);
     let dir = escape_xml(&spec.data_dir);
+    let mut env_entries = String::new();
+    let mut notes = vec![
+        "Passes explicit ProgramArguments directly to launchd with zero shell evaluation.".to_owned(),
+        "Umask 63 (octal 0077) keeps local library files and IPC sockets owner-private.".to_owned(),
+        "Worker containment uses Seatbelt (/usr/bin/sandbox-exec) and process groups; RSS cgroup caps do not exist on macOS.".to_owned(),
+    ];
+    if let Some(profile) = spec.host_profile {
+        let _ = write!(
+            env_entries,
+            "    <key>SIGY_HOST_PROFILE</key>\n    <string>{}</string>\n",
+            escape_xml(profile.as_str())
+        );
+        notes.push(profile.unmeasured_profile_note().to_owned());
+    }
+    if let Some(root) = &spec.media_store_root {
+        let _ = write!(
+            env_entries,
+            "    <key>SIGY_MEDIA_STORE_ROOT</key>\n    <string>{}</string>\n",
+            escape_xml(root)
+        );
+    }
+    if let Some(scratch) = &spec.scratch_dir {
+        let _ = write!(
+            env_entries,
+            "    <key>SIGY_SCRATCH_DIR</key>\n    <string>{}</string>\n",
+            escape_xml(scratch)
+        );
+    }
+    if let Some(mem) = spec.effective_memory_max_mib() {
+        let _ = write!(
+            env_entries,
+            "    <key>SIGY_MEMORY_MAX_MIB</key>\n    <string>{mem}</string>\n"
+        );
+        notes.push(format!(
+            "Advisory target {mem} MiB recorded; macOS launchd has no cgroup MemoryMax enforcement."
+        ));
+    }
+    let env_block = if env_entries.is_empty() {
+        String::new()
+    } else {
+        format!("  <key>EnvironmentVariables</key>\n  <dict>\n{env_entries}  </dict>\n")
+    };
     let content = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -191,6 +358,7 @@ fn render_macos_launchd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
              <string>service</string>\n\
              <string>run</string>\n\
            </array>\n\
+         {env_block}\
            <key>RunAtLoad</key>\n\
            <true/>\n\
            <key>KeepAlive</key>\n\
@@ -217,23 +385,41 @@ fn render_macos_launchd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
             "launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.sigy.service.plist".to_owned(),
             "launchctl kickstart -k gui/$(id -u)/com.sigy.service".to_owned(),
         ],
-        notes: vec![
-            "Passes explicit ProgramArguments directly to launchd with zero shell evaluation.".to_owned(),
-            "Umask 63 (octal 0077) keeps local library files and IPC sockets owner-private.".to_owned(),
-            "Worker containment uses Seatbelt (/usr/bin/sandbox-exec) and process groups; RSS cgroup caps do not exist on macOS.".to_owned(),
-        ],
+        notes,
     }
 }
 
 fn render_windows_task(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
+    use std::fmt::Write as _;
+
     let exe = escape_xml(&spec.executable);
     let quoted_dir = format!("\"{}\"", spec.data_dir.replace('"', "\"\""));
     let args = escape_xml(&format!("--data-dir {quoted_dir} service run"));
+    let mut description = "Sigy local-first signals service (current user)".to_owned();
+    let mut notes = vec![
+        "Runs with RunLevel=LeastPrivilege under the interactive user token; no administrator privilege required.".to_owned(),
+        "MultipleInstancesPolicy=IgnoreNew cooperates with Sigy's single-writer library lock.".to_owned(),
+        "Native worker containment uses Windows Job Objects for process-tree and memory caps.".to_owned(),
+    ];
+    if let Some(profile) = spec.host_profile {
+        let _ = write!(description, " | profile={}", profile.as_str());
+        notes.push(profile.unmeasured_profile_note().to_owned());
+    }
+    if let Some(mem) = spec.effective_memory_max_mib() {
+        let _ = write!(description, " | memory_max_mib={mem}");
+    }
+    if let Some(root) = &spec.media_store_root {
+        let _ = write!(description, " | media_store_root={root}");
+    }
+    if let Some(scratch) = &spec.scratch_dir {
+        let _ = write!(description, " | scratch_dir={scratch}");
+    }
+    let escaped_desc = escape_xml(&description);
     let content = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
          <Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
            <RegistrationInfo>\n\
-             <Description>Sigy local-first signals service (current user)</Description>\n\
+             <Description>{escaped_desc}</Description>\n\
              <URI>\\Sigy\\SigyService</URI>\n\
            </RegistrationInfo>\n\
            <Triggers>\n\
@@ -276,11 +462,7 @@ fn render_windows_task(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
             "schtasks /Create /TN \"\\Sigy\\SigyService\" /XML \"$env:LOCALAPPDATA\\sigy\\SigyService.xml\" /F".to_owned(),
             "schtasks /Run /TN \"\\Sigy\\SigyService\"".to_owned(),
         ],
-        notes: vec![
-            "Runs with RunLevel=LeastPrivilege under the interactive user token; no administrator privilege required.".to_owned(),
-            "MultipleInstancesPolicy=IgnoreNew cooperates with Sigy's single-writer library lock.".to_owned(),
-            "Native worker containment uses Windows Job Objects for process-tree and memory caps.".to_owned(),
-        ],
+        notes,
     }
 }
 
@@ -343,6 +525,10 @@ mod tests {
                 platform,
                 executable: exe.to_owned(),
                 data_dir: dir.to_owned(),
+                host_profile: None,
+                media_store_root: None,
+                scratch_dir: None,
+                memory_max_mib: None,
             };
             let rendered = render_unit(&spec)?;
             assert_eq!(rendered.platform, platform);
@@ -363,6 +549,10 @@ mod tests {
             platform: ServicePlatform::MacosLaunchd,
             executable: "/opt/sigy&<tool>\"'".to_owned(),
             data_dir: "/tmp/dir<1>&2".to_owned(),
+            host_profile: None,
+            media_store_root: None,
+            scratch_dir: None,
+            memory_max_mib: None,
         };
         let mac = render_unit(&xml_spec)?;
         assert!(mac.content.contains("&amp;&lt;tool&gt;&quot;&apos;"));
@@ -372,6 +562,10 @@ mod tests {
             platform: ServicePlatform::LinuxSystemdUser,
             executable: "/opt/$HOME/%n/\"sigy\"".to_owned(),
             data_dir: "/var/data\\1".to_owned(),
+            host_profile: None,
+            media_store_root: None,
+            scratch_dir: None,
+            memory_max_mib: None,
         };
         let linux = render_unit(&systemd_spec)?;
         assert!(linux.content.contains("$$HOME/%%n/\\\"sigy\\\""));
@@ -382,9 +576,98 @@ mod tests {
                 platform: ServicePlatform::LinuxSystemdUser,
                 executable: bad.to_owned(),
                 data_dir: "/tmp/ok".to_owned(),
+                host_profile: None,
+                media_store_root: None,
+                scratch_dir: None,
+                memory_max_mib: None,
             };
             assert!(render_unit(&spec).is_err(), "expected error for {bad:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn host_deployment_profiles_render_bounded_volumes_and_validate_inputs() -> Result<()> {
+        for (profile, expected_mem) in [
+            (HostDeploymentProfile::DesktopLocal, 2_048_u32),
+            (HostDeploymentProfile::SmallServerArm64, 1_024_u32),
+            (HostDeploymentProfile::DedicatedStorageHost, 4_096_u32),
+        ] {
+            let spec = ServiceUnitSpec {
+                platform: ServicePlatform::LinuxSystemdUser,
+                executable: "/usr/local/bin/sigy".to_owned(),
+                data_dir: "/var/lib/sigy".to_owned(),
+                host_profile: Some(profile),
+                media_store_root: Some("/mnt/media-vol".to_owned()),
+                scratch_dir: Some("/var/tmp/sigy-scratch".to_owned()),
+                memory_max_mib: None,
+            };
+            let rendered = render_unit(&spec)?;
+            assert!(
+                rendered
+                    .content
+                    .contains(&format!("MemoryMax={expected_mem}M"))
+            );
+            assert!(
+                rendered
+                    .content
+                    .contains(&format!("SIGY_HOST_PROFILE={}", profile.as_str()))
+            );
+            assert!(
+                rendered
+                    .content
+                    .contains("SIGY_MEDIA_STORE_ROOT=/mnt/media-vol")
+            );
+            assert!(
+                rendered
+                    .content
+                    .contains("SIGY_SCRATCH_DIR=/var/tmp/sigy-scratch")
+            );
+            assert!(rendered.notes.iter().any(|n| n.contains("unmeasured")));
+            let _ = profile.label();
+        }
+
+        let mac_profiled = render_unit(&ServiceUnitSpec {
+            platform: ServicePlatform::MacosLaunchd,
+            executable: "/usr/local/bin/sigy".to_owned(),
+            data_dir: "/Users/sigy/lib".to_owned(),
+            host_profile: Some(HostDeploymentProfile::SmallServerArm64),
+            media_store_root: Some("/Volumes/Sigy<Media>".to_owned()),
+            scratch_dir: None,
+            memory_max_mib: Some(1_536),
+        })?;
+        assert!(mac_profiled.content.contains("EnvironmentVariables"));
+        assert!(mac_profiled.content.contains("Sigy&lt;Media&gt;"));
+        assert!(mac_profiled.notes.iter().any(|n| n.contains("1536 MiB")));
+
+        let win_profiled = render_unit(&ServiceUnitSpec {
+            platform: ServicePlatform::WindowsTaskScheduler,
+            executable: "C:\\Program Files\\Sigy\\sigy.exe".to_owned(),
+            data_dir: "D:\\sigy".to_owned(),
+            host_profile: Some(HostDeploymentProfile::DedicatedStorageHost),
+            media_store_root: Some("E:\\media&store".to_owned()),
+            scratch_dir: Some("C:\\temp\\sigy".to_owned()),
+            memory_max_mib: Some(8_192),
+        })?;
+        assert!(win_profiled.content.contains("dedicated_storage_host"));
+        assert!(win_profiled.content.contains("E:\\media&amp;store"));
+
+        for bad_mem in [255_u32, 65_537_u32] {
+            assert!(
+                render_unit(&ServiceUnitSpec {
+                    platform: ServicePlatform::LinuxSystemdUser,
+                    executable: "/usr/local/bin/sigy".to_owned(),
+                    data_dir: "/var/lib/sigy".to_owned(),
+                    host_profile: None,
+                    media_store_root: None,
+                    scratch_dir: None,
+                    memory_max_mib: Some(bad_mem),
+                })
+                .is_err()
+            );
+        }
+        assert!(HostDeploymentProfile::parse("small_server_arm64").is_ok());
+        assert!(HostDeploymentProfile::parse("unknown").is_err());
         Ok(())
     }
 

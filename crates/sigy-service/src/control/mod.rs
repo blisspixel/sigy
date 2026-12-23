@@ -76,7 +76,7 @@ pub use server::{request, run};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 65;
+pub const PROTOCOL_VERSION: u32 = 66;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -203,6 +203,42 @@ pub enum Operation {
     Storage {
         command: StorageOperation,
     },
+    /// Inspect temporal topic projections, sync projection edges, or freeze task context envelopes (schema v62, Wave 16C).
+    Knowledge {
+        command: KnowledgeOperation,
+    },
+}
+
+/// Temporal topic projection and frozen task-context operations (IPC v66, Wave 16C).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnowledgeOperation {
+    TopicProjection {
+        monitor_id: String,
+        #[serde(default)]
+        max_items: Option<u32>,
+        #[serde(default)]
+        cutoff_seq: Option<u64>,
+    },
+    SyncProjection {
+        #[serde(default)]
+        monitor_id: Option<String>,
+    },
+    FreezeContext {
+        task_id: String,
+        request_id: String,
+        #[serde(default)]
+        limits: crate::knowledge::ContextEnvelopeLimits,
+        #[serde(default)]
+        cutoff_seq: Option<u64>,
+        #[serde(default)]
+        snapshot_label: Option<String>,
+    },
+    ShowContext {
+        task_id: String,
+        #[serde(default)]
+        version: Option<u32>,
+    },
 }
 
 /// Owned media store placement and versioned lexical projection operations (IPC v65, Wave 16B).
@@ -256,6 +292,7 @@ impl std::fmt::Debug for Operation {
             Self::Events { .. } => "events",
             Self::Changes { .. } => "changes",
             Self::Storage { .. } => "storage",
+            Self::Knowledge { .. } => "knowledge",
         };
         f.debug_struct("Operation")
             .field("kind", &kind)
@@ -382,6 +419,12 @@ pub struct Snapshot {
     /// Rebuildable multilingual lexical projection watermark and generation status (AR-02, IPC v65).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projection: Option<Box<LexicalProjectionStatus>>,
+    /// Read-only temporal topic graph and timeline projection (KM-02, IPC v66).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topic_projection: Option<Box<crate::knowledge::TopicProjectionView>>,
+    /// Immutable versioned frozen task context envelope (KM-03, IPC v66).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_envelope: Option<Box<crate::knowledge::FrozenContextEnvelope>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -484,6 +527,7 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
             return Ok(view);
         }
         Operation::Storage { command } => return apply_storage(store, command),
+        Operation::Knowledge { command } => return apply_knowledge(store, command),
         Operation::Podcast { command } => return podcast::apply(store, command),
         Operation::Schedule { command } => return schedule::apply(store, command),
         Operation::Analysis { command } => return analysis::apply(store, command),
@@ -606,6 +650,52 @@ fn apply_storage(store: &mut Store, command: StorageOperation) -> Result<Snapsho
     }
 }
 
+fn apply_knowledge(store: &mut Store, command: KnowledgeOperation) -> Result<Snapshot> {
+    match command {
+        KnowledgeOperation::TopicProjection {
+            monitor_id,
+            max_items,
+            cutoff_seq,
+        } => {
+            let topic = store.topic_projection(&monitor_id, max_items, cutoff_seq)?;
+            let mut view = snapshot(store)?;
+            view.topic_projection = Some(Box::new(topic));
+            Ok(view)
+        }
+        KnowledgeOperation::SyncProjection { monitor_id } => {
+            let topic = store.sync_topic_projection(monitor_id.as_deref(), Store::clock_ms()?)?;
+            let mut view = snapshot(store)?;
+            view.topic_projection = Some(Box::new(topic));
+            Ok(view)
+        }
+        KnowledgeOperation::FreezeContext {
+            task_id,
+            request_id,
+            limits,
+            cutoff_seq,
+            snapshot_label,
+        } => {
+            let envelope = store.freeze_task_context(
+                &task_id,
+                &request_id,
+                limits,
+                cutoff_seq,
+                snapshot_label.as_deref(),
+                Some(Store::clock_ms()?),
+            )?;
+            let mut view = snapshot(store)?;
+            view.context_envelope = Some(Box::new(envelope));
+            Ok(view)
+        }
+        KnowledgeOperation::ShowContext { task_id, version } => {
+            let envelope = store.task_context(&task_id, version)?;
+            let mut view = snapshot(store)?;
+            view.context_envelope = Some(Box::new(envelope));
+            Ok(view)
+        }
+    }
+}
+
 fn apply_register_source(
     store: &mut Store,
     revision_id: &str,
@@ -719,6 +809,8 @@ fn snapshot(store: &Store) -> Result<Snapshot> {
         revision_dependencies: None,
         placement: None,
         projection: None,
+        topic_projection: None,
+        context_envelope: None,
         captures: CaptureStatus {
             dispatch_available,
             dispatch_unavailable_reason,
