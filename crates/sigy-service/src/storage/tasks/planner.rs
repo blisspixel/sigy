@@ -537,7 +537,7 @@ impl Store {
                 reason,
             ));
         }
-        Ok(self.dispatch_validated_proposal(task_id, context, proposal, proposal_json, now))
+        self.dispatch_validated_proposal(task_id, context, proposal, proposal_json, now)
     }
 
     fn dispatch_validated_proposal(
@@ -547,46 +547,46 @@ impl Store {
         proposal: PlannerProposal,
         proposal_json: String,
         now: i64,
-    ) -> StepEval {
+    ) -> Result<StepEval> {
         let proposal_kind = proposal.kind();
         match proposal {
             PlannerProposal::ObserveCheckpoint { request_id } => {
                 match self.checkpoint_task(task_id, &request_id, context.checkpoint_count, now) {
-                    Ok(cp) => StepEval::accepted(
+                    Ok(cp) => Ok(StepEval::accepted(
                         proposal_kind,
                         proposal_json,
                         "task.checkpoint",
                         format!("checkpoint:{}", cp.ordinal),
-                    ),
-                    Err(_) => StepEval::rejected(
+                    )),
+                    Err(_) => Ok(StepEval::rejected(
                         proposal_kind,
                         proposal_json,
                         "refused",
                         "checkpoint-dispatch-refused",
-                    ),
+                    )),
                 }
             }
             PlannerProposal::FreezeEvidence { request_id } => {
                 match self.freeze_task_evidence(task_id, &request_id, context.snapshot_count, now) {
-                    Ok(snap) => StepEval::accepted(
+                    Ok(snap) => Ok(StepEval::accepted(
                         proposal_kind,
                         proposal_json,
                         "task.freeze_evidence",
                         format!("snapshot:{}", snap.ordinal),
-                    ),
-                    Err(_) => StepEval::rejected(
+                    )),
+                    Err(_) => Ok(StepEval::rejected(
                         proposal_kind,
                         proposal_json,
                         "refused",
                         "freeze-dispatch-refused",
-                    ),
+                    )),
                 }
             }
             PlannerProposal::PublishBriefing {
                 request_id,
                 briefing_id: _,
             } => self.dispatch_plan_publish(task_id, context, &request_id, proposal_json, now),
-            PlannerProposal::Abstain { reason } => StepEval {
+            PlannerProposal::Abstain { reason } => Ok(StepEval {
                 proposal_kind,
                 proposal_json,
                 outcome: "abstained",
@@ -594,13 +594,13 @@ impl Store {
                 dispatched_operation: None,
                 effect_id: None,
                 terminal: Some(("abstained", reason)),
-            },
+            }),
             PlannerProposal::Done { outcome, note } => {
                 let state = match outcome {
                     PlanOutcome::Complete => "completed",
                     PlanOutcome::Partial => "partial",
                 };
-                StepEval {
+                Ok(StepEval {
                     proposal_kind,
                     proposal_json,
                     outcome: "accepted",
@@ -608,7 +608,7 @@ impl Store {
                     dispatched_operation: None,
                     effect_id: None,
                     terminal: Some((state, note)),
-                }
+                })
             }
         }
     }
@@ -620,60 +620,74 @@ impl Store {
         request_id: &str,
         proposal_json: String,
         now: i64,
-    ) -> StepEval {
+    ) -> Result<StepEval> {
         let proposal_kind = "publish_briefing";
-        let expected_gen = self
-            .task_run(task_id)
-            .ok()
-            .flatten()
-            .map_or(0, |run| run.generation);
-        let started = if context.snapshot_count > 0 {
-            let spec = TaskSnapshotRunSpec {
-                snapshot_ordinal: context.snapshot_count,
-                maximum_findings: 16,
-            };
-            self.start_task_snapshot_run(task_id, request_id, &spec, expected_gen, now)
-                .map(|run| run.generation)
+        let mut current_gen = if let Some(run) = self.task_run(task_id)? {
+            if run.state == crate::task::run::TaskRunState::Running {
+                run.generation
+            } else if run.request_id == request_id {
+                return Ok(StepEval::accepted(
+                    proposal_kind,
+                    proposal_json,
+                    "task.publish",
+                    format!("run:{}", run.generation),
+                ));
+            } else {
+                return Ok(StepEval::rejected(
+                    proposal_kind,
+                    proposal_json,
+                    "refused",
+                    "publish-dispatch-refused",
+                ));
+            }
         } else {
-            let spec = TaskRunSpec {
-                checkpoint_ordinal: context.checkpoint_count,
-                maximum_findings: 16,
-            };
-            self.start_task_run(task_id, request_id, &spec, expected_gen, now)
-                .map(|run| run.generation)
-        };
-        let Ok(gen_id) = started else {
-            return StepEval {
-                proposal_kind,
-                proposal_json,
-                outcome: "refused",
-                refusal_reason: Some("publish-dispatch-refused".into()),
-                dispatched_operation: None,
-                effect_id: None,
-                terminal: None,
-            };
+            let started = retry_transient_work(|| {
+                if context.snapshot_count > 0 {
+                    let spec = TaskSnapshotRunSpec {
+                        snapshot_ordinal: context.snapshot_count,
+                        maximum_findings: 16,
+                    };
+                    self.start_task_snapshot_run(task_id, request_id, &spec, 0, now)
+                        .map(|run| run.generation)
+                } else {
+                    let spec = TaskRunSpec {
+                        checkpoint_ordinal: context.checkpoint_count,
+                        maximum_findings: 16,
+                    };
+                    self.start_task_run(task_id, request_id, &spec, 0, now)
+                        .map(|run| run.generation)
+                }
+            });
+            match started {
+                Ok(gen_id) => gen_id,
+                Err(err) if is_transient_work_error(&err) || matches!(err, Error::Database(_)) => {
+                    return Err(err);
+                }
+                Err(_) => {
+                    return Ok(StepEval::rejected(
+                        proposal_kind,
+                        proposal_json,
+                        "refused",
+                        "publish-dispatch-refused",
+                    ));
+                }
+            }
         };
         // Drive bounded publication intents deterministically (max 64 findings + 1 briefing).
-        let mut current_gen = gen_id;
-        for step_idx in 0..70_i64 {
-            let step_now = now.saturating_add(step_idx + 1);
-            let Ok(advanced) = self.advance_task_run(task_id, current_gen, step_now) else {
-                break;
-            };
+        for _step_idx in 0..70_i64 {
+            let advanced =
+                retry_transient_work(|| self.advance_task_run(task_id, current_gen, now))?;
             current_gen = advanced.generation;
             if advanced.state != crate::task::run::TaskRunState::Running {
                 break;
             }
         }
-        StepEval {
+        Ok(StepEval::accepted(
             proposal_kind,
             proposal_json,
-            outcome: "accepted",
-            refusal_reason: None,
-            dispatched_operation: Some("task.publish".into()),
-            effect_id: Some(format!("run:{current_gen}")),
-            terminal: None,
-        }
+            "task.publish",
+            format!("run:{current_gen}"),
+        ))
     }
 
     /// Terminate a running plan due to worker failure or explicit cancellation, releasing its claim.
@@ -1043,4 +1057,26 @@ fn read_profile_view(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Planner
             created_ms: row.get(13)?,
         })
     })())
+}
+
+fn is_transient_work_error(error: &Error) -> bool {
+    matches!(error, Error::Analysis("query-work-exhausted"))
+        || matches!(
+            error,
+            Error::Database(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.code == rusqlite::ErrorCode::OperationInterrupted
+        )
+}
+
+fn retry_transient_work<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
+    let mut attempt = 0_u8;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(err) if attempt < 2 && is_transient_work_error(&err) => {
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    }
 }

@@ -15,7 +15,7 @@ Sigy is a local catalog. The MCP server runs the same commands as the CLI agains
 
 - A tool can do only what that command already does. Feed text, station text, and earlier tool output do not grant a URL, a pin, a budget, or a new tool.
 - `budget_show` reports limits. There is no tool that changes them or enables a paid provider.
-- `podcast_subscribe` stores a feed. It does not resolve DNS or download. The URL, pin, and redirect policy are immutable for that subscription id.
+- `podcast_subscribe` stores a feed on public-internet scope. It does not resolve DNS or download. The URL and redirect policy are immutable for that subscription id (`--pin-address` stays CLI-only).
 - `doctor` checks the catalog, decoder, quota, and cache age. It does not refresh, delete, or use the network. A stale station cache stays searchable. Favorites stay. The suggested refresh command is explicit.
 - `record_pause` stops one running capture. The uncovered plan is a gap with a cause. A gap is not a silence file. Seeking inside that range fails.
 - `listen_file` plays one sealed segment. `listen_pause` stores a playhead and does not stop the capture or write a gap. `listen_seek` stays inside a published segment. The open tail is not readable. `listen_play` drops that playhead when it returns and leaves the capture running.

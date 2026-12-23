@@ -305,5 +305,73 @@ fn place_baseline_anomaly_respects_min_count_and_preserves_claims() -> TestResul
     assert_eq!(hit.signals[0].status, "unverified");
     assert!(hit.signals[0].provenance.contains("novelty=not_assessed"));
     assert_eq!(store.claim("claim-place-iso")?, claim);
+    verify_steady_place_baseline(&mut store, now_ms, &hit.signals[0].id)
+}
+
+fn verify_steady_place_baseline(store: &mut Store, now_ms: i64, first_id: &str) -> TestResult {
+    // Repeat evaluation in the exact same millisecond succeeds without PK collision,
+    // and below-baseline place activity does not fire `place_baseline_outlier_28d`.
+    let repeat = store.evaluate_place_anomalies("Tokyo", &["surge".to_owned()], 2, now_ms)?;
+    assert_eq!(repeat.signals.len(), 1);
+    assert_ne!(repeat.signals[0].id, first_id);
+
+    let mut steady_items = Vec::new();
+    for idx in 0..40_i64 {
+        let day_offset = (idx % 20 + 2) * 86_400_000;
+        steady_items.push(item(
+            &format!("steady-{idx}"),
+            "Tokyo steady grid report",
+            "Steady baseline note",
+            "Steady grid body.",
+            now_ms - day_offset,
+        ));
+    }
+    steady_items.push(item(
+        "steady-recent-1",
+        "Tokyo steady grid report",
+        "Recent steady 1",
+        "Recent steady 1 body.",
+        now_ms - 1_000,
+    ));
+    steady_items.push(item(
+        "steady-recent-2",
+        "Tokyo steady grid report",
+        "Recent steady 2",
+        "Recent steady 2 body.",
+        now_ms - 2_000,
+    ));
+    store.commit_news_refresh(
+        &NewsRefreshCommit {
+            source_id: "news-jp".to_owned(),
+            items: steady_items,
+            mark_omitted: false,
+            etag: None,
+            last_modified: None,
+            next_allowed_ms: None,
+            document_sha256: Some("f".repeat(64)),
+            pages_fetched: 1,
+            partial_count: 0,
+            unsupported_count: 0,
+            empty_count: 0,
+            robots_skipped_count: 0,
+            failure: None,
+            reset_failures: true,
+        },
+        now_ms + 1,
+    )?;
+    for idx in 0..40 {
+        store.geotag_news_item("news-jp", &format!("steady-{idx}"), None, now_ms + 1)?;
+    }
+    store.geotag_news_item("news-jp", "steady-recent-1", None, now_ms + 1)?;
+    store.geotag_news_item("news-jp", "steady-recent-2", None, now_ms + 1)?;
+    let steady = store.evaluate_place_anomalies("Tokyo", &["steady".to_owned()], 2, now_ms + 1)?;
+    assert_eq!(steady.signals.len(), 1);
+    assert!(steady.signals[0].outlier_score_milli < 2_000);
+    assert!(
+        !steady.signals[0]
+            .signals_fired
+            .iter()
+            .any(|tag| tag == "place_baseline_outlier_28d")
+    );
     Ok(())
 }

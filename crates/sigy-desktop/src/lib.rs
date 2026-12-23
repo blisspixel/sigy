@@ -1,10 +1,9 @@
 //! True native macOS, Linux, and Windows desktop workstation for Sigy.
 //!
 //! Built directly on pure-Rust `eframe` / `egui` (`wgpu` + `glow`, `harfrust` + `skrifa` +
-//! `egui_system_font_provider` multilingual shaping, native OS Light/Dark/System/High-Contrast
-//! Native OS Light/Dark/System/High-Contrast themes over the shared toolkit-agnostic
-//! `sigy-client` IPC v64 SDK. Zero Electron, Tauri, `WebView`, or embedded browser wrappers;
-//! zero direct SQLite or `Library` handles.
+//! `egui_system_font_provider` multilingual shaping and native OS Light/Dark/System/High-Contrast
+//! themes over the shared toolkit-agnostic `sigy-client` IPC v71 SDK. Zero Electron, Tauri,
+//! `WebView`, or embedded browser wrappers; zero direct SQLite or `Library` handles.
 
 pub mod bridge;
 pub mod globe;
@@ -63,6 +62,7 @@ impl DesktopApp {
 
     /// Pump all ready backend events into the model and flush newly queued commands.
     pub fn pump(&mut self) {
+        self.model.tick_clock();
         for event in self.bridge.drain_events() {
             self.model.apply_event(event);
         }

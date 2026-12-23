@@ -283,9 +283,13 @@ fn decode_base64(input: &str) -> Result<Vec<u8>> {
     let mut out = Vec::with_capacity(clean.len() / 4 * 3);
     let (chunks, _) = clean.as_chunks::<4>();
     for (idx, chunk) in chunks.iter().enumerate() {
-        let pad_count = chunk.iter().rev().take_while(|&&b| b == b'=').count();
         let is_last = (idx + 1) * 4 == clean.len();
-        if pad_count > 2 || (pad_count > 0 && !is_last) {
+        if chunk.contains(&b'=')
+            && (!is_last
+                || chunk[0] == b'='
+                || chunk[1] == b'='
+                || (chunk[2] == b'=' && chunk[3] != b'='))
+        {
             return Err(Error::InvalidInput("invalid PEM base64 padding"));
         }
         let mut vals = [0_u8; 4];
@@ -400,5 +404,15 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].as_ref(), &[1, 2, 3]);
         Ok(())
+    }
+
+    #[test]
+    fn decode_base64_rejects_interior_padding() {
+        for malformed in ["=AAA", "A=AA", "AA=A", "AAA=BBBB"] {
+            assert!(
+                decode_base64(malformed).is_err(),
+                "accepted malformed base64: {malformed}"
+            );
+        }
     }
 }

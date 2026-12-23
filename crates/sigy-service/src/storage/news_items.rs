@@ -30,7 +30,7 @@ pub(in crate::storage) use geotag::migrate_067;
 pub(crate) use geotag::revert_067_for_tests;
 
 const MAX_NEWS_SOURCES: i64 = 64;
-const MAX_ITEMS_PER_SOURCE: usize = 500;
+pub(crate) const MAX_ITEMS_PER_SOURCE: usize = 500;
 const MAX_LIST_LIMIT: u32 = 100;
 const MAX_ITEM_REV_LIST: usize = 64;
 

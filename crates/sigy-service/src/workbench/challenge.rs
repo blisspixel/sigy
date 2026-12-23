@@ -37,9 +37,20 @@ pub fn build_challenge(
     if normalized_cribs.is_empty() || normalized_cribs.len() != spec.released_cribs.len() {
         return Err(Error::InvalidInput("workbench challenge released cribs"));
     }
-    let transformed = enigma_transform(&spec.config, &normalized)?;
-    let prefix = if spec.config.variant == EnigmaVariant::EnigmaM4 {
-        spec.config
+    let mut normalized_config = spec.config.clone();
+    normalized_config.window_positions = normalized_config
+        .window_positions
+        .iter()
+        .map(char::to_ascii_uppercase)
+        .collect();
+    normalized_config.ring_settings = normalized_config
+        .ring_settings
+        .iter()
+        .map(char::to_ascii_uppercase)
+        .collect();
+    let transformed = enigma_transform(&normalized_config, &normalized)?;
+    let prefix = if normalized_config.variant == EnigmaVariant::EnigmaM4 {
+        normalized_config
             .window_positions
             .first()
             .map_or_default(ToString::to_string)
@@ -47,11 +58,11 @@ pub fn build_challenge(
         String::new()
     };
     let domain = CribSearchDomain {
-        variant: spec.config.variant,
-        reflector: spec.config.reflector,
-        rotors: spec.config.rotors.clone(),
-        ring_settings: spec.config.ring_settings.clone(),
-        plugboard_pairs: spec.config.plugboard_pairs.clone(),
+        variant: normalized_config.variant,
+        reflector: normalized_config.reflector,
+        rotors: normalized_config.rotors.clone(),
+        ring_settings: normalized_config.ring_settings.clone(),
+        plugboard_pairs: normalized_config.plugboard_pairs.clone(),
         window_prefix: prefix,
         max_candidates: MAX_CHALLENGE_CANDIDATES,
     };
@@ -66,7 +77,7 @@ pub fn build_challenge(
     let solution = ChallengeSolution {
         challenge_id: spec.id.clone(),
         normalized_plaintext: normalized,
-        secret_config: spec.config.clone(),
+        secret_config: normalized_config,
     };
     Ok((view, solution))
 }
@@ -214,7 +225,12 @@ pub fn reveal_and_compare(
     if attempt.challenge_id != solution.challenge_id || challenge.id != solution.challenge_id {
         return Err(Error::InvalidInput("mismatched challenge reveal identity"));
     }
-    let revealed_window: String = solution.secret_config.window_positions.iter().collect();
+    let revealed_window: String = solution
+        .secret_config
+        .window_positions
+        .iter()
+        .map(char::to_ascii_uppercase)
+        .collect();
     let best_cand = attempt.top_candidates.first();
     let best_window = best_cand.map_or("", |c| c.window_guess.as_str());
     let settings_matched = best_window == revealed_window;
@@ -364,6 +380,33 @@ mod tests {
         assert!(rev.plaintext_matched || !rev.settings_matched);
         assert_eq!(rev.revealed_window, "AAC");
         assert_eq!(default_guidance(1).country_code, "US");
+        Ok(())
+    }
+
+    #[test]
+    fn lowercase_enigma_windows_normalize_and_match_on_reveal() -> Result<()> {
+        let cfg = EnigmaConfig {
+            variant: EnigmaVariant::EnigmaI,
+            reflector: ReflectorId::UkwB,
+            rotors: vec![RotorId::I, RotorId::Ii, RotorId::Iii],
+            ring_settings: vec!['a', 'a', 'a'],
+            window_positions: vec!['a', 'a', 'c'],
+            plugboard_pairs: Vec::new(),
+        };
+        let (view, sol) = build_challenge(
+            &ChallengeSpec {
+                id: "ch-lower".to_owned(),
+                config: cfg,
+                plaintext: "WEATHERREPORTCLEAR".to_owned(),
+                released_cribs: vec!["WEATHER".to_owned()],
+            },
+            100,
+        )?;
+        let att = run_bounded_crib_search(&view, "att-low", 10, 200)?;
+        let rev = reveal_and_compare(&att, &sol, &view)?;
+        assert_eq!(rev.revealed_window, "AAC");
+        assert!(rev.settings_matched);
+        assert!(!rev.equivalent_settings);
         Ok(())
     }
 }

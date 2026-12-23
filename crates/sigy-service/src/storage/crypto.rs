@@ -380,15 +380,7 @@ impl Store {
 
         let aad_hex = encode_hex(spec.aad);
         if let Some(existing) = load_envelope_row(&tx, spec.envelope_id)? {
-            return if existing.key_id == spec.key_id
-                && existing.profile_id == profile.id
-                && existing.aad_hex == aad_hex
-            {
-                tx.commit()?;
-                Ok(existing)
-            } else {
-                Err(Error::IdempotencyConflict)
-            };
+            return replay_aead_envelope(tx, &existing, spec, &key, &profile.id, &aad_hex);
         }
 
         let (nonce, nonce_hex) = resolve_nonce(spec.nonce_hex)?;
@@ -452,12 +444,15 @@ impl Store {
 
         let aad_hex = encode_hex(aad);
         if let Some(existing) = load_envelope_row(&tx, envelope_id)? {
-            return if existing.key_id == key_id && existing.aad_hex == aad_hex {
-                tx.commit()?;
-                Ok(existing)
-            } else {
-                Err(Error::IdempotencyConflict)
-            };
+            return replay_hybrid_envelope(
+                tx,
+                &existing,
+                &key,
+                &profile.id,
+                &aad_hex,
+                aad,
+                plaintext,
+            );
         }
 
         let sealed = hybrid_kem_seal(&key.view.public_key_hex, aad, plaintext)
@@ -569,6 +564,76 @@ impl Store {
     }
 }
 
+fn replay_aead_envelope(
+    tx: Transaction<'_>,
+    existing: &CryptoEnvelopeView,
+    spec: &SealAeadSpec<'_>,
+    key: &StoredKeyRecord,
+    profile_id: &str,
+    aad_hex: &str,
+) -> Result<CryptoEnvelopeView> {
+    if existing.key_id != spec.key_id
+        || existing.profile_id != profile_id
+        || existing.aad_hex != aad_hex
+    {
+        return Err(Error::IdempotencyConflict);
+    }
+    if let Some(req_nonce) = spec.nonce_hex
+        && !req_nonce.trim().eq_ignore_ascii_case(&existing.nonce_hex)
+    {
+        return Err(Error::IdempotencyConflict);
+    }
+    let nonce_vec = decode_hex(&existing.nonce_hex)?;
+    let nonce: [u8; 12] = nonce_vec.try_into().map_err(|_| Error::CatalogIntegrity)?;
+    let ct = decode_hex(&existing.ciphertext_hex)?;
+    let opened = aead_open(profile_id, key.secret.as_slice(), &nonce, spec.aad, &ct)
+        .map_err(|_| Error::IdempotencyConflict)?;
+    if opened != spec.plaintext {
+        return Err(Error::IdempotencyConflict);
+    }
+    tx.commit()?;
+    Ok(existing.clone())
+}
+
+fn replay_hybrid_envelope(
+    tx: Transaction<'_>,
+    existing: &CryptoEnvelopeView,
+    key: &StoredKeyRecord,
+    profile_id: &str,
+    aad_hex: &str,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<CryptoEnvelopeView> {
+    if existing.key_id != key.view.id
+        || existing.profile_id != profile_id
+        || existing.aad_hex != aad_hex
+    {
+        return Err(Error::IdempotencyConflict);
+    }
+    let (Some(kem_ct_hex), Some(eph_hex)) = (
+        existing.kem_ciphertext_hex.as_deref(),
+        existing.ephemeral_pk_hex.as_deref(),
+    ) else {
+        return Err(Error::IdempotencyConflict);
+    };
+    let nonce_vec = decode_hex(&existing.nonce_hex)?;
+    let nonce: [u8; 12] = nonce_vec.try_into().map_err(|_| Error::CatalogIntegrity)?;
+    let hybrid = HybridSealedEnvelope {
+        profile_id: existing.profile_id.clone(),
+        nonce,
+        ephemeral_pk: decode_hex(eph_hex)?,
+        kem_ciphertext: decode_hex(kem_ct_hex)?,
+        aead_ciphertext: decode_hex(&existing.ciphertext_hex)?,
+    };
+    let opened = hybrid_kem_open(&key.view.public_key_hex, &key.secret, aad, &hybrid)
+        .map_err(|_| Error::IdempotencyConflict)?;
+    if opened != plaintext {
+        return Err(Error::IdempotencyConflict);
+    }
+    tx.commit()?;
+    Ok(existing.clone())
+}
+
 fn insert_envelope(tx: &Transaction<'_>, view: &CryptoEnvelopeView) -> Result<()> {
     tx.execute(
         "INSERT INTO crypto_envelopes(
@@ -653,6 +718,46 @@ mod tests {
                 .verify_demo_with_key("k-mldsa", b"tampered", &sig.signature_hex)
                 .is_err()
         );
+
+        // Idempotent replay accepts matching plaintext/nonce and refuses conflicting payloads.
+        let replayed = store.seal_aead_envelope(&SealAeadSpec {
+            envelope_id: "env-1",
+            key_id: "k-gcm",
+            nonce_hex: Some(nonce_fixed),
+            aad: b"hdr",
+            plaintext: b"msg1",
+            now_ms: 99,
+        })?;
+        assert_eq!(replayed.ciphertext_hex, env1.ciphertext_hex);
+        assert!(matches!(
+            store.seal_aead_envelope(&SealAeadSpec {
+                envelope_id: "env-1",
+                key_id: "k-gcm",
+                nonce_hex: Some(nonce_fixed),
+                aad: b"hdr",
+                plaintext: b"different-msg",
+                now_ms: 99,
+            }),
+            Err(Error::IdempotencyConflict)
+        ));
+        assert!(matches!(
+            store.seal_aead_envelope(&SealAeadSpec {
+                envelope_id: "env-1",
+                key_id: "k-gcm",
+                nonce_hex: Some("0f0e0d0c0b0a090807060504"),
+                aad: b"hdr",
+                plaintext: b"msg1",
+                now_ms: 99,
+            }),
+            Err(Error::IdempotencyConflict)
+        ));
+
+        let hyb_replay = store.seal_hybrid_envelope("hyb-1", "k-hyb", b"meta", b"pq data", 99)?;
+        assert_eq!(hyb_replay.ciphertext_hex, hyb_env.ciphertext_hex);
+        assert!(matches!(
+            store.seal_hybrid_envelope("hyb-1", "k-hyb", b"meta", b"different pq", 99),
+            Err(Error::IdempotencyConflict)
+        ));
         Ok(())
     }
 

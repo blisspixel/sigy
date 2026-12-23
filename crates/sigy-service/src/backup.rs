@@ -222,6 +222,7 @@ pub fn backup(library: &Library, destination: &Path) -> Result<BackupManifest> {
 /// Refuses a malformed or oversized manifest, an unknown format, a newer schema, extra or
 /// missing media, or any size or hash mismatch.
 pub fn verify(source: &Path) -> Result<BackupManifest> {
+    crate::library::reject_symlink(source)?;
     let manifest_path = source.join(MANIFEST);
     crate::library::reject_link(&manifest_path)?;
     let mut bytes = Vec::new();
@@ -281,7 +282,9 @@ pub fn verify(source: &Path) -> Result<BackupManifest> {
         return Err(Error::InvalidInput("backup media total does not match"));
     }
     let mut present = std::collections::BTreeSet::new();
-    for entry in fs::read_dir(source.join("media"))? {
+    let media_dir = source.join("media");
+    crate::library::reject_symlink(&media_dir)?;
+    for entry in fs::read_dir(&media_dir)? {
         let entry = entry?;
         if present.len() >= MAX_MEDIA_OBJECTS || present.len() > manifest.media.len() {
             return Err(Error::InvalidInput(

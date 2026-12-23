@@ -322,7 +322,7 @@ impl NewsSourceSpec {
         {
             return Err(Error::InvalidInput("news source name"));
         }
-        let _ = HttpSource::new(trimmed_name, &self.origin, self.network)?;
+        let origin_source = HttpSource::new(trimmed_name, &self.origin, self.network)?;
         if let Some(feed_url) = &self.feed_url {
             let _ = HttpSource::new(trimmed_name, feed_url, self.network)?
                 .with_redirects(self.redirects)?;
@@ -356,6 +356,16 @@ impl NewsSourceSpec {
         self.coverage.validate()?;
         if let Some(scrape) = &self.scrape {
             scrape.validate()?;
+            if scrape.allowed_origin != origin_source.origin() {
+                return Err(Error::InvalidInput(
+                    "news scrape allowed_origin must match source origin",
+                ));
+            }
+            if self.redirects == RedirectPolicy::Public {
+                return Err(Error::InvalidInput(
+                    "news scraping sources cannot enable public cross-origin redirects",
+                ));
+            }
         }
         Ok(())
     }

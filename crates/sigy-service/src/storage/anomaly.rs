@@ -115,6 +115,7 @@ impl Store {
             ));
         }
         let items = load_news_window(&tx, now_ms)?;
+        let next_seq = next_signal_seq(&tx)?;
         let recent_start = now_ms.saturating_sub(DAY_MS);
         let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
         let mut recorded = Vec::new();
@@ -135,7 +136,8 @@ impl Store {
             if score_milli >= 2_000 {
                 fired.push("volume_outlier_28d".to_owned());
             }
-            let id = format!("anom-{now_ms}-{idx}");
+            let seq = next_seq.saturating_add(i64::try_from(idx).unwrap_or(0) + 1);
+            let id = format!("anom-{now_ms}-{seq}");
             let provenance = format!(
                 "trailing {BASELINE_DAYS}d news_item_revisions baseline: baseline={baseline_count}/{BASELINE_DAYS}d vs recent_24h={observed_count}"
             );
@@ -215,6 +217,7 @@ impl Store {
             ));
         }
         let items = load_place_news_window(&tx, place_trimmed, now_ms)?;
+        let next_seq = next_signal_seq(&tx)?;
         let recent_start = now_ms.saturating_sub(DAY_MS);
         let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
         let mut recorded = Vec::new();
@@ -231,11 +234,12 @@ impl Store {
             let score_milli = observed_count
                 .saturating_mul(u64::from(BASELINE_DAYS).saturating_mul(1_000))
                 / baseline_count.max(1);
-            let fired = vec![
-                "keyword_match".to_owned(),
-                "place_baseline_outlier_28d".to_owned(),
-            ];
-            let id = format!("anom-place-{now_ms}-{idx}");
+            let mut fired = vec!["keyword_match".to_owned()];
+            if score_milli >= 2_000 {
+                fired.push("place_baseline_outlier_28d".to_owned());
+            }
+            let seq = next_seq.saturating_add(i64::try_from(idx).unwrap_or(0) + 1);
+            let id = format!("anom-place-{now_ms}-{seq}");
             let subject_id: String = format!("{place_trimmed}:{kw}").chars().take(256).collect();
             let provenance = format!(
                 "place={place_trimmed} trailing {BASELINE_DAYS}d baseline={baseline_count}/{BASELINE_DAYS}d recent_24h={observed_count} min_count={min_count}; novelty=not_assessed"
@@ -311,6 +315,7 @@ fn load_place_news_window(
                      )
                )
            )
+         ORDER BY COALESCE(r.published_ms, r.fetched_ms) DESC
          LIMIT 5000",
     )?;
     let rows = stmt.query_map(params![baseline_start, place_or_country], |row| {
@@ -337,6 +342,7 @@ fn load_news_window(conn: &Connection, now_ms: i64) -> Result<Vec<WindowItem>> {
          JOIN news_item_revisions r
            ON r.source_id = i.source_id AND r.item_id = i.item_id AND r.revision = i.latest_revision
          WHERE COALESCE(r.published_ms, r.fetched_ms) >= ?1
+         ORDER BY COALESCE(r.published_ms, r.fetched_ms) DESC
          LIMIT 5000",
     )?;
     let rows = stmt.query_map([baseline_start], |row| {
@@ -347,6 +353,15 @@ fn load_news_window(conn: &Connection, now_ms: i64) -> Result<Vec<WindowItem>> {
     })?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .map_err(Error::from)
+}
+
+fn next_signal_seq(conn: &Connection) -> Result<i64> {
+    conn.query_row(
+        "SELECT COALESCE(MAX(rowid), 0) FROM news_outlier_signals",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(Error::from)
 }
 
 fn count_keyword_windows(

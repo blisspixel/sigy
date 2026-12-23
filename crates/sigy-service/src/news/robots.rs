@@ -34,8 +34,8 @@ impl RobotsPolicy {
     /// Construct crawl policy from HTTP status + optional `robots.txt` body (`RFC 9309` section 2.3).
     ///
     /// - `200..=299`: parse rules matching `sigy` (preferred) else `*`, `Crawl-delay`, and `Sitemap:`.
-    /// - `400..=499`: allow all.
-    /// - `500..=599` or unreachable (`status == None`): disallow all (fail closed).
+    /// - `400..=499` excluding `429`: allow all.
+    /// - `429`, `500..=599`, or unreachable (`status == None`): disallow all (fail closed).
     #[must_use]
     pub fn from_http_response(status: Option<u16>, body: Option<&str>) -> Self {
         let Some(code) = status else {
@@ -43,7 +43,7 @@ impl RobotsPolicy {
                 sitemaps: Vec::new(),
             };
         };
-        if (400..=499).contains(&code) {
+        if (400..=499).contains(&code) && code != 429 {
             return Self::AllowAll {
                 sitemaps: Vec::new(),
             };
@@ -159,7 +159,7 @@ fn apply_path_directive(
 
 fn parse_robots_body(raw: &str) -> RobotsPolicy {
     let body = if raw.len() > MAX_ROBOTS_BYTES {
-        &raw[..MAX_ROBOTS_BYTES]
+        &raw[..raw.floor_char_boundary(MAX_ROBOTS_BYTES)]
     } else {
         raw
     };
@@ -332,5 +332,18 @@ Crawl-delay: 7
         assert!(robots_forbids_storage(Some("noindex, follow"), None));
         assert!(robots_forbids_storage(None, Some("noarchive")));
         assert!(!robots_forbids_storage(Some("index, follow"), None));
+    }
+
+    #[test]
+    fn robots_429_fails_closed_and_multibyte_truncation_never_panics() {
+        assert!(!RobotsPolicy::from_http_response(Some(429), None).is_allowed("/articles/1"));
+        let prefix = "User-agent: *\nDisallow: /secret/\n# ";
+        let mut raw = prefix.to_owned();
+        while raw.len() <= MAX_ROBOTS_BYTES + 16 {
+            raw.push('\u{FFFD}');
+        }
+        let policy = RobotsPolicy::from_http_response(Some(200), Some(&raw));
+        assert!(!policy.is_allowed("/secret/1"));
+        assert!(policy.is_allowed("/public/1"));
     }
 }

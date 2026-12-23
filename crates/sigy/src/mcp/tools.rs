@@ -1432,12 +1432,6 @@ const SUBSCRIBE: &[Slot] = &[
         "Feed URL. Stored as given after normalization. Not fetched by this tool.",
     ),
     text(
-        "pin_address",
-        "--pin-address",
-        false,
-        "Optional exact IP pin.",
-    ),
-    text(
         "redirects",
         "--redirects",
         false,

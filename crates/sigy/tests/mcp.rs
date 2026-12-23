@@ -492,3 +492,46 @@ fn news_phase2_and_anomaly_phase3_stay_strictly_read_only_in_mcp() -> TestResult
     }
     Ok(())
 }
+
+#[test]
+fn podcast_subscribe_refuses_pin_address_ssrf_slot() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let library = directory.path().join("library");
+    assert!(
+        Command::new(env!("CARGO_BIN_EXE_sigy"))
+            .arg("--data-dir")
+            .arg(&library)
+            .args(["library", "init"])
+            .output()?
+            .status
+            .success()
+    );
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sigy"))
+        .arg("--data-dir")
+        .arg(&library)
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let mut stdin = child.stdin.take().ok_or("stdin")?;
+    let stdout = child.stdout.take().ok_or("stdout")?;
+    let req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"podcast_subscribe","arguments":{"id":"ssrf-pod","url":"http://127.0.0.1:9/feed.xml","pin_address":"127.0.0.1"}}}"#;
+    stdin.write_all(req.as_bytes())?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()?;
+    drop(stdin);
+    let replies = BufReader::new(stdout)
+        .lines()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert!(child.wait()?.success());
+    assert_eq!(replies.len(), 1);
+    let parsed: serde_json::Value = serde_json::from_str(&replies[0])?;
+    assert_eq!(parsed["result"]["isError"], true);
+    let msg = parsed["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or("missing error text")?;
+    assert!(msg.contains("unexpected argument"), "{msg}");
+    Ok(())
+}

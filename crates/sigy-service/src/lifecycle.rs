@@ -182,6 +182,20 @@ impl ServiceUnitSpec {
         {
             return Err(Error::InvalidInput("service memory_max_mib out of bounds"));
         }
+        if self.platform == ServicePlatform::WindowsTaskScheduler
+            && [
+                self.executable.as_str(),
+                self.data_dir.as_str(),
+                self.media_store_root.as_deref().unwrap_or(""),
+                self.scratch_dir.as_deref().unwrap_or(""),
+            ]
+            .into_iter()
+            .any(|v| v.contains('"'))
+        {
+            return Err(Error::InvalidInput(
+                "Windows task path cannot contain double quotes",
+            ));
+        }
         Ok(())
     }
 
@@ -389,11 +403,39 @@ fn render_macos_launchd(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
     }
 }
 
+fn quote_windows_argv(arg: &str) -> String {
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0_usize;
+    for ch in arg.chars() {
+        if ch == '\\' {
+            backslashes += 1;
+        } else if ch == '"' {
+            for _ in 0..=(backslashes * 2) {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push('"');
+        } else {
+            for _ in 0..backslashes {
+                out.push('\\');
+            }
+            backslashes = 0;
+            out.push(ch);
+        }
+    }
+    for _ in 0..(backslashes * 2) {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
 fn render_windows_task(spec: &ServiceUnitSpec) -> RenderedServiceUnit {
     use std::fmt::Write as _;
 
     let exe = escape_xml(&spec.executable);
-    let quoted_dir = format!("\"{}\"", spec.data_dir.replace('"', "\"\""));
+    let quoted_dir = quote_windows_argv(&spec.data_dir);
     let args = escape_xml(&format!("--data-dir {quoted_dir} service run"));
     let mut description = "Sigy local-first signals service (current user)".to_owned();
     let mut notes = vec![
@@ -687,6 +729,36 @@ mod tests {
         );
         assert!(ServicePlatform::parse("plan9").is_err());
         let _ = ServicePlatform::host();
+        Ok(())
+    }
+
+    #[test]
+    fn windows_task_quotes_trailing_backslash_and_refuses_embedded_quotes() -> Result<()> {
+        let trailing = render_unit(&ServiceUnitSpec {
+            platform: ServicePlatform::WindowsTaskScheduler,
+            executable: "C:\\Program Files\\Sigy\\sigy.exe".to_owned(),
+            data_dir: "C:\\sigy\\".to_owned(),
+            host_profile: None,
+            media_store_root: None,
+            scratch_dir: None,
+            memory_max_mib: None,
+        })?;
+        assert!(
+            trailing
+                .content
+                .contains("<Arguments>--data-dir &quot;C:\\sigy\\\\&quot; service run</Arguments>")
+        );
+
+        let injected = render_unit(&ServiceUnitSpec {
+            platform: ServicePlatform::WindowsTaskScheduler,
+            executable: "C:\\Program Files\\Sigy\\sigy.exe".to_owned(),
+            data_dir: "C:\\dir\\\" --remote-bind 0.0.0.0:9999 x".to_owned(),
+            host_profile: None,
+            media_store_root: None,
+            scratch_dir: None,
+            memory_max_mib: None,
+        });
+        assert!(injected.is_err());
         Ok(())
     }
 }

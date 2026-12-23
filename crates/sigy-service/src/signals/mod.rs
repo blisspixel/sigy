@@ -314,6 +314,12 @@ impl SignalArtifactSpec {
         if self.license.trim().is_empty() || self.license.chars().count() > MAX_SIGNAL_TEXT {
             return Err(Error::InvalidInput("signal license"));
         }
+        if self.sample_rate_hz == Some(0)
+            || self.center_freq_hz == Some(0)
+            || self.bandwidth_hz == Some(0)
+        {
+            return Err(Error::InvalidInput("signal tuning frequency/rate bounds"));
+        }
         self.calibration.validate()?;
         if self.epochs.len() > MAX_TUNING_EPOCHS {
             return Err(Error::InvalidInput("signal tuning epochs"));
@@ -473,6 +479,22 @@ mod tests {
             epochs: Vec::new(),
         };
         assert!(!spec.validate()?);
+        for bad in [
+            SignalArtifactSpec {
+                sample_rate_hz: Some(0),
+                ..spec.clone()
+            },
+            SignalArtifactSpec {
+                center_freq_hz: Some(0),
+                ..spec.clone()
+            },
+            SignalArtifactSpec {
+                bandwidth_hz: Some(0),
+                ..spec
+            },
+        ] {
+            assert!(matches!(bad.validate(), Err(Error::InvalidInput(_))));
+        }
         Ok(())
     }
 }

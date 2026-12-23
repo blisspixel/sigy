@@ -159,7 +159,6 @@ pub fn encode_morse(text: &str, wpm: u16) -> Result<MorseEncodedOutput> {
             normalized.push('?');
             code_parts.push("?".to_owned());
             uncertain += 1;
-            need_char_gap = false;
         }
     }
 
@@ -331,6 +330,11 @@ mod tests {
         assert_eq!(mixed.text, "?A");
         assert_eq!(mixed.uncertain_count, 1);
         assert!(mixed.tokens[0].uncertain);
+
+        // Unknown symbol keeps inter-character gap so adjacent characters do not merge.
+        let skipped = encode_morse("A@B", 20)?;
+        assert_eq!(skipped.uncertain_characters, 1);
+        assert_eq!(decode_morse_timings(&skipped.events, 20)?.text, "AB");
         Ok(())
     }
 }
