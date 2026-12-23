@@ -163,6 +163,34 @@ impl TimelineScene {
     }
 }
 
+/// Short non-color text badge distinguishing every DVR timeline span kind (#83).
+#[must_use]
+pub const fn span_badge(kind: TimelineSpanKind) -> &'static str {
+    match kind {
+        TimelineSpanKind::Sealed => "[S]",
+        TimelineSpanKind::Held => "[H]",
+        TimelineSpanKind::Gap(_) => "[GAP]",
+        TimelineSpanKind::OpenTail => "[OPEN]",
+    }
+}
+
+/// Non-color zone status badge derived strictly from measured [`MeterFrame`] values (#83).
+#[must_use]
+pub const fn meter_zone_label(frame: MeterFrame) -> &'static str {
+    if !frame.active || (frame.rms_milli == 0 && frame.peak_milli == 0) {
+        "SILENT"
+    } else if frame.left_peak_milli >= 950
+        || frame.right_peak_milli >= 950
+        || frame.clipped_samples > 0
+    {
+        "CLIP"
+    } else if frame.left_rms_milli >= 650 || frame.right_rms_milli >= 650 {
+        "MID"
+    } else {
+        "OK"
+    }
+}
+
 /// Paint the interactive multi-segment DVR timeline and return `Some(seek_us)` if the user
 /// clicked inside a valid sealed audio segment.
 pub fn show_timeline(
@@ -170,7 +198,7 @@ pub fn show_timeline(
     scene: &TimelineScene,
     palette: &DesktopPalette,
 ) -> Option<u64> {
-    let desired = Vec2::new(ui.available_width().max(240.0), 68.0);
+    let desired = Vec2::new(ui.available_width().max(240.0), 76.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, palette.canvas_bg);
@@ -182,8 +210,8 @@ pub fn show_timeline(
     );
 
     let track = Rect::from_min_max(
-        pos2(rect.min.x + 8.0, rect.min.y + 14.0),
-        pos2(rect.max.x - 8.0, rect.max.y - 14.0),
+        pos2(rect.min.x + 8.0, rect.min.y + 12.0),
+        pos2(rect.max.x - 8.0, rect.max.y - 20.0),
     );
     painter.rect_filled(track, 3.0, palette.meter_track);
 
@@ -191,14 +219,16 @@ pub fn show_timeline(
         let x0 = track.min.x + span.start_frac * track.width();
         let x1 = (track.min.x + span.end_frac * track.width()).max(x0 + 2.0);
         let seg_rect = Rect::from_min_max(pos2(x0, track.min.y), pos2(x1, track.max.y));
-        let fill = match span.kind {
-            TimelineSpanKind::Sealed => palette.dvr_sealed,
-            TimelineSpanKind::Held => palette.dvr_hold,
-            TimelineSpanKind::Gap(_) => palette.dvr_gap,
-            TimelineSpanKind::OpenTail => palette.dvr_open_tail,
-        };
-        painter.rect_filled(seg_rect, 2.0, fill);
+        paint_segment(&painter, seg_rect, span.kind, palette);
     }
+
+    painter.text(
+        pos2(rect.min.x + 8.0, rect.max.y - 9.0),
+        egui::Align2::LEFT_CENTER,
+        "[S] Sealed  [H] Held (striped)  [GAP] Gap (X)  [OPEN] Open tail (dashed)",
+        egui::FontId::monospace(10.0),
+        palette.text_muted,
+    );
 
     if let Some((start_f, end_f)) = scene.range_frac {
         let rx0 = track.min.x + start_f * track.width();
@@ -233,7 +263,7 @@ pub fn show_timeline(
 
 /// Paint Operation 37 metered PCM activity bars (honest zero bars when inactive or silent).
 pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPalette) {
-    let desired = Vec2::new(ui.available_width().max(220.0), 54.0);
+    let desired = Vec2::new(ui.available_width().max(220.0), 62.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 6.0, palette.canvas_bg);
@@ -242,6 +272,21 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
         6.0,
         Stroke::new(1.0, palette.border),
         egui::StrokeKind::Inside,
+    );
+
+    let badge = meter_zone_label(frame);
+    let badge_color = match badge {
+        "CLIP" => palette.meter_clip,
+        "MID" => palette.meter_mid,
+        "OK" => palette.meter_low,
+        _ => palette.text_muted,
+    };
+    painter.text(
+        Pos2::new(rect.max.x - 8.0, rect.min.y + 8.0),
+        egui::Align2::RIGHT_CENTER,
+        badge,
+        egui::FontId::monospace(10.0),
+        badge_color,
     );
 
     let bar_left = rect.min.x + 24.0;
@@ -253,13 +298,13 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
             "L",
             frame.left_rms_milli,
             frame.left_peak_milli,
-            rect.min.y + 10.0,
+            rect.min.y + 18.0,
         ),
         (
             "R",
             frame.right_rms_milli,
             frame.right_peak_milli,
-            rect.min.y + 30.0,
+            rect.min.y + 38.0,
         ),
     ];
 
@@ -273,6 +318,13 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
         );
         let track = Rect::from_min_size(pos2(bar_left, y), Vec2::new(bar_width, 12.0));
         painter.rect_filled(track, 3.0, palette.meter_track);
+        for tick in [0.65_f32, 0.95_f32] {
+            let tx = track.min.x + bar_width * tick;
+            painter.line_segment(
+                [pos2(tx, track.min.y), pos2(tx, track.max.y)],
+                Stroke::new(1.0, palette.border),
+            );
+        }
 
         if frame.active {
             let rms_frac = f32::from(rms_milli.min(FULL_SCALE_MILLI)) / f32::from(FULL_SCALE_MILLI);
@@ -300,6 +352,95 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
                 );
             }
         }
+    }
+}
+
+fn paint_segment(
+    painter: &egui::Painter,
+    seg_rect: Rect,
+    kind: TimelineSpanKind,
+    palette: &DesktopPalette,
+) {
+    let fill = match kind {
+        TimelineSpanKind::Sealed => palette.dvr_sealed,
+        TimelineSpanKind::Held => palette.dvr_hold,
+        TimelineSpanKind::Gap(_) => palette.dvr_gap,
+        TimelineSpanKind::OpenTail => palette.dvr_open_tail,
+    };
+    painter.rect_filled(seg_rect, 2.0, fill);
+    let step = 8.0_f32;
+    let mut x = seg_rect.min.x;
+    match kind {
+        TimelineSpanKind::Sealed => {}
+        TimelineSpanKind::Held => {
+            let stripe = Stroke::new(1.2, palette.canvas_bg);
+            while x < seg_rect.max.x {
+                let end_x = (x + 6.0).min(seg_rect.max.x);
+                painter.line_segment(
+                    [
+                        pos2(x, seg_rect.max.y - 1.0),
+                        pos2(end_x, seg_rect.min.y + 1.0),
+                    ],
+                    stripe,
+                );
+                x += step;
+            }
+        }
+        TimelineSpanKind::Gap(_) => {
+            let cross = Stroke::new(1.2, palette.canvas_bg);
+            while x < seg_rect.max.x {
+                let end_x = (x + 6.0).min(seg_rect.max.x);
+                painter.line_segment(
+                    [
+                        pos2(x, seg_rect.min.y + 1.0),
+                        pos2(end_x, seg_rect.max.y - 1.0),
+                    ],
+                    cross,
+                );
+                painter.line_segment(
+                    [
+                        pos2(x, seg_rect.max.y - 1.0),
+                        pos2(end_x, seg_rect.min.y + 1.0),
+                    ],
+                    cross,
+                );
+                x += step;
+            }
+        }
+        TimelineSpanKind::OpenTail => {
+            let dash = Stroke::new(1.5, palette.canvas_bg);
+            while x < seg_rect.max.x {
+                let end_x = (x + 4.0).min(seg_rect.max.x);
+                painter.line_segment(
+                    [
+                        pos2(x, seg_rect.min.y + 1.0),
+                        pos2(end_x, seg_rect.min.y + 1.0),
+                    ],
+                    dash,
+                );
+                painter.line_segment(
+                    [
+                        pos2(x, seg_rect.max.y - 1.0),
+                        pos2(end_x, seg_rect.max.y - 1.0),
+                    ],
+                    dash,
+                );
+                x += step;
+            }
+        }
+    }
+    if seg_rect.width() >= 28.0 {
+        let label_color = match kind {
+            TimelineSpanKind::OpenTail | TimelineSpanKind::Gap(_) => palette.canvas_bg,
+            TimelineSpanKind::Sealed | TimelineSpanKind::Held => palette.text_primary,
+        };
+        painter.text(
+            seg_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            span_badge(kind),
+            egui::FontId::monospace(10.0),
+            label_color,
+        );
     }
 }
 
@@ -448,5 +589,43 @@ mod tests {
         assert_eq!(scene.seek_target_at(0.92), None);
         // NaN => refused.
         assert_eq!(scene.seek_target_at(f32::NAN), None);
+    }
+
+    #[test]
+    fn non_color_span_badges_and_meter_zone_labels_cover_all_states() {
+        assert_eq!(span_badge(TimelineSpanKind::Sealed), "[S]");
+        assert_eq!(span_badge(TimelineSpanKind::Held), "[H]");
+        assert_eq!(
+            span_badge(TimelineSpanKind::Gap(GapCause::Disconnect)),
+            "[GAP]"
+        );
+        assert_eq!(span_badge(TimelineSpanKind::OpenTail), "[OPEN]");
+
+        assert_eq!(meter_zone_label(MeterFrame::silent(0)), "SILENT");
+        let ok = MeterFrame {
+            sequence: 1,
+            active: true,
+            sample_rate_hz: 48_000,
+            channels: 2,
+            frames_measured: 1024,
+            rms_milli: 300,
+            peak_milli: 500,
+            left_rms_milli: 300,
+            right_rms_milli: 300,
+            left_peak_milli: 500,
+            right_peak_milli: 500,
+            clipped_samples: 0,
+        };
+        assert_eq!(meter_zone_label(ok), "OK");
+        let mid = MeterFrame {
+            left_rms_milli: 700,
+            ..ok
+        };
+        assert_eq!(meter_zone_label(mid), "MID");
+        let clip = MeterFrame {
+            right_peak_milli: 980,
+            ..ok
+        };
+        assert_eq!(meter_zone_label(clip), "CLIP");
     }
 }

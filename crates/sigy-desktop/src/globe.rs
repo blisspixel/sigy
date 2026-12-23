@@ -229,22 +229,15 @@ pub fn show_globe(
 
     let projected = project_pins(viewport, *camera, pins);
     for pin in &projected {
-        let (radius, color) = if pin.selected {
-            (6.0, palette.globe_pin_selected)
-        } else if pin.favorite {
-            (4.8, palette.accent)
-        } else {
-            (3.8, palette.globe_pin)
-        };
-        painter.circle_filled(pin.pos, radius, color);
-        if pin.selected {
-            painter.circle_stroke(
-                pin.pos,
-                radius + 3.0,
-                Stroke::new(1.5, palette.text_primary),
-            );
-        }
+        paint_station_pin(&painter, pin, palette);
     }
+    painter.text(
+        pos2(rect.min.x + 8.0, rect.max.y - 10.0),
+        egui::Align2::LEFT_CENTER,
+        pin_shape_legend(),
+        egui::FontId::monospace(10.0),
+        palette.text_muted,
+    );
 
     if response.clicked()
         && let Some(pointer) = response.interact_pointer_pos()
@@ -252,6 +245,67 @@ pub fn show_globe(
         return hit_test_pin(&projected, pointer, 12.0).map(str::to_owned);
     }
     None
+}
+
+/// Text legend explaining non-color pin shapes on the desktop map (#83).
+#[must_use]
+pub const fn pin_shape_legend() -> &'static str {
+    "o Station   * Favorite   <> Selected"
+}
+
+fn paint_station_pin(painter: &egui::Painter, pin: &ProjectedPin, palette: &DesktopPalette) {
+    if pin.selected {
+        let r = 6.5_f32;
+        let diamond = vec![
+            pos2(pin.pos.x, pin.pos.y - r),
+            pos2(pin.pos.x + r, pin.pos.y),
+            pos2(pin.pos.x, pin.pos.y + r),
+            pos2(pin.pos.x - r, pin.pos.y),
+        ];
+        painter.add(Shape::convex_polygon(
+            diamond,
+            palette.globe_pin_selected,
+            Stroke::new(1.5, palette.text_primary),
+        ));
+        let arm = r + 3.0;
+        let cross = Stroke::new(1.2, palette.text_primary);
+        painter.line_segment(
+            [
+                pos2(pin.pos.x - arm, pin.pos.y),
+                pos2(pin.pos.x + arm, pin.pos.y),
+            ],
+            cross,
+        );
+        painter.line_segment(
+            [
+                pos2(pin.pos.x, pin.pos.y - arm),
+                pos2(pin.pos.x, pin.pos.y + arm),
+            ],
+            cross,
+        );
+    } else if pin.favorite {
+        let r_outer = 6.0_f32;
+        let pts: [Pos2; 10] = [
+            pos2(0.0, -1.0),
+            pos2(0.2245, -0.309),
+            pos2(0.9511, -0.309),
+            pos2(0.3633, 0.118),
+            pos2(0.5878, 0.809),
+            pos2(0.0, 0.382),
+            pos2(-0.5878, 0.809),
+            pos2(-0.3633, 0.118),
+            pos2(-0.9511, -0.309),
+            pos2(-0.2245, -0.309),
+        ]
+        .map(|off| pos2(pin.pos.x + off.x * r_outer, pin.pos.y + off.y * r_outer));
+        painter.add(Shape::closed_line(
+            pts.to_vec(),
+            Stroke::new(1.6, palette.accent),
+        ));
+        painter.circle_filled(pin.pos, 2.2, palette.accent);
+    } else {
+        painter.circle_filled(pin.pos, 3.8, palette.globe_pin);
+    }
 }
 
 fn paint_orthographic_globe(
@@ -494,5 +548,6 @@ mod tests {
             &pins,
         );
         assert_eq!(flat_pins.len(), 2);
+        assert!(pin_shape_legend().contains("Selected"));
     }
 }

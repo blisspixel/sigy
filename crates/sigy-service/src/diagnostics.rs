@@ -171,6 +171,8 @@ pub const fn classify_error(error: &Error) -> &'static str {
         Error::CaptureCapacity => "capture_capacity",
         Error::CaptureTransition(_) => "capture_transition",
         Error::Clock(_) => "clock",
+        Error::CursorExpired => "cursor_expired",
+        Error::CursorOtherEpoch => "cursor_other_epoch",
     }
 }
 

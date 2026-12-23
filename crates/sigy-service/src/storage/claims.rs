@@ -159,6 +159,15 @@ impl Store {
             params![id, text, now],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            id,
+            "text:1",
+            "",
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, id)
     }
 
@@ -207,6 +216,15 @@ impl Store {
             params![id, next, text, now],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            id,
+            &format!("text:{next}"),
+            "",
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, id)
     }
 
@@ -324,6 +342,15 @@ impl Store {
             params![claim, sighting, monitor, finding, now],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            claim,
+            &format!("sighting:{sighting}"),
+            finding,
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, claim)
     }
 
@@ -383,6 +410,15 @@ impl Store {
             ],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            request.claim,
+            &format!("sighting:{}", request.sighting),
+            request.transcript_id,
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, request.claim)
     }
 
@@ -443,6 +479,15 @@ impl Store {
             ],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            request.claim,
+            &format!("evidence:{}", request.evidence),
+            request.sighting,
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, request.claim)
     }
 
@@ -499,6 +544,15 @@ impl Store {
             ],
         )
         .map_err(claim_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::ClaimRevision,
+            request.claim,
+            &format!("status:{}", count + 1),
+            request.evidence,
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         commit_page(tx, request.claim)
     }
 

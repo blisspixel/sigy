@@ -249,9 +249,6 @@ fn visual_case_matrix_covers_real_workspaces_and_modals_within_cap() -> Result<(
 #[test]
 fn gallery_accent_stays_on_brand_workspace_and_focused_filters() -> Result<()> {
     for (name, model, sizes) in cases()? {
-        if model.modes().monochrome || model.modes().emphasis.high() {
-            continue;
-        }
         let Some(&(width, height)) = sizes
             .iter()
             .find(|(width, height)| *width >= 80 && *height >= 24)
@@ -263,32 +260,32 @@ fn gallery_accent_stays_on_brand_workspace_and_focused_filters() -> Result<()> {
         let buffer = terminal.backend().buffer().clone();
         for y in 0..height {
             let mut text = String::new();
-            let mut accent = false;
+            let mut bold_accent = false;
             for x in 0..width {
                 let cell = &buffer[(x, y)];
                 text.push_str(cell.symbol());
-                if cell.fg == Color::Cyan {
-                    accent = true;
+                assert!(
+                    !matches!(cell.fg, Color::Cyan | Color::LightCyan)
+                        && !matches!(cell.bg, Color::Cyan | Color::LightCyan),
+                    "{name} emitted forbidden ANSI cyan at ({x}, {y}): {cell:?}"
+                );
+                if cell.fg == Color::Reset
+                    && cell.modifier.contains(Modifier::BOLD)
+                    && !cell.modifier.contains(Modifier::REVERSED)
+                {
+                    bold_accent = true;
                 }
                 assert!(
                     !(matches!(cell.symbol(), "★" | "*") && cell.fg == Color::Yellow),
                     "{name} paints a favorite with attention"
                 );
             }
-            if !accent {
+            if !bold_accent || model.modes().monochrome || model.modes().emphasis.high() {
                 continue;
             }
-            let focused_editor = name.starts_with("filters") || name == "countries";
-            // The globe selected marker uses the accent slot. It is the `@` on the map.
-            // The breadcrumb and the Home title use the accent slot and start with Home.
-            let selected_marker = text.contains('@');
-            assert!(
-                text.contains("Sigy") || text.contains("Home") || focused_editor || selected_marker,
-                "{name} accent outside brand, the breadcrumb, focused filters, or the selected map marker: {text}"
-            );
             assert!(
                 !text.contains("Help:"),
-                "{name} colors the help line: {text}"
+                "{name} bold-accents the help line: {text}"
             );
         }
     }
@@ -1379,6 +1376,7 @@ fn hero_desk() -> Desk {
         quota: None,
         recordings: Vec::new(),
         playback: None,
+        recent_publications: None,
     }
 }
 

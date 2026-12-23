@@ -1,6 +1,6 @@
 # Sigy
 
-**Practical signals intelligence for everyday people.** Explore internet radio and podcasts, keep recordings, read across languages, and trace findings back to their sources. The CLI (`sigy`), terminal explorer (`sigy tui`), and true native macOS/Linux/Windows desktop workstation (`sigy-desktop`, zero web or WebView wrappers) all share one persistent background service on the same machine over IPC v63 (`sigy-client`) so capture keeps running when you close any client.
+**Practical signals intelligence for everyday people.** Explore internet radio and podcasts, keep recordings, read across languages, and trace findings back to their sources. The CLI (`sigy`), terminal explorer (`sigy tui`), and true native macOS/Linux/Windows desktop workstation (`sigy-desktop`, zero web or WebView wrappers) all share one persistent background service on the same machine over IPC v64 (`sigy-client`) so capture keeps running when you close any client.
 
 **Development preview.** Language quality and broad platform support are not qualified. See [platform limits](docs/install.md#platform-limits).
 
@@ -30,7 +30,7 @@ Offline production render at 100 by 32 cells. The service is connected, one synt
 - **Keep a useful record.** Capture streams in the background, schedule recordings, and replay a retained interval. Capture stays independent of listening. See [listening](docs/usage.md#listening) and [list explorer](docs/usage.md#list-explorer).
 - **Read across languages.** Run experimental local recognition and target-aware translation on retained audio, then search and compare revisions. Non-English quality is not qualified. See [analysis](docs/usage.md#analysis).
 - **Follow a topic with evidence.** Bound a monitor, save cited findings, and run finite tasks that publish coverage-aware results. See [tasks](docs/usage.md#tasks), [provenance report bundles](docs/usage.md#provenance-report-bundles), and [private diagnostics](docs/usage.md#private-diagnostics).
-- **Use the native desktop.** Optional `sigy-desktop` is a pure-Rust workstation with six tabs, a theme menu, and the same local service as the CLI and explorer. See [native desktop](docs/usage.md#native-desktop-sigy-desktop).
+- **Use the native desktop.** Optional `sigy-desktop` is a pure-Rust workstation with seven tabs (`Home` onboarding and recent publications plus six analysis tabs), a theme menu, and the same local service as the CLI and explorer. See [native desktop](docs/usage.md#native-desktop-sigy-desktop).
 - **Check the desk from a panel.** `sigy panel` reports service status for a desktop shell. The read-only desk does not play. See [desktop panel](docs/usage.md#desktop-panel).
 
 ![Sigy's globe view over retained station metadata](docs/images/globe.png)
@@ -62,7 +62,7 @@ Your library and local processing stay on your machine by default. Paid processi
 
 ## Where it's going
 
-A full-screen world listening desk with major-city discovery, playback, and a radio DVR across the CLI, terminal explorer, and native desktop. All clients share one service on the machine over IPC v63. Later waves cover larger libraries, remote workers, and measured language quality. The native desktop and target-aware translation identity are implemented. Non-English quality, OS screen-reader tree export, physical audio and display matrices, and scaled storage remain open. See the [roadmap](ROADMAP.md#whats-next) and [near-term briefs](docs/development/near-term-implementation.md).
+A full-screen world listening desk with major-city discovery, playback, and a radio DVR across the CLI, terminal explorer, and native desktop. All clients share one service on the machine over IPC v64. Later waves cover larger libraries, remote workers, and measured language quality. The native desktop and target-aware translation identity are implemented. Non-English quality, OS screen-reader tree export, physical audio and display matrices, and scaled storage remain open. See the [roadmap](ROADMAP.md#whats-next) and [near-term briefs](docs/development/near-term-implementation.md).
 
 Later work includes [larger libraries and time-aware knowledge](docs/design/storage-and-memory.md), [receive-only SDR and packet sources](docs/design/recording-metadata.md#receive-only-source-qualification), an optional [learning campaign](docs/design/learning-experiences.md), and a [Strange Signals Desk](docs/design/strange-signals.md). Capacity, language quality, and recovery must be measured before support claims.
 

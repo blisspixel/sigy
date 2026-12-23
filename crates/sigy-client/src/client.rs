@@ -14,17 +14,18 @@ use sigy_service::{
     claim::ClaimView,
     control::{
         self, AnalysisOperation, ClaimOperation, ClaimPage, DiagnosticsOperation, DiagnosticsPage,
-        DirectoryOperation, DoctorReport, DvrOperation, EventBatch, MonitorOperation, MonitorPage,
-        Operation, OrderedStationPage, PlaybackOperation, PlaybackView, RecognitionView,
-        RecordingOperation, RecordingPage, ScheduleOperation, SchedulePage, Snapshot, SourcePage,
-        TaskOperation, TaskPage,
+        DirectoryOperation, DoctorReport, DvrOperation, EventBatch, ListenOperation, ListenView,
+        MonitorOperation, MonitorPage, Operation, OrderedStationPage, PlaybackOperation,
+        PlaybackView, RecognitionView, RecordingOperation, RecordingPage, ScheduleOperation,
+        SchedulePage, Snapshot, SourcePage, TaskOperation, TaskPage,
     },
-    discovery::StationFilter,
+    discovery::{RefreshRequest, StationFilter},
     monitor::{BriefingPage, FindingPage, MonitorCoverage, MonitorMatches},
     recognition::TranscriptCuePage,
     sources::{NetworkScope, RedirectPolicy},
     storage::{
-        dvr::DvrStatus,
+        discovery::RefreshStatus,
+        dvr::{DvrStatus, Retention},
         revisions::{RevisionComparison, RevisionDependencies},
     },
     task::{
@@ -242,6 +243,164 @@ impl SigyClient {
             })
             .await?;
         Ok(())
+    }
+
+    /// Start one explicit directory refresh request (`radio refresh`).
+    ///
+    /// # Errors
+    /// Returns rate-limit, network, service, or protocol errors.
+    pub async fn refresh_directory(
+        &self,
+        id: impl Into<String>,
+        request: RefreshRequest,
+    ) -> Result<RefreshStatus> {
+        let snapshot = self
+            .control_request(Operation::Radio {
+                command: DirectoryOperation::Refresh {
+                    id: id.into(),
+                    request,
+                },
+            })
+            .await?;
+        snapshot
+            .directory_refresh
+            .ok_or(Error::Protocol("directory refresh status missing"))
+    }
+
+    /// Poll status of an active or completed directory refresh job.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn refresh_directory_status(&self, id: impl Into<String>) -> Result<RefreshStatus> {
+        let snapshot = self
+            .metadata_request(Operation::Radio {
+                command: DirectoryOperation::RefreshStatus { id: id.into() },
+            })
+            .await?;
+        snapshot
+            .directory_refresh
+            .ok_or(Error::Protocol("directory refresh status missing"))
+    }
+
+    /// Register or reuse an immutable source revision for one cached directory station.
+    ///
+    /// # Errors
+    /// Returns not-found, destination/redirect policy, or IPC errors.
+    pub async fn register_station_source(
+        &self,
+        station_id: impl Into<String>,
+        revision_id: impl Into<String>,
+        redirects: RedirectPolicy,
+    ) -> Result<SourcePage> {
+        let snapshot = self
+            .control_request(Operation::Radio {
+                command: DirectoryOperation::Add {
+                    id: station_id.into(),
+                    revision_id: revision_id.into(),
+                    redirects,
+                },
+            })
+            .await?;
+        snapshot
+            .source_page
+            .ok_or(Error::Protocol("source page missing from response"))
+    }
+
+    /// Start one explicit service-side live listen (`listen source`).
+    ///
+    /// # Errors
+    /// Returns service-required, acquisition, or IPC errors.
+    pub async fn start_listen(
+        &self,
+        id: impl Into<String>,
+        revision_id: impl Into<String>,
+    ) -> Result<ListenView> {
+        let snapshot = self
+            .control_request(Operation::Listen {
+                command: ListenOperation::Start {
+                    id: id.into(),
+                    revision_id: revision_id.into(),
+                },
+            })
+            .await?;
+        snapshot
+            .listen
+            .ok_or(Error::Protocol("listen view missing from response"))
+    }
+
+    /// Stop one active service-side live listen session.
+    ///
+    /// # Errors
+    /// Returns service-required, not-found, or IPC errors.
+    pub async fn stop_listen(&self, id: impl Into<String>) -> Result<ListenView> {
+        let snapshot = self
+            .control_request(Operation::Listen {
+                command: ListenOperation::Stop { id: id.into() },
+            })
+            .await?;
+        snapshot
+            .listen
+            .ok_or(Error::Protocol("listen view missing from response"))
+    }
+
+    /// Inspect status of one service-side live listen session.
+    ///
+    /// # Errors
+    /// Returns not-found, IPC, or protocol errors.
+    pub async fn listen_status(&self, id: impl Into<String>) -> Result<ListenView> {
+        let snapshot = self
+            .metadata_request(Operation::Listen {
+                command: ListenOperation::Status { id: id.into() },
+            })
+            .await?;
+        snapshot
+            .listen
+            .ok_or(Error::Protocol("listen view missing from response"))
+    }
+
+    /// Start one bounded local recording against a registered `source_revision`.
+    ///
+    /// # Errors
+    /// Returns service-required, storage-quota, capacity, or IPC errors.
+    pub async fn start_recording(
+        &self,
+        id: impl Into<String>,
+        source_revision: impl Into<String>,
+        seconds: u64,
+        maximum_bytes: u64,
+        retention: Retention,
+        icy: bool,
+    ) -> Result<RecordingPage> {
+        let snapshot = self
+            .control_request(Operation::Record {
+                command: RecordingOperation::Start {
+                    id: id.into(),
+                    source_revision: source_revision.into(),
+                    seconds,
+                    maximum_bytes,
+                    retention,
+                    icy,
+                },
+            })
+            .await?;
+        snapshot
+            .recording_page
+            .ok_or(Error::Protocol("recording page missing from response"))
+    }
+
+    /// Stop one active recording cleanly; sealed segments stay readable.
+    ///
+    /// # Errors
+    /// Returns not-found, stale capture, or IPC errors.
+    pub async fn stop_recording(&self, id: impl Into<String>) -> Result<RecordingPage> {
+        let snapshot = self
+            .control_request(Operation::Record {
+                command: RecordingOperation::Stop { id: id.into() },
+            })
+            .await?;
+        snapshot
+            .recording_page
+            .ok_or(Error::Protocol("recording page missing from response"))
     }
 
     /// List recordings with cursor pagination.
@@ -867,10 +1026,26 @@ impl SigyClient {
         max_events: u16,
         wait_ms: u16,
     ) -> Result<EventBatch> {
+        self.poll_events_with_epoch(since_cursor, None, max_events, wait_ms)
+            .await
+    }
+
+    /// Poll bounded live service change events since `since_cursor`, verifying `expected_epoch`.
+    ///
+    /// # Errors
+    /// Returns IPC, protocol, or service errors.
+    pub async fn poll_events_with_epoch(
+        &self,
+        since_cursor: u64,
+        expected_epoch: Option<u64>,
+        max_events: u16,
+        wait_ms: u16,
+    ) -> Result<EventBatch> {
         let snapshot = control::request(
             &self.data_dir,
             Operation::Events {
                 since_cursor,
+                expected_epoch,
                 max_events: Some(max_events),
                 wait_ms: Some(wait_ms),
             },
@@ -885,6 +1060,39 @@ impl SigyClient {
     #[must_use]
     pub fn event_stream(&self, initial_cursor: u64) -> EventStream {
         EventStream::new(self.clone(), initial_cursor)
+    }
+
+    /// Create a stateful bounded event stream starting at `(initial_cursor, initial_epoch)`.
+    #[must_use]
+    pub fn event_stream_with_epoch(
+        &self,
+        initial_cursor: u64,
+        initial_epoch: Option<u64>,
+    ) -> EventStream {
+        EventStream::new(self.clone(), initial_cursor).with_epoch(initial_epoch)
+    }
+
+    /// Read durable identity-only publication changes across restarts (`#88`).
+    ///
+    /// # Errors
+    /// Returns cursor expiry/epoch errors (`Error::CursorExpired`, `Error::CursorOtherEpoch`),
+    /// remote errors, or IPC/storage failures.
+    pub async fn read_changes(
+        &self,
+        since: Option<&str>,
+        limit: u32,
+        allow_truncated: bool,
+    ) -> Result<sigy_service::storage::publication_log::ChangesPage> {
+        let snapshot = self
+            .control_request(Operation::Changes {
+                since: since.map(str::to_owned),
+                limit,
+                allow_truncated,
+            })
+            .await?;
+        snapshot
+            .changes
+            .ok_or(Error::Protocol("changes page missing from response"))
     }
 
     /// Load a unified UI-independent workspace summary over the bounded metadata lane.

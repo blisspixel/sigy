@@ -22,7 +22,10 @@ pub(crate) mod session;
 
 pub(crate) use desk::DeskRefusal;
 
-use present::{FavoriteRow, Freshness, ListenRow, Projection, RecordingRow, ServicePresence};
+use present::{
+    FavoriteRow, Freshness, ListenRow, Projection, PublicationSummary, RecordingRow,
+    ServicePresence,
+};
 use session::{PanelSession, SessionHint};
 
 #[derive(Debug, Subcommand)]
@@ -253,6 +256,26 @@ pub(crate) async fn project(directory: &Path) -> Projection {
         None => (Vec::new(), false),
     };
 
+    let changes_snapshot = fetch_op(
+        directory,
+        service,
+        Operation::Changes {
+            since: None,
+            limit: 32,
+            allow_truncated: true,
+        },
+    )
+    .await;
+    let recent_publications = match changes_snapshot.and_then(|s| s.changes) {
+        Some(page) => PublicationSummary {
+            total: u64::try_from(page.entries.len()).unwrap_or(0),
+            counts_by_kind: page.counts_by_kind,
+            latest_cursor: Some(page.latest_cursor),
+            truncated: page.truncated,
+        },
+        None => PublicationSummary::default(),
+    };
+
     let session_hint = match session::read(directory) {
         SessionHint::Absent => "absent",
         SessionHint::Unreadable => "unreadable",
@@ -273,6 +296,7 @@ pub(crate) async fn project(directory: &Path) -> Projection {
         recordings_truncated,
         listen,
         session_hint,
+        recent_publications,
     }
 }
 

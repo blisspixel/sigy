@@ -1,5 +1,7 @@
 //! Text and Waybar projections share one read-only view.
 
+use std::collections::BTreeMap;
+
 use serde_json::{Value, json};
 
 use super::admit::{AUDIO_NOTE, EXPLORER, LANGUAGE};
@@ -68,6 +70,14 @@ pub(crate) struct ListenRow {
     pub station: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PublicationSummary {
+    pub total: u64,
+    pub counts_by_kind: BTreeMap<String, u64>,
+    pub latest_cursor: Option<String>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Projection {
     pub service: ServicePresence,
@@ -83,6 +93,7 @@ pub(crate) struct Projection {
     pub recordings_truncated: bool,
     pub listen: Option<ListenRow>,
     pub session_hint: &'static str,
+    pub recent_publications: PublicationSummary,
 }
 
 #[must_use]
@@ -182,6 +193,9 @@ pub(crate) fn text(view: &Projection) -> String {
         }
         None => lines.push("Listen session: none.".into()),
     }
+    if let Some(summary) = publications_line(view) {
+        lines.push(summary);
+    }
     lines.push(format!("Session hint: {}.", view.session_hint));
     lines.push(LANGUAGE.into());
     lines.push(AUDIO_NOTE.into());
@@ -189,8 +203,36 @@ pub(crate) fn text(view: &Projection) -> String {
     lines.join("\n")
 }
 
+fn publications_line(view: &Projection) -> Option<String> {
+    if view.recent_publications.total == 0 {
+        return None;
+    }
+    let summary = view
+        .recent_publications
+        .counts_by_kind
+        .iter()
+        .map(|(kind, count)| format!("{}={count}", clean(kind)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if view.recent_publications.truncated {
+        " (truncated window)"
+    } else {
+        ""
+    };
+    Some(format!(
+        "Publications: {} recent [{}]{suffix}.",
+        view.recent_publications.total, summary
+    ))
+}
+
 #[must_use]
 pub(crate) fn status_json(view: &Projection) -> Value {
+    let counts = view
+        .recent_publications
+        .counts_by_kind
+        .iter()
+        .map(|(kind, count)| (clean(kind), *count))
+        .collect::<BTreeMap<_, _>>();
     json!({
         "qualified_platform": false,
         "qualified_linux": false,
@@ -211,6 +253,12 @@ pub(crate) fn status_json(view: &Projection) -> Value {
         "recordings_truncated": view.recordings_truncated,
         "listen": view.listen.as_ref().map(listen_json),
         "session_hint": view.session_hint,
+        "unseen_publications": {
+            "total": view.recent_publications.total,
+            "counts_by_kind": counts,
+            "latest_cursor": view.recent_publications.latest_cursor.as_deref().map(clean),
+            "truncated": view.recent_publications.truncated,
+        },
         "language": LANGUAGE,
         "audio_note": AUDIO_NOTE,
         "explorer": EXPLORER,
@@ -304,6 +352,7 @@ mod tests {
             recordings_truncated: false,
             listen: None,
             session_hint: "absent",
+            recent_publications: PublicationSummary::default(),
         }
     }
 
@@ -388,5 +437,28 @@ mod tests {
             assert!(rendered.contains(sentence), "{rendered}");
             assert!(rendered.contains("Listen session: none."), "{rendered}");
         }
+    }
+
+    #[test]
+    fn publications_summary_sanitizes_and_renders_counts_without_text() {
+        let mut projection = view();
+        projection.recent_publications = PublicationSummary {
+            total: 3,
+            counts_by_kind: BTreeMap::from([
+                ("claim_revision\u{1b}[31m".to_owned(), 2),
+                ("transcript_correction".to_owned(), 1),
+            ]),
+            latest_cursor: Some("abcd:3".to_owned()),
+            truncated: true,
+        };
+        let rendered = text(&projection);
+        assert!(rendered.contains("Publications: 3 recent ["), "{rendered}");
+        assert!(rendered.contains("(truncated window)"), "{rendered}");
+        assert!(!rendered.contains('\u{1b}'));
+
+        let doc = status_json(&projection);
+        assert_eq!(doc["unseen_publications"]["total"], 3);
+        assert_eq!(doc["unseen_publications"]["latest_cursor"], "abcd:3");
+        assert_eq!(doc["unseen_publications"]["truncated"], true);
     }
 }

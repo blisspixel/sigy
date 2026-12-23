@@ -209,6 +209,15 @@ impl Store {
             return Err(Error::StorageIntegrity);
         }
         tx.execute("INSERT INTO task_interest_withdrawals(task_id, request_id, expected_processing_generation, payload_json, receipt_sha256, created_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6)", params![task, request, expected_processing_generation, json, digest(&json), now])?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::TaskWithdrawal,
+            task,
+            &format!("1:{expected_processing_generation}"),
+            request,
+            super::publication_log::PublicationOrigin::Task,
+            super::publication_log::ms_to_us(now),
+        )?;
         tx.commit()?;
         self.task_withdrawal(task)?.ok_or(Error::StorageIntegrity)
     }

@@ -125,6 +125,7 @@ async fn handle(
         match request.operation {
             Operation::Events {
                 since_cursor,
+                expected_epoch,
                 max_events,
                 wait_ms,
             } => {
@@ -133,6 +134,7 @@ async fn handle(
                     &event_notify,
                     &mut stopping,
                     since_cursor,
+                    expected_epoch,
                     max_events,
                     wait_ms,
                 )
@@ -169,6 +171,7 @@ async fn handle_events(
     event_notify: &broadcast::Sender<u64>,
     stopping: &mut watch::Receiver<bool>,
     since_cursor: u64,
+    expected_epoch: Option<u64>,
     max_events: Option<u16>,
     wait_ms: Option<u16>,
 ) -> Result<Response> {
@@ -178,6 +181,7 @@ async fn handle_events(
         catalog,
         Operation::Events {
             since_cursor,
+            expected_epoch,
             max_events,
             wait_ms: Some(0),
         },
@@ -206,6 +210,7 @@ async fn handle_events(
         catalog,
         Operation::Events {
             since_cursor,
+            expected_epoch,
             max_events,
             wait_ms: Some(0),
         },

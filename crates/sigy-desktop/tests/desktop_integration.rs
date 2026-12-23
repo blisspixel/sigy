@@ -352,8 +352,18 @@ async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestR
                 .as_ref()
                 .is_some_and(|t| t.id == "task-mtl")
             && a.model().system.diagnostics.is_some()
+            && a.model()
+                .recent_changes
+                .as_ref()
+                .is_some_and(|c| !c.entries.is_empty())
     })
     .await?;
+
+    // Empty cached station view keeps Home active and surfaces unseen ClaimRevision publications (#88).
+    assert_eq!(app.model().tab, WorkspaceTab::Home);
+    assert!(app.model().unseen_changes_count() >= 1);
+    app.model_mut().mark_changes_seen();
+    assert_eq!(app.model().unseen_changes_count(), 0);
 
     // Offline report bundle verifier fails closed on an empty directory without touching catalog.
     let bad_bundle = tempfile::tempdir()?;
@@ -368,25 +378,31 @@ async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestR
     assert!(app.model().ambient_tray_summary().contains("paid:$0.00"));
     exercise_pause_archive_and_missing_reads(app).await?;
 
-    // Headless render of populated live state across all 6 tabs and theme modes.
-    let ctx = Context::default();
-    for (mode, tab) in [
-        (ThemeMode::Light, WorkspaceTab::WorldDesk),
-        (ThemeMode::Dark, WorkspaceTab::RadioDvr),
-        (ThemeMode::Light, WorkspaceTab::Reader),
-        (ThemeMode::Dark, WorkspaceTab::Watch),
-        (ThemeMode::HighContrastLight, WorkspaceTab::Tasks),
-        (ThemeMode::HighContrastDark, WorkspaceTab::SystemStatus),
+    verify_headless_renders(app.model_mut());
+    Ok(())
+}
+
+fn verify_headless_renders(model: &mut sigy_desktop::state::DesktopModel) {
+    // Headless render of populated live state across all 7 tabs, theme modes, and DPI scales.
+    for (mode, tab, scale) in [
+        (ThemeMode::Light, WorkspaceTab::Home, 1.0_f32),
+        (ThemeMode::Light, WorkspaceTab::WorldDesk, 1.0),
+        (ThemeMode::Dark, WorkspaceTab::RadioDvr, 1.5),
+        (ThemeMode::Light, WorkspaceTab::Reader, 1.0),
+        (ThemeMode::Dark, WorkspaceTab::Watch, 2.0),
+        (ThemeMode::HighContrastLight, WorkspaceTab::Tasks, 1.5),
+        (ThemeMode::HighContrastDark, WorkspaceTab::SystemStatus, 1.0),
     ] {
-        app.model_mut().theme_mode = mode;
-        app.model_mut().tab = tab;
+        let ctx = Context::default();
+        ctx.set_pixels_per_point(scale);
+        model.theme_mode = mode;
+        model.select_tab(tab);
         let input = RawInput {
             screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1360.0, 860.0))),
             ..RawInput::default()
         };
-        let mut output = ctx.run_ui(input, |ui| render_ui(app.model_mut(), ui));
+        let mut output = ctx.run_ui(input, |ui| render_ui(model, ui));
         assert_ne!(output.shapes.len(), 0);
         output.textures_delta.clear();
     }
-    Ok(())
 }

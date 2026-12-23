@@ -34,12 +34,12 @@ Issue 25 owns the copy change. Issue 26 applies the shared next-step helper, the
 
 Each role means one thing, on every surface, in the user's terminal theme. The CLI, the explorer, the globe and the panel read one role table. `sigy panel desk` uses those roles. `sigy panel status` text stays uncolored. Sigy ships no palette and no `--theme` flag. There is no `SIGY_THEME`. Light and dark mean the same ANSI slots read on the user's light or dark palette.
 
-Built only on the 16 ANSI colors plus the terminal's default foreground and background. No RGB, no 256-color indexes, and no magenta (ANSI 5 or 13). No background color except reverse video for selection. Never use ANSI 0 for text. Never use ANSI 7 or 15 for text or thin lines.
+Built only on the non-cyan semantic ANSI slots plus the terminal's default foreground and background. No RGB, no 256-color indexes, no cyan (ANSI 6 or 14), and no magenta (ANSI 5 or 13). No background color except reverse video for selection (plus the selected non-live globe marker). Never use ANSI 0 for text. Never use ANSI 7 or 15 for text or thin lines.
 
 | Role | ANSI | Means | Kept off this role |
 | --- | --- | --- | --- |
 | text | default foreground | content and field labels | accent on every label |
-| accent | 6 cyan | where you are: brand, current workspace, focused section, key letters in hints | labels on every line |
+| accent | default foreground, bold | where you are: brand, current workspace, focused section, key letters in hints | labels on every line, cyan (ANSI 6/14) |
 | ok | 2 green | verified good | nothing to check, unmeasured |
 | attention | 3 yellow, bold | the user should act or know | favorites, running, scheduled |
 | fail | 1 red | failed, refused, blocked, disconnected | recording that is proceeding |

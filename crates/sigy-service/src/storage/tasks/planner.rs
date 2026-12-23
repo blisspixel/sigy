@@ -53,6 +53,7 @@ pub(in crate::storage) fn migrate_059(tx: &Transaction<'_>) -> Result<()> {
 /// Idempotent v59 -> v58 downgrade for migration/rollback tests.
 #[cfg(test)]
 pub(crate) fn revert_059_for_tests(connection: &Connection) -> Result<()> {
+    crate::storage::publication_log::revert_060_for_tests(connection)?;
     let has_plans: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'task_plans')",
         [],
@@ -484,6 +485,17 @@ impl Store {
                 step.now,
                 final_state,
             )?;
+            if final_state == "failed" {
+                crate::storage::publication_log::append_in_tx(
+                    &tx,
+                    crate::storage::publication_log::PublicationKind::JobFailed,
+                    step.plan_id,
+                    &step.generation.to_string(),
+                    "plan",
+                    crate::storage::publication_log::PublicationOrigin::Task,
+                    crate::storage::publication_log::ms_to_us(step.now),
+                )?;
+            }
             StepDisposition::Terminal
         } else {
             tx.execute(
@@ -690,6 +702,17 @@ impl Store {
                 now,
                 state,
             )?;
+            if state == "failed" {
+                crate::storage::publication_log::append_in_tx(
+                    &tx,
+                    crate::storage::publication_log::PublicationKind::JobFailed,
+                    plan_id,
+                    "plan",
+                    "",
+                    crate::storage::publication_log::PublicationOrigin::Task,
+                    crate::storage::publication_log::ms_to_us(now),
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -798,6 +821,15 @@ impl Store {
                 &plan_claim_owner(id),
                 now,
                 "interrupted",
+            )?;
+            crate::storage::publication_log::append_in_tx(
+                &tx,
+                crate::storage::publication_log::PublicationKind::JobInterrupted,
+                id,
+                "plan",
+                "",
+                crate::storage::publication_log::PublicationOrigin::System,
+                crate::storage::publication_log::ms_to_us(now),
             )?;
         }
         tx.commit()?;

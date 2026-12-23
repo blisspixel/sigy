@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     symbols::Marker,
     text::{Line, Span},
     widgets::{
@@ -288,7 +288,12 @@ impl Widget for GlobeWidget<'_> {
                     ctx.print(
                         0.0,
                         0.0,
-                        Line::from(Span::styled("Sigy", Style::default().fg(palette.selected))),
+                        Line::from(Span::styled(
+                            "Sigy",
+                            Style::default()
+                                .fg(palette.selected)
+                                .add_modifier(Modifier::BOLD),
+                        )),
                     );
                 }
             })
@@ -526,10 +531,14 @@ fn draw_stations(ctx: &mut Context<'_>, model: &Explorer, view: &MapView, palett
         } else {
             palette.station
         };
+        let mut style = Style::default().fg(color);
+        if cluster.selected && !(cluster.playing && lit) {
+            style = style.add_modifier(Modifier::BOLD | Modifier::REVERSED);
+        }
         ctx.print(
             cluster.point.x,
             cluster.point.y,
-            Span::styled(cluster.shown(lit), Style::default().fg(color)),
+            Span::styled(cluster.shown(lit), style),
         );
     }
 }

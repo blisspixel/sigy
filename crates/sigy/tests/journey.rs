@@ -666,6 +666,55 @@ fn verify_backup_and_restore(
     )?)?;
     assert_eq!(restored_media.as_slice(), MEDIA_BYTES);
     assert_zero_spend(&json_ok(restored, &["library", "status"])?);
+
+    // Durable publication_log (#88): primary changes enumerate identity-only events across
+    // restarts with zero transcript text, while restored library rotates log_epoch so primary's
+    // cursor yields cursor_other_epoch (exit 1, Next: sigy changes --json) unless --allow-truncated.
+    let primary_page1 = json_ok(primary, &["changes", "--limit", "2"])?;
+    let p1_entries = primary_page1["changes"]["entries"]
+        .as_array()
+        .ok_or("primary changes page 1")?;
+    assert_eq!(p1_entries.len(), 2);
+    let p1_cursor = primary_page1["changes"]["next_cursor"]
+        .as_str()
+        .ok_or("next_cursor")?;
+    let primary_page2 = json_ok(primary, &["changes", "--since", p1_cursor, "--limit", "64"])?;
+    let p2_entries = primary_page2["changes"]["entries"]
+        .as_array()
+        .ok_or("primary changes page 2")?;
+    assert_ne!(p2_entries, &Vec::<Value>::new());
+    let primary_dump = primary_page1.to_string() + &primary_page2.to_string();
+    assert!(!primary_dump.contains("Una feria mundial"));
+    let primary_latest = primary_page2["changes"]["latest_cursor"]
+        .as_str()
+        .ok_or("latest_cursor")?;
+
+    let other_epoch = invoke(
+        restored,
+        true,
+        &["changes", "--since", primary_latest, "--limit", "16"],
+    )?;
+    assert_eq!(other_epoch.status.code(), Some(1));
+    let other_err: Value = serde_json::from_slice(&other_epoch.stderr)?;
+    assert_eq!(other_err["code"], "cursor_other_epoch");
+    assert_eq!(other_err["next"], "sigy changes --json");
+
+    let resynced = json_ok(
+        restored,
+        &[
+            "changes",
+            "--since",
+            primary_latest,
+            "--limit",
+            "64",
+            "--allow-truncated",
+        ],
+    )?;
+    assert_eq!(resynced["changes"]["truncated"], true);
+    assert_ne!(
+        resynced["changes"]["log_epoch"],
+        primary_page1["changes"]["log_epoch"]
+    );
     Ok(())
 }
 

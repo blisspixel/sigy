@@ -67,15 +67,26 @@ pub(in crate::storage) fn write_task_briefing(
     let groups = group_ordinals(&cited);
     let distinct = groups.iter().max().map_or(0, |ordinal| ordinal + 1);
     let corroboration = i64::try_from(distinct).map_err(|_| Error::StorageIntegrity)?;
+    let generation = count + 1;
     insert_header(
         connection,
         &request,
-        count + 1,
+        generation,
         i64::from(coverage.version),
         corroboration,
     )?;
     insert_members(connection, &request, &cited, &groups)?;
-    store_snapshot(connection, monitor, id, coverage)
+    store_snapshot(connection, monitor, id, coverage)?;
+    crate::storage::publication_log::append_in_tx(
+        connection,
+        crate::storage::publication_log::PublicationKind::Briefing,
+        id,
+        &generation.to_string(),
+        monitor,
+        crate::storage::publication_log::PublicationOrigin::Task,
+        crate::storage::publication_log::ms_to_us(now),
+    )?;
+    Ok(())
 }
 
 pub(super) fn checked_ids(finding_ids: &[String]) -> Result<BTreeSet<String>> {

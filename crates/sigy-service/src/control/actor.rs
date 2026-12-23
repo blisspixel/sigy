@@ -255,9 +255,10 @@ impl Actor {
             Operation::Diagnostics { command } => return self.apply_diagnostics(command),
             Operation::Events {
                 since_cursor,
+                expected_epoch,
                 max_events,
                 ..
-            } => return self.apply_events(since_cursor, max_events),
+            } => return self.apply_events(since_cursor, expected_epoch, max_events),
             Operation::Playback { command } => return self.playback(command),
             Operation::Schedule { command }
                 if matches!(
@@ -400,12 +401,20 @@ impl Actor {
         Ok(())
     }
 
-    fn apply_events(&mut self, since_cursor: u64, max_events: Option<u16>) -> Result<Snapshot> {
-        let batch = self
-            .events
-            .read_since(since_cursor, max_events.unwrap_or(super::MAX_EVENT_BATCH));
+    fn apply_events(
+        &mut self,
+        since_cursor: u64,
+        expected_epoch: Option<u64>,
+        max_events: Option<u16>,
+    ) -> Result<Snapshot> {
+        let batch = self.events.read_since(
+            since_cursor,
+            expected_epoch,
+            max_events.unwrap_or(super::MAX_EVENT_BATCH),
+        );
         let mut snapshot = apply_library(&mut self.library, Operation::Status {})?;
         snapshot.event_cursor = Some(batch.latest_cursor);
+        snapshot.event_epoch = Some(batch.instance_epoch);
         snapshot.events = Some(batch);
         self.apply_capture_dispatch(&mut snapshot)?;
         Ok(snapshot)
@@ -1656,10 +1665,14 @@ fn answer(
         stopping.send_replace(true);
     }
     let latest_cursor = actor.events.latest_cursor();
+    let event_epoch = actor.events.instance_epoch();
     let result = result
         .map(|mut snapshot| {
             if snapshot.event_cursor.is_none() {
                 snapshot.event_cursor = Some(latest_cursor);
+            }
+            if snapshot.event_epoch.is_none() {
+                snapshot.event_epoch = Some(event_epoch);
             }
             snapshot.service = Some(ServiceView {
                 process_id: std::process::id(),
@@ -1709,6 +1722,8 @@ fn failure(error: &Error) -> Failure {
             | Error::RequestState
             | Error::StaleCapture
             | Error::NativeContainment(_) => "refused",
+            Error::CursorExpired => "cursor_expired",
+            Error::CursorOtherEpoch => "cursor_other_epoch",
             _ => "catalog_failure",
         }
         .into(),

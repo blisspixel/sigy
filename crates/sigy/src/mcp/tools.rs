@@ -215,6 +215,16 @@ fn run(
     args: &[String],
     timeout: Duration,
 ) -> Result<Value, String> {
+    let (success, stdout, stderr) = run_raw(executable, directory, args, timeout)?;
+    Ok(command_result(success, &stdout, &stderr))
+}
+
+pub(super) fn run_raw(
+    executable: &Path,
+    directory: &Path,
+    args: &[String],
+    timeout: Duration,
+) -> Result<(bool, String, String), String> {
     let mut child = Command::new(executable)
         .arg("--data-dir")
         .arg(directory)
@@ -269,13 +279,9 @@ fn run(
     };
     let stdout_bytes = stdout_handle.join().unwrap_or_default();
     let stderr_bytes = stderr_handle.join().unwrap_or_default();
-    let stdout = String::from_utf8_lossy(&stdout_bytes);
-    let stderr = String::from_utf8_lossy(&stderr_bytes);
-    Ok(command_result(
-        status.success(),
-        stdout.trim(),
-        stderr.trim(),
-    ))
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_owned();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
+    Ok((status.success(), stdout, stderr))
 }
 
 /// A non-zero exit keeps JSON stdout as structured content. Stderr stays in

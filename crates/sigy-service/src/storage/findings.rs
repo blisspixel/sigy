@@ -92,7 +92,14 @@ pub(super) fn write_task_finding(
         Truth::Missing => FindingOriginal::Missing,
         Truth::Unavailable => return Err(Error::Analysis("task-original-unavailable")),
     };
-    write_finding(connection, monitor, id, &cite, now)
+    write_finding_with_origin(
+        connection,
+        monitor,
+        id,
+        &cite,
+        now,
+        super::publication_log::PublicationOrigin::Task,
+    )
 }
 
 impl Store {
@@ -112,7 +119,14 @@ impl Store {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let page = write_finding(&tx, monitor, id, cite, now)?;
+        let page = write_finding_with_origin(
+            &tx,
+            monitor,
+            id,
+            cite,
+            now,
+            super::publication_log::PublicationOrigin::User,
+        )?;
         tx.commit()?;
         Ok(page)
     }
@@ -156,12 +170,13 @@ fn validate_finding(monitor: &str, id: &str, cite: &FindingCite, now: i64) -> Re
     Ok(())
 }
 
-fn write_finding(
+fn write_finding_with_origin(
     connection: &Connection,
     monitor: &str,
     id: &str,
     cite: &FindingCite,
     now: i64,
+    origin: super::publication_log::PublicationOrigin,
 ) -> Result<FindingPage> {
     if let Some(page) = load(connection, monitor, id)? {
         return if same(&page, cite) {
@@ -184,6 +199,15 @@ fn write_finding(
         return Err(Error::Analysis("finding-limit"));
     }
     insert(connection, monitor, id, cite, &facts, now)?;
+    super::publication_log::append_in_tx(
+        connection,
+        super::publication_log::PublicationKind::Finding,
+        id,
+        &format!("{}:{}", cite.transcript_revision, cite.translation_revision),
+        monitor,
+        origin,
+        super::publication_log::ms_to_us(now),
+    )?;
     load(connection, monitor, id)?.ok_or(Error::StorageIntegrity)
 }
 

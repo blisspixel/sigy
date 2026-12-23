@@ -38,6 +38,7 @@ pub(crate) mod interests;
 pub(crate) mod job_pool;
 pub(crate) mod monitors;
 pub(crate) mod providers;
+pub mod publication_log;
 pub(crate) mod query_work;
 pub mod resources;
 pub mod revisions;
@@ -52,7 +53,7 @@ mod widen;
 mod widen_tests;
 pub(crate) mod withdrawals;
 
-pub const SCHEMA_VERSION: u32 = 59;
+pub const SCHEMA_VERSION: u32 = 60;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -150,6 +151,7 @@ impl Store {
         store.audit_translations()?;
         store.audit_source_maintenance()?;
         store.audit_task_plans()?;
+        store.audit_publication_log()?;
         Ok(store)
     }
 
@@ -385,6 +387,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=58).contains(&version) {
         tasks::planner::migrate_059(transaction)?;
+    }
+    if (0..=59).contains(&version) {
+        publication_log::migrate_060(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,

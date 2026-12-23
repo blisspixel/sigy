@@ -12,9 +12,9 @@ pub enum ThemeMode {
     /// Follow the operating system's current Light or Dark appearance automatically.
     #[default]
     System,
-    /// Native desktop Light Mode (warm alabaster canvas, deep slate ink).
+    /// Native desktop Light Mode (warm stone paper, deep walnut ink).
     Light,
-    /// Native desktop Dark Mode (deep obsidian cockpit, cool phosphor accents).
+    /// Native desktop Dark Mode (warm stone obsidian, copper accents).
     Dark,
     /// High-contrast Light palette targeting >= 7:1 text contrast.
     HighContrastLight,
@@ -111,75 +111,75 @@ pub struct DesktopPalette {
 }
 
 impl DesktopPalette {
-    /// Curated warm-alabaster Light Mode palette (all text >= 4.5:1 WCAG AA).
+    /// Curated warm-neutral Light Mode palette (all text >= 4.5:1 WCAG AA; copper + royal-blue + leaf-green).
     #[must_use]
     pub const fn light() -> Self {
         Self {
             is_dark: false,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(245, 246, 248),
-            panel_bg: Color32::from_rgb(252, 253, 254),
-            card_bg: Color32::from_rgb(236, 240, 245),
-            border: Color32::from_rgb(192, 200, 212),
-            text_primary: Color32::from_rgb(19, 25, 36),
-            text_muted: Color32::from_rgb(68, 79, 96),
-            accent: Color32::from_rgb(11, 95, 165),
+            canvas_bg: Color32::from_rgb(247, 244, 239),
+            panel_bg: Color32::from_rgb(253, 251, 248),
+            card_bg: Color32::from_rgb(238, 233, 226),
+            border: Color32::from_rgb(194, 186, 175),
+            text_primary: Color32::from_rgb(28, 25, 23),
+            text_muted: Color32::from_rgb(88, 82, 76),
+            accent: Color32::from_rgb(166, 68, 12),
             accent_text: Color32::from_rgb(255, 255, 255),
-            ok: Color32::from_rgb(18, 114, 62),
-            warn: Color32::from_rgb(154, 88, 0),
-            danger: Color32::from_rgb(180, 35, 24),
-            globe_ocean_day: Color32::from_rgb(218, 232, 246),
-            globe_ocean_night: Color32::from_rgb(158, 179, 205),
-            globe_graticule: Color32::from_rgb(174, 194, 216),
-            globe_coast_day: Color32::from_rgb(31, 61, 89),
-            globe_coast_night: Color32::from_rgb(20, 39, 60),
-            globe_pin: Color32::from_rgb(196, 72, 16),
-            globe_pin_selected: Color32::from_rgb(11, 95, 165),
-            dvr_sealed: Color32::from_rgb(23, 128, 92),
-            dvr_hold: Color32::from_rgb(11, 95, 165),
-            dvr_gap: Color32::from_rgb(180, 35, 24),
-            dvr_open_tail: Color32::from_rgb(154, 88, 0),
-            dvr_playhead: Color32::from_rgb(19, 25, 36),
-            meter_track: Color32::from_rgb(218, 224, 232),
-            meter_low: Color32::from_rgb(18, 114, 62),
-            meter_mid: Color32::from_rgb(176, 108, 0),
-            meter_clip: Color32::from_rgb(180, 35, 24),
+            ok: Color32::from_rgb(22, 118, 42),
+            warn: Color32::from_rgb(146, 82, 0),
+            danger: Color32::from_rgb(180, 28, 28),
+            globe_ocean_day: Color32::from_rgb(234, 228, 219),
+            globe_ocean_night: Color32::from_rgb(184, 177, 169),
+            globe_graticule: Color32::from_rgb(198, 190, 180),
+            globe_coast_day: Color32::from_rgb(68, 56, 46),
+            globe_coast_night: Color32::from_rgb(40, 33, 28),
+            globe_pin: Color32::from_rgb(166, 68, 12),
+            globe_pin_selected: Color32::from_rgb(29, 78, 216),
+            dvr_sealed: Color32::from_rgb(22, 118, 42),
+            dvr_hold: Color32::from_rgb(29, 78, 216),
+            dvr_gap: Color32::from_rgb(180, 28, 28),
+            dvr_open_tail: Color32::from_rgb(146, 82, 0),
+            dvr_playhead: Color32::from_rgb(28, 25, 23),
+            meter_track: Color32::from_rgb(224, 218, 210),
+            meter_low: Color32::from_rgb(22, 118, 42),
+            meter_mid: Color32::from_rgb(166, 94, 0),
+            meter_clip: Color32::from_rgb(180, 28, 28),
         }
     }
 
-    /// Curated obsidian Dark Mode palette matching Sigy's listening desk identity.
+    /// Curated warm-stone Dark Mode palette (zero cyan/teal; copper + royal-blue + leaf-green).
     #[must_use]
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(13, 18, 24),
-            panel_bg: Color32::from_rgb(19, 26, 35),
-            card_bg: Color32::from_rgb(27, 36, 48),
-            border: Color32::from_rgb(56, 71, 90),
-            text_primary: Color32::from_rgb(235, 241, 248),
-            text_muted: Color32::from_rgb(154, 171, 191),
-            accent: Color32::from_rgb(56, 189, 248),
-            accent_text: Color32::from_rgb(9, 17, 26),
-            ok: Color32::from_rgb(52, 211, 153),
-            warn: Color32::from_rgb(251, 191, 36),
-            danger: Color32::from_rgb(248, 113, 113),
-            globe_ocean_day: Color32::from_rgb(22, 41, 61),
-            globe_ocean_night: Color32::from_rgb(11, 20, 31),
-            globe_graticule: Color32::from_rgb(44, 67, 92),
-            globe_coast_day: Color32::from_rgb(125, 211, 252),
-            globe_coast_night: Color32::from_rgb(66, 128, 168),
-            globe_pin: Color32::from_rgb(251, 191, 36),
-            globe_pin_selected: Color32::from_rgb(52, 211, 153),
-            dvr_sealed: Color32::from_rgb(16, 185, 129),
-            dvr_hold: Color32::from_rgb(56, 189, 248),
-            dvr_gap: Color32::from_rgb(239, 68, 68),
-            dvr_open_tail: Color32::from_rgb(245, 158, 11),
-            dvr_playhead: Color32::from_rgb(248, 250, 252),
-            meter_track: Color32::from_rgb(30, 41, 55),
-            meter_low: Color32::from_rgb(52, 211, 153),
-            meter_mid: Color32::from_rgb(251, 191, 36),
-            meter_clip: Color32::from_rgb(248, 113, 113),
+            canvas_bg: Color32::from_rgb(20, 18, 16),
+            panel_bg: Color32::from_rgb(28, 25, 22),
+            card_bg: Color32::from_rgb(39, 35, 31),
+            border: Color32::from_rgb(82, 74, 66),
+            text_primary: Color32::from_rgb(245, 240, 234),
+            text_muted: Color32::from_rgb(176, 166, 155),
+            accent: Color32::from_rgb(234, 134, 58),
+            accent_text: Color32::from_rgb(20, 14, 10),
+            ok: Color32::from_rgb(74, 212, 102),
+            warn: Color32::from_rgb(245, 182, 54),
+            danger: Color32::from_rgb(244, 98, 98),
+            globe_ocean_day: Color32::from_rgb(42, 37, 33),
+            globe_ocean_night: Color32::from_rgb(22, 19, 17),
+            globe_graticule: Color32::from_rgb(76, 68, 60),
+            globe_coast_day: Color32::from_rgb(224, 196, 156),
+            globe_coast_night: Color32::from_rgb(138, 120, 96),
+            globe_pin: Color32::from_rgb(245, 182, 54),
+            globe_pin_selected: Color32::from_rgb(96, 154, 255),
+            dvr_sealed: Color32::from_rgb(74, 212, 102),
+            dvr_hold: Color32::from_rgb(96, 154, 255),
+            dvr_gap: Color32::from_rgb(244, 98, 98),
+            dvr_open_tail: Color32::from_rgb(245, 182, 54),
+            dvr_playhead: Color32::from_rgb(250, 246, 240),
+            meter_track: Color32::from_rgb(48, 43, 38),
+            meter_low: Color32::from_rgb(74, 212, 102),
+            meter_mid: Color32::from_rgb(245, 182, 54),
+            meter_clip: Color32::from_rgb(244, 98, 98),
         }
     }
 
@@ -191,30 +191,30 @@ impl DesktopPalette {
             high_contrast: true,
             canvas_bg: Color32::from_rgb(255, 255, 255),
             panel_bg: Color32::from_rgb(255, 255, 255),
-            card_bg: Color32::from_rgb(242, 242, 242),
+            card_bg: Color32::from_rgb(242, 240, 236),
             border: Color32::from_rgb(0, 0, 0),
             text_primary: Color32::from_rgb(0, 0, 0),
-            text_muted: Color32::from_rgb(38, 38, 38),
-            accent: Color32::from_rgb(0, 62, 146),
+            text_muted: Color32::from_rgb(38, 36, 34),
+            accent: Color32::from_rgb(132, 44, 0),
             accent_text: Color32::from_rgb(255, 255, 255),
-            ok: Color32::from_rgb(0, 92, 42),
-            warn: Color32::from_rgb(122, 62, 0),
+            ok: Color32::from_rgb(0, 96, 24),
+            warn: Color32::from_rgb(118, 56, 0),
             danger: Color32::from_rgb(156, 0, 0),
-            globe_ocean_day: Color32::from_rgb(235, 242, 250),
-            globe_ocean_night: Color32::from_rgb(185, 198, 214),
-            globe_graticule: Color32::from_rgb(110, 120, 134),
+            globe_ocean_day: Color32::from_rgb(242, 238, 232),
+            globe_ocean_night: Color32::from_rgb(198, 192, 184),
+            globe_graticule: Color32::from_rgb(120, 114, 108),
             globe_coast_day: Color32::from_rgb(0, 0, 0),
             globe_coast_night: Color32::from_rgb(0, 0, 0),
-            globe_pin: Color32::from_rgb(156, 0, 0),
-            globe_pin_selected: Color32::from_rgb(0, 62, 146),
-            dvr_sealed: Color32::from_rgb(0, 92, 42),
-            dvr_hold: Color32::from_rgb(0, 62, 146),
+            globe_pin: Color32::from_rgb(132, 44, 0),
+            globe_pin_selected: Color32::from_rgb(12, 58, 178),
+            dvr_sealed: Color32::from_rgb(0, 96, 24),
+            dvr_hold: Color32::from_rgb(12, 58, 178),
             dvr_gap: Color32::from_rgb(156, 0, 0),
-            dvr_open_tail: Color32::from_rgb(122, 62, 0),
+            dvr_open_tail: Color32::from_rgb(118, 56, 0),
             dvr_playhead: Color32::from_rgb(0, 0, 0),
-            meter_track: Color32::from_rgb(220, 220, 220),
-            meter_low: Color32::from_rgb(0, 92, 42),
-            meter_mid: Color32::from_rgb(122, 62, 0),
+            meter_track: Color32::from_rgb(224, 220, 214),
+            meter_low: Color32::from_rgb(0, 96, 24),
+            meter_mid: Color32::from_rgb(118, 56, 0),
             meter_clip: Color32::from_rgb(156, 0, 0),
         }
     }
@@ -226,32 +226,32 @@ impl DesktopPalette {
             is_dark: true,
             high_contrast: true,
             canvas_bg: Color32::from_rgb(0, 0, 0),
-            panel_bg: Color32::from_rgb(8, 8, 8),
-            card_bg: Color32::from_rgb(20, 20, 20),
+            panel_bg: Color32::from_rgb(10, 9, 8),
+            card_bg: Color32::from_rgb(22, 20, 18),
             border: Color32::from_rgb(255, 255, 255),
             text_primary: Color32::from_rgb(255, 255, 255),
-            text_muted: Color32::from_rgb(214, 214, 214),
-            accent: Color32::from_rgb(110, 218, 255),
+            text_muted: Color32::from_rgb(220, 216, 210),
+            accent: Color32::from_rgb(255, 166, 77),
             accent_text: Color32::from_rgb(0, 0, 0),
-            ok: Color32::from_rgb(102, 255, 166),
-            warn: Color32::from_rgb(255, 224, 71),
-            danger: Color32::from_rgb(255, 128, 128),
-            globe_ocean_day: Color32::from_rgb(12, 24, 38),
+            ok: Color32::from_rgb(94, 242, 122),
+            warn: Color32::from_rgb(255, 214, 70),
+            danger: Color32::from_rgb(255, 118, 118),
+            globe_ocean_day: Color32::from_rgb(24, 21, 18),
             globe_ocean_night: Color32::from_rgb(0, 0, 0),
-            globe_graticule: Color32::from_rgb(120, 140, 160),
+            globe_graticule: Color32::from_rgb(130, 122, 112),
             globe_coast_day: Color32::from_rgb(255, 255, 255),
-            globe_coast_night: Color32::from_rgb(180, 225, 255),
-            globe_pin: Color32::from_rgb(255, 224, 71),
-            globe_pin_selected: Color32::from_rgb(102, 255, 166),
-            dvr_sealed: Color32::from_rgb(102, 255, 166),
-            dvr_hold: Color32::from_rgb(110, 218, 255),
-            dvr_gap: Color32::from_rgb(255, 128, 128),
-            dvr_open_tail: Color32::from_rgb(255, 224, 71),
+            globe_coast_night: Color32::from_rgb(212, 198, 178),
+            globe_pin: Color32::from_rgb(255, 214, 70),
+            globe_pin_selected: Color32::from_rgb(122, 174, 255),
+            dvr_sealed: Color32::from_rgb(94, 242, 122),
+            dvr_hold: Color32::from_rgb(122, 174, 255),
+            dvr_gap: Color32::from_rgb(255, 118, 118),
+            dvr_open_tail: Color32::from_rgb(255, 214, 70),
             dvr_playhead: Color32::from_rgb(255, 255, 255),
-            meter_track: Color32::from_rgb(38, 38, 38),
-            meter_low: Color32::from_rgb(102, 255, 166),
-            meter_mid: Color32::from_rgb(255, 224, 71),
-            meter_clip: Color32::from_rgb(255, 128, 128),
+            meter_track: Color32::from_rgb(38, 35, 32),
+            meter_low: Color32::from_rgb(94, 242, 122),
+            meter_mid: Color32::from_rgb(255, 214, 70),
+            meter_clip: Color32::from_rgb(255, 118, 118),
         }
     }
 
@@ -268,6 +268,9 @@ impl DesktopPalette {
         visuals.extreme_bg_color = self.canvas_bg;
         visuals.faint_bg_color = self.card_bg;
         visuals.override_text_color = Some(self.text_primary);
+        visuals.hyperlink_color = self.accent;
+        visuals.warn_fg_color = self.warn;
+        visuals.error_fg_color = self.danger;
         visuals.selection.bg_fill = self.accent;
         visuals.selection.stroke = Stroke::new(1.5, self.accent_text);
         visuals.widgets.noninteractive.bg_fill = self.card_bg;
@@ -418,5 +421,103 @@ mod tests {
         assert!((f64_to_f32(f64::NAN)).abs() < 1e-6);
         assert!((f64_to_f32(1e-200)).abs() < 1e-6);
         assert!(f64_to_f32(1e200).is_finite());
+    }
+
+    fn rgb_to_hsl(color: Color32) -> (f64, f64, f64) {
+        let red = f64::from(color.r()) / 255.0;
+        let green = f64::from(color.g()) / 255.0;
+        let blue = f64::from(color.b()) / 255.0;
+        let max = red.max(green).max(blue);
+        let min = red.min(green).min(blue);
+        let lightness = f64::midpoint(max, min);
+        let delta = max - min;
+        if delta <= 1e-9 {
+            return (0.0, 0.0, lightness);
+        }
+        let saturation = delta / (1.0 - (2.0 * lightness - 1.0).abs());
+        let mut hue = if (max - red).abs() <= 1e-9 {
+            (green - blue) / delta + if green < blue { 6.0 } else { 0.0 }
+        } else if (max - green).abs() <= 1e-9 {
+            (blue - red) / delta + 2.0
+        } else {
+            (red - green) / delta + 4.0
+        };
+        hue *= 60.0;
+        (hue, saturation, lightness)
+    }
+
+    fn assert_allowed_hue(label: &str, color: Color32) {
+        let (hue, sat, _) = rgb_to_hsl(color);
+        if sat < 0.15 {
+            return;
+        }
+        assert!(
+            !(155.0..=205.0).contains(&hue),
+            "{label} fell into forbidden cyan/teal/turquoise band (H={hue:.1}, S={sat:.2}, {color:?})"
+        );
+        assert!(
+            !(55.0..=105.0).contains(&hue),
+            "{label} fell into forbidden olive band (H={hue:.1}, S={sat:.2}, {color:?})"
+        );
+        assert!(
+            !((205.0..=235.0).contains(&hue) && sat < 0.55),
+            "{label} fell into desaturated denim band (H={hue:.1}, S={sat:.2}, {color:?})"
+        );
+    }
+
+    #[test]
+    fn palettes_and_egui_visuals_forbid_cyan_teal_denim_and_olive_hues() {
+        for (name, palette) in [
+            ("light", DesktopPalette::light()),
+            ("dark", DesktopPalette::dark()),
+            ("hc_light", DesktopPalette::high_contrast_light()),
+            ("hc_dark", DesktopPalette::high_contrast_dark()),
+        ] {
+            for (slot, color) in [
+                ("canvas_bg", palette.canvas_bg),
+                ("panel_bg", palette.panel_bg),
+                ("card_bg", palette.card_bg),
+                ("border", palette.border),
+                ("text_primary", palette.text_primary),
+                ("text_muted", palette.text_muted),
+                ("accent", palette.accent),
+                ("accent_text", palette.accent_text),
+                ("ok", palette.ok),
+                ("warn", palette.warn),
+                ("danger", palette.danger),
+                ("globe_ocean_day", palette.globe_ocean_day),
+                ("globe_ocean_night", palette.globe_ocean_night),
+                ("globe_graticule", palette.globe_graticule),
+                ("globe_coast_day", palette.globe_coast_day),
+                ("globe_coast_night", palette.globe_coast_night),
+                ("globe_pin", palette.globe_pin),
+                ("globe_pin_selected", palette.globe_pin_selected),
+                ("dvr_sealed", palette.dvr_sealed),
+                ("dvr_hold", palette.dvr_hold),
+                ("dvr_gap", palette.dvr_gap),
+                ("dvr_open_tail", palette.dvr_open_tail),
+                ("dvr_playhead", palette.dvr_playhead),
+                ("meter_track", palette.meter_track),
+                ("meter_low", palette.meter_low),
+                ("meter_mid", palette.meter_mid),
+                ("meter_clip", palette.meter_clip),
+            ] {
+                assert_allowed_hue(&format!("{name}.{slot}"), color);
+            }
+
+            let visuals = palette.to_visuals();
+            for (slot, color) in [
+                ("hyperlink_color", visuals.hyperlink_color),
+                ("warn_fg_color", visuals.warn_fg_color),
+                ("error_fg_color", visuals.error_fg_color),
+                ("selection.bg_fill", visuals.selection.bg_fill),
+                ("inactive.bg_fill", visuals.widgets.inactive.bg_fill),
+                ("inactive.fg", visuals.widgets.inactive.fg_stroke.color),
+                ("hovered.bg_stroke", visuals.widgets.hovered.bg_stroke.color),
+                ("active.bg_fill", visuals.widgets.active.bg_fill),
+            ] {
+                assert_allowed_hue(&format!("{name}.visuals.{slot}"), color);
+            }
+        }
     }
 }

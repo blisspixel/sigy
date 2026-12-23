@@ -435,6 +435,14 @@ pub enum Link {
     Disconnected,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecentPublications {
+    pub total: usize,
+    pub counts_by_kind: std::collections::BTreeMap<String, u64>,
+    pub latest_cursor: String,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Desk {
     pub link: Link,
@@ -457,6 +465,7 @@ pub struct Desk {
     pub quota: Option<QuotaView>,
     pub recordings: Vec<RecordingLine>,
     pub playback: Option<PlaybackView>,
+    pub recent_publications: Option<RecentPublications>,
 }
 
 /// How a submitted station search moves through pages once its response applies.
@@ -704,7 +713,8 @@ pub struct Explorer {
     recording_place: RecordingPlace,
     captures_active: u64,
     quota: Option<QuotaView>,
-    playback: Option<PlaybackView>,
+    pub playback: Option<PlaybackView>,
+    recent_publications: Option<RecentPublications>,
     /// Explicit retained listen. Browsing does not replace it.
     retained: Option<RetainedView>,
     /// Station whose play was confirmed. Cleared when that listen is not running.
@@ -816,6 +826,7 @@ impl Explorer {
             captures_active: 0,
             quota: None,
             playback: None,
+            recent_publications: None,
             retained: None,
             live_station: None,
             listen: listen::ListenDesk::default(),
@@ -1064,6 +1075,10 @@ impl Explorer {
         self.playback.as_ref()
     }
 
+    pub const fn recent_publications(&self) -> Option<&RecentPublications> {
+        self.recent_publications.as_ref()
+    }
+
     pub(crate) fn observe_playback(&mut self, playback: PlaybackView) {
         if self.playback.as_ref() != Some(&playback) {
             self.playback = Some(playback);
@@ -1216,6 +1231,7 @@ impl Explorer {
         }
         self.quota = desk.quota;
         self.playback = desk.playback;
+        self.recent_publications = desk.recent_publications;
         self.retain_live_station();
         self.recordings = desk.recordings;
         self.recording_selection = recording
@@ -3032,6 +3048,7 @@ mod tests {
             }),
             recordings,
             playback: None,
+            recent_publications: None,
         }
     }
 

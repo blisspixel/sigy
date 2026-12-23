@@ -325,15 +325,55 @@ async fn cursor_event_stream_wakes_immediately_detects_slow_subscriber_gap_and_r
         }
     ));
     let fresh = writer.status().await?;
-    stale_stream.reset_cursor(fresh.event_cursor.unwrap_or(0));
+    stale_stream.reset_cursor_with_epoch(fresh.event_cursor.unwrap_or(0), fresh.event_epoch);
     assert!(matches!(
         stale_stream.next_update(0).await,
         EventUpdate::Idle { latest_cursor: 0 }
     ));
-
-    // Offline apply refuses service-only Operation::Events cleanly.
+    let epoch_stream = capture_epoch_before_stop(&writer, &fresh).await?;
     let _ = control::request(temp.path(), Operation::Status {}).await?;
-    restarted.stop().await
+    let _ = writer.stop_service().await?;
+    restarted.stop().await?;
+
+    verify_epoch_resync_when_new_counter_exceeds_old(temp.path(), &writer, epoch_stream).await
+}
+
+async fn capture_epoch_before_stop(
+    writer: &SigyClient,
+    fresh: &sigy_client::Snapshot,
+) -> Result<sigy_client::EventStream, Box<dyn std::error::Error>> {
+    let mut epoch_stream =
+        writer.event_stream_with_epoch(fresh.event_cursor.unwrap_or(0), fresh.event_epoch);
+    writer.set_budget("global", "12.00").await?;
+    assert!(matches!(
+        epoch_stream.next_update(0).await,
+        EventUpdate::Events {
+            latest_cursor: 1,
+            ..
+        }
+    ));
+    Ok(epoch_stream)
+}
+
+async fn verify_epoch_resync_when_new_counter_exceeds_old(
+    dir: &std::path::Path,
+    writer: &SigyClient,
+    mut epoch_stream: sigy_client::EventStream,
+) -> TestResult {
+    // Start a third instance and emit *more* events than epoch_stream's cursor (latest_cursor = 3 > 1).
+    // Even though 1 < 3, the new instance_epoch forces ResyncRequired (#88)!
+    let third = RunningService::start(dir).await?;
+    writer.set_budget("global", "13.00").await?;
+    writer.set_budget("global", "14.00").await?;
+    writer.set_budget("global", "15.00").await?;
+    assert!(matches!(
+        epoch_stream.next_update(0).await,
+        EventUpdate::ResyncRequired {
+            latest_cursor: 3,
+            ..
+        }
+    ));
+    third.stop().await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

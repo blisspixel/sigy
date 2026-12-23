@@ -104,6 +104,15 @@ impl Store {
             params![id, revision, now],
         )
         .map_err(correction_error)?;
+        super::publication_log::append_in_tx(
+            &tx,
+            super::publication_log::PublicationKind::TranscriptCorrection,
+            id,
+            &revision.to_string(),
+            &parent.recording_id,
+            super::publication_log::PublicationOrigin::User,
+            super::publication_log::ms_to_us(now),
+        )?;
         tx.commit()?;
         Ok(revision)
     }
