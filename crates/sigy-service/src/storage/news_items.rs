@@ -700,7 +700,7 @@ fn upsert_single_item(
                     "UPDATE news_items
                      SET canonical_url = COALESCE(?3, canonical_url),
                          in_latest_feed = 1,
-                         last_observed_ms = ?4
+                         last_observed_ms = MAX(last_observed_ms, ?4)
                      WHERE source_id = ?1 AND item_id = ?2",
                     params![
                         spec.id,
@@ -717,7 +717,7 @@ fn upsert_single_item(
                  SET canonical_url = COALESCE(?3, canonical_url),
                      latest_revision = ?4,
                      in_latest_feed = 1,
-                     last_observed_ms = ?5
+                     last_observed_ms = MAX(last_observed_ms, ?5)
                  WHERE source_id = ?1 AND item_id = ?2",
                 params![
                     spec.id,

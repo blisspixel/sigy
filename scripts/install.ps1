@@ -188,10 +188,11 @@ if (Test-Path -LiteralPath (Join-Path $cargoHome "cargo.exe")) {
 }
 
 if (-not (Find-SigyCommand 'cargo')) {
-    Write-Host "Installing Rust 1.100.1 for the current user."
+    Write-Host "Installing Rust 1.101.0 for the current user."
     $installer = Join-Path $env:TEMP "rustup-init.exe"
-    Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $installer
-    & $installer -y --default-toolchain 1.100.1 --profile minimal
+    $rustupArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+    Invoke-WebRequest -Uri "https://win.rustup.rs/$rustupArch" -OutFile $installer
+    & $installer -y --default-toolchain 1.101.0 --profile minimal
     if ($LASTEXITCODE -ne 0) {
         throw "rustup-init failed with exit code $LASTEXITCODE"
     }

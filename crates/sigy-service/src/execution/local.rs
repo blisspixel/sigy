@@ -267,7 +267,8 @@ mod tests {
         let Ok(group) = contained(
             &ProcessGroupOptions::default()
                 .max_processes(1)
-                .max_memory(64 * 1024 * 1024),
+                .max_memory(64 * 1024 * 1024)
+                .cpu_quota(0.25),
         ) else {
             if cfg!(windows) {
                 return Err("windows job object was unavailable".into());

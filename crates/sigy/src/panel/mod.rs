@@ -318,13 +318,32 @@ pub(crate) fn is_process_alive(pid: u32) -> bool {
     let Ok(raw) = i32::try_from(pid) else {
         return false;
     };
-    let Some(pid) = rustix::process::Pid::from_raw(raw) else {
+    let Some(pid_handle) = rustix::process::Pid::from_raw(raw) else {
         return false;
     };
-    match rustix::process::test_kill_process(pid) {
-        Ok(()) | Err(rustix::io::Errno::PERM) => true,
-        Err(_) => false,
+    let alive = matches!(
+        rustix::process::test_kill_process(pid_handle),
+        Ok(()) | Err(rustix::io::Errno::PERM)
+    );
+    #[cfg(target_os = "linux")]
+    {
+        alive && !is_linux_zombie(pid)
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        alive
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_linux_zombie(pid: u32) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return false;
+    };
+    matches!(rest.split_whitespace().next(), Some("Z" | "X"))
 }
 
 #[cfg(windows)]
@@ -457,6 +476,14 @@ async fn execute_play(
 
     let listen_id = id.map_or_else(|| crate::radio::request_id("panel"), |id| Ok(id.to_owned()))?;
 
+    let started = crate::listen::start_listen(directory, &listen_id, &revision_id).await?;
+    match started {
+        crate::listen::ListenStart::Existing(_) => {
+            return Err(admit::reused_listen(&listen_id).into());
+        }
+        crate::listen::ListenStart::New => {}
+    }
+
     let session = PanelSession {
         listen_id: listen_id.clone(),
         station_id: station.to_owned(),
@@ -464,21 +491,6 @@ async fn execute_play(
         state: "running".into(),
     };
     session::write(directory, &session)?;
-
-    let started = match crate::listen::start_listen(directory, &listen_id, &revision_id).await {
-        Ok(started) => started,
-        Err(error) => {
-            let _ = session::settle(directory, &listen_id, "failed");
-            return Err(error);
-        }
-    };
-    match started {
-        crate::listen::ListenStart::Existing(_) => {
-            let _ = session::settle(directory, &listen_id, "completed");
-            return Err(admit::reused_listen(&listen_id).into());
-        }
-        crate::listen::ListenStart::New => {}
-    }
 
     let playback_result =
         crate::listen::finish_new_listen(directory, &listen_id, destination, cancel).await;

@@ -3,6 +3,7 @@
 mod changelog;
 mod coastline;
 mod coverage;
+mod linux_runner;
 mod scripts;
 mod vendor;
 
@@ -26,6 +27,10 @@ enum Error {
 }
 
 fn main() -> ExitCode {
+    let mut raw_args = env::args().skip(1);
+    if raw_args.next().as_deref() == Some("linux-test-runner") {
+        return linux_runner::exec_in_unit(raw_args);
+    }
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -118,7 +123,11 @@ fn verify(root: &Path) -> Result<(), Error> {
         ],
         &isolated,
     )?;
-    run_cargo(
+    let runner_env = linux_runner::cargo_runner_env();
+    let test_env: Vec<(&str, &std::ffi::OsStr)> = runner_env
+        .as_ref()
+        .map_or_default(|(key, value)| vec![(key.as_str(), value.as_os_str())]);
+    run_cargo_with(
         root,
         &[
             "test",
@@ -129,6 +138,8 @@ fn verify(root: &Path) -> Result<(), Error> {
             "--",
             "--test-threads=2",
         ],
+        &test_env,
+        None,
     )?;
     run_cargo(
         root,
@@ -193,6 +204,11 @@ fn verify_media(root: &Path, decoder: Option<String>) -> Result<(), Error> {
         &[("SIGY_TEST_FFMPEG", ffmpeg.as_os_str())],
         None,
     )?;
+    let runner_env = linux_runner::cargo_runner_env();
+    let mut media_env = vec![("SIGY_TEST_FFMPEG", ffmpeg.as_os_str())];
+    if let Some((key, value)) = runner_env.as_ref() {
+        media_env.push((key.as_str(), value.as_os_str()));
+    }
     run_cargo_with(
         root,
         &[
@@ -206,7 +222,7 @@ fn verify_media(root: &Path, decoder: Option<String>) -> Result<(), Error> {
             "--ignored",
             "--test-threads=1",
         ],
-        &[("SIGY_TEST_FFMPEG", ffmpeg.as_os_str())],
+        &media_env,
         None,
     )
 }

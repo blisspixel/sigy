@@ -67,14 +67,22 @@ jobs:
             target: x86_64-pc-windows-msvc
             archive: zip
             binary: sigy.exe
+            desktop_binary: sigy-desktop.exe
           - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
             binary: sigy
+            desktop_binary: sigy-desktop
+          - os: ubuntu-26.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            binary: sigy
+            desktop_binary: sigy-desktop
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
             binary: sigy
+            desktop_binary: sigy-desktop
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -85,47 +93,61 @@ jobs:
       - name: Install pinned toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
-          toolchain: 1.100.1
+          toolchain: 1.101.0
       - name: Cache Cargo output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Build release binary
-        run: cargo build --release --locked --package sigy --bin sigy
-      - name: Stage archive (Unix)
+      - name: Build release binaries
+        run: cargo build --release --locked --package sigy --bin sigy --package sigy-desktop --bin sigy-desktop
+      - name: Stage archives (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
           set -euo pipefail
           version="${{ needs.gate.outputs.version }}"
-          stem="sigy-${version}-${{ matrix.target }}"
-          mkdir -p "dist/${stem}"
-          cp "target/release/${{ matrix.binary }}" "dist/${stem}/${{ matrix.binary }}"
-          cp LICENSE NOTICE "dist/${stem}/"
-          chmod 0755 "dist/${stem}/${{ matrix.binary }}"
-          tar -czf "dist/${stem}.tar.gz" -C dist "${stem}"
-          rm -rf "dist/${stem}"
-          if command -v sha256sum >/dev/null 2>&1; then
-            (cd dist && sha256sum "${stem}.tar.gz" > "${stem}.sha256")
-          else
-            (cd dist && shasum -a 256 "${stem}.tar.gz" > "${stem}.sha256")
-          fi
-      - name: Stage archive (Windows)
+          stage_one() {
+            local stem="$1"
+            local bin_name="$2"
+            mkdir -p "dist/${stem}"
+            cp "target/release/${bin_name}" "dist/${stem}/${bin_name}"
+            cp LICENSE "dist/${stem}/"
+            if [ -f NOTICE ]; then
+              cp NOTICE "dist/${stem}/"
+            fi
+            chmod 0755 "dist/${stem}/${bin_name}"
+            COPYFILE_DISABLE=1 tar --format ustar -czf "dist/${stem}.tar.gz" -C dist "${stem}"
+            rm -rf "dist/${stem}"
+            if command -v sha256sum >/dev/null 2>&1; then
+              (cd dist && sha256sum "${stem}.tar.gz" > "${stem}.sha256")
+            else
+              (cd dist && shasum -a 256 "${stem}.tar.gz" > "${stem}.sha256")
+            fi
+          }
+          stage_one "sigy-${version}-${{ matrix.target }}" "${{ matrix.binary }}"
+          stage_one "sigy-desktop-${version}-${{ matrix.target }}" "${{ matrix.desktop_binary }}"
+      - name: Stage archives (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = "${{ needs.gate.outputs.version }}"
-          $stem = "sigy-$version-${{ matrix.target }}"
-          $stage = Join-Path dist $stem
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "target/release/${{ matrix.binary }}" (Join-Path $stage "${{ matrix.binary }}")
-          Copy-Item LICENSE (Join-Path $stage LICENSE)
-          Copy-Item NOTICE (Join-Path $stage NOTICE)
-          $zipPath = Join-Path dist "$stem.zip"
-          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
-          Remove-Item -Recurse -Force $stage
-          $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
-          "$hash  $stem.zip" | Set-Content -NoNewline -Path (Join-Path dist "$stem.sha256")
-          Add-Content -NoNewline -Path (Join-Path dist "$stem.sha256") -Value "`n"
+          function Stage-One {
+            param([string]$Stem, [string]$BinName)
+            $stage = Join-Path dist $Stem
+            New-Item -ItemType Directory -Force -Path $stage | Out-Null
+            Copy-Item "target/release/$BinName" (Join-Path $stage $BinName)
+            Copy-Item LICENSE (Join-Path $stage LICENSE)
+            if (Test-Path NOTICE) {
+              Copy-Item NOTICE (Join-Path $stage NOTICE)
+            }
+            $zipPath = Join-Path dist "$Stem.zip"
+            Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+            Remove-Item -Recurse -Force $stage
+            $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
+            "$hash  $Stem.zip" | Set-Content -NoNewline -Path (Join-Path dist "$Stem.sha256")
+            Add-Content -NoNewline -Path (Join-Path dist "$Stem.sha256") -Value "`n"
+          }
+          Stage-One "sigy-$version-${{ matrix.target }}" "${{ matrix.binary }}"
+          Stage-One "sigy-desktop-$version-${{ matrix.target }}" "${{ matrix.desktop_binary }}"
       - name: Upload staged package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

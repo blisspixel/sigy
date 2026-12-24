@@ -748,7 +748,7 @@ async fn run_event_loop(
         if *shutdown.borrow() {
             return;
         }
-        if let Some(floor) = *event_floor.borrow() {
+        if let Some(floor) = *event_floor.borrow_and_update() {
             break floor;
         }
         tokio::select! {
@@ -756,6 +756,13 @@ async fn run_event_loop(
             changed = event_floor.changed() => {
                 if changed.is_err() {
                     return;
+                }
+            }
+            () = tokio::time::sleep(Duration::from_millis(1_500)) => {
+                // If sigy-service was offline at startup, probe periodically so starting
+                // the service externally transitions the desktop back to Connected.
+                if let Ok(status) = client.status().await {
+                    break (status.event_cursor.unwrap_or(0), status.event_epoch);
                 }
             }
         }
@@ -767,6 +774,15 @@ async fn run_event_loop(
         }
         let update = tokio::select! {
             _ = shutdown.changed() => break,
+            changed = event_floor.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+                if let Some((new_cursor, new_epoch)) = *event_floor.borrow_and_update() {
+                    stream.reset_cursor_with_epoch(new_cursor, new_epoch);
+                }
+                continue;
+            }
             update = stream.next_update(EVENT_LONG_POLL_MS) => update,
         };
         let is_disconnected = matches!(

@@ -98,7 +98,11 @@ fn select_installed_commit(built_from: Option<&str>, recorded: Option<&str>) -> 
 }
 
 fn is_safe_executable(path: &Path) -> bool {
-    if let Ok(meta) = fs::symlink_metadata(path) {
+    #[cfg(windows)]
+    let meta = fs::symlink_metadata(path);
+    #[cfg(not(windows))]
+    let meta = fs::metadata(path);
+    if let Ok(meta) = meta {
         if !meta.is_file() {
             return false;
         }
@@ -361,7 +365,7 @@ fn cargo_install(directory: &Path, commit: &str, operation: &str) -> Result<(), 
         return windows::install(directory, commit, operation);
     }
     let output = cargo_command(directory, commit)?.output().map_err(|_| {
-        "cargo is not available. Install Rust 1.100.1, then run sigy update.".to_owned()
+        "cargo is not available. Install Rust 1.101.0, then run sigy update.".to_owned()
     })?;
     if output.status.success() {
         validate_managed_checkout(directory, false)?;
@@ -378,7 +382,7 @@ fn cargo_install(directory: &Path, commit: &str, operation: &str) -> Result<(), 
 
 fn cargo_command(directory: &Path, commit: &str) -> Result<Command, String> {
     let cargo = find_tool("cargo").map_err(|_| {
-        "cargo is not available. Install Rust 1.100.1, then run sigy update.".to_owned()
+        "cargo is not available. Install Rust 1.101.0, then run sigy update.".to_owned()
     })?;
     let mut command = Command::new(cargo);
     if let Some(path) = cargo_path() {
@@ -515,6 +519,13 @@ pub(crate) fn run(mode: UpdateMode, json: bool) -> Result<(), Box<dyn std::error
         }
         UpdatePlan::Install => {
             let (prepared, operation) = prepare(&directory, &latest, &metadata, use_gh)?;
+            // On Windows, a detached post-exit helper builds from `prepared`; on Unix,
+            // `cargo_install` is synchronous, so clean up the temporary workspace on exit.
+            let _work_guard = UnixWorkGuard(
+                (!cfg!(windows))
+                    .then(|| prepared.parent().map(Path::to_path_buf))
+                    .flatten(),
+            );
             cargo_install(&prepared, &latest, &operation)?;
             if cfg!(windows) {
                 let mut stdout = io::stdout().lock();
@@ -545,6 +556,16 @@ pub(crate) fn run(mode: UpdateMode, json: bool) -> Result<(), Box<dyn std::error
         }
     }
     Ok(())
+}
+
+struct UnixWorkGuard(Option<PathBuf>);
+
+impl Drop for UnixWorkGuard {
+    fn drop(&mut self) {
+        if let Some(work) = self.0.take() {
+            let _ = fs::remove_dir_all(work);
+        }
+    }
 }
 
 fn prepare(

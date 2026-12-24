@@ -11,7 +11,7 @@ use crate::{
 const MAX_DEPTH: u32 = 32;
 const MAX_ENTRIES: usize = 500;
 const MAX_SITEMAP_BYTES: usize = 8 * 1024 * 1024;
-const XINCLUDE_NS: &str = "http://www.w3.org/2001/XInclude";
+const XINCLUDE_NS_LOWER: &str = "http://www.w3.org/2001/xinclude";
 
 /// Whether the parsed document listed sub-sitemaps or article URLs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,7 +184,7 @@ pub fn parse_sitemap(document: &str, base: Option<&reqwest::Url>) -> Result<Pars
     if lower.contains("<!doctype")
         || lower.contains("<!entity")
         || lower.contains("xi:include")
-        || lower.contains(XINCLUDE_NS)
+        || lower.contains(XINCLUDE_NS_LOWER)
     {
         return Err(Error::InvalidInput(
             "sitemap rejected DTD, entity, or XInclude",
@@ -328,5 +328,13 @@ mod tests {
         assert_eq!(filtered[0].url, "https://news.example/story/new");
         assert_eq!(filtered[0].news_title.as_deref(), Some("Canal Notice"));
         Ok(())
+    }
+
+    #[test]
+    fn rejects_xinclude_namespace_regardless_of_prefix_or_case() {
+        let hostile = r#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <include xmlns="http://www.w3.org/2001/XInclude" href="file:///etc/passwd"/>
+</urlset>"#;
+        assert!(parse_sitemap(hostile, None).is_err());
     }
 }

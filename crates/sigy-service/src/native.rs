@@ -12,11 +12,13 @@ const LEAF: &str = "sigy-control";
 /// # Errors
 /// Refuses missing delegation, foreign membership, symlinks and incomplete lifecycle bounds.
 pub fn delegated_parent() -> io::Result<PathBuf> {
-    static CONTEXT: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
-    CONTEXT
-        .get_or_init(inspect)
-        .clone()
-        .map_err(io::Error::other)
+    static CONTEXT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(parent) = CONTEXT.get() {
+        return Ok(parent.clone());
+    }
+    let parent = inspect().map_err(io::Error::other)?;
+    let _ = CONTEXT.set(parent.clone());
+    Ok(parent)
 }
 
 fn refuse(reason: &str) -> String {
@@ -102,8 +104,13 @@ fn inspect() -> Result<PathBuf, String> {
     let unit = parent.file_name().ok_or_else(|| refuse("unit missing"))?;
     let output = std::process::Command::new("/usr/bin/systemctl")
         .args(["--user", "show", "--no-pager", "--property=MainPID,ControlGroup,Delegate,DelegateSubgroup,KillMode,SendSIGKILL,TimeoutStopUSec"])
-        .arg(unit).env("SYSTEMD_BUS_TIMEOUT", "2s")
-        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path=/run/user/{uid}/bus"))
+        .arg(unit)
+        .env("SYSTEMD_BUS_TIMEOUT", "2s")
+        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path=/run/user/{uid}/bus"),
+        )
         .stdin(std::process::Stdio::null()).output().map_err(|error| refuse(&error.to_string()))?;
     if !output.status.success() || output.stdout.len() > 8192 {
         return Err(refuse("cannot verify user unit properties"));

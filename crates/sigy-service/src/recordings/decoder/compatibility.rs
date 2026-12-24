@@ -9,8 +9,14 @@ use tokio::io::AsyncWriteExt;
 mod tests;
 
 pub(super) async fn check(executable: &str, group: &NativeAudioGroup) -> Result<()> {
+    if !std::path::Path::new(executable).is_file() {
+        return Err(Error::Acquisition("bounded audio child could not start"));
+    }
     let work = async {
-        let mut command = tokio::process::Command::new(executable);
+        let mut command = crate::execution::sandbox::command(
+            executable,
+            &crate::execution::sandbox::SandboxRole::Decoder,
+        )?;
         command
             .args([
                 "-nostdin",
