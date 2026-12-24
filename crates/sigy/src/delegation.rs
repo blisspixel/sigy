@@ -71,11 +71,12 @@ pub(super) fn enter(cli: &super::Cli) -> Result<Option<ExitCode>> {
         .arg(std::env::current_exe()?)
         .args(std::env::args_os().skip(1));
     let status = command.status()?;
-    Ok(Some(if status.success() {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }))
+    let exit_code = match status.code() {
+        Some(0) => ExitCode::SUCCESS,
+        Some(code) => u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from),
+        None => ExitCode::FAILURE,
+    };
+    Ok(Some(exit_code))
 }
 
 fn launcher(unit: &str) -> Result<Command> {
@@ -108,7 +109,28 @@ fn launcher(unit: &str) -> Result<Command> {
             format!("unix:path=/run/user/{uid}/bus"),
         )
         .env("SYSTEMD_BUS_TIMEOUT", "2s");
+    forward_runtime_environment(&mut command)?;
     Ok(command)
+}
+
+fn forward_runtime_environment(command: &mut Command) -> Result<()> {
+    for (key, limit) in [
+        ("HOME", 4096),
+        ("XDG_DATA_HOME", 4096),
+        ("XDG_STATE_HOME", 4096),
+        ("XDG_CACHE_HOME", 4096),
+        ("SIGY_REQUIRE_NETWORK_SANDBOX", 64),
+        ("NO_COLOR", 64),
+        ("PATH", 32_768),
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            if value.len() > limit || value.contains(['\0', '\n', '\r']) {
+                return Err(format!("invalid {key} environment variable").into());
+            }
+            command.arg(format!("--setenv={key}={value}"));
+        }
+    }
+    Ok(())
 }
 
 fn forward_audio_environment(command: &mut Command) -> Result<()> {

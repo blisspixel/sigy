@@ -4,10 +4,13 @@ use std::{
     fs,
     path::Path,
     process::{Command, Stdio},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+static LAUNCH_LOCK: Mutex<()> = Mutex::new(());
 
 fn launch(
     root: &Path,
@@ -15,15 +18,22 @@ fn launch(
     arguments: &[String],
 ) -> Result<(i32, Vec<u8>), Box<dyn std::error::Error>> {
     let executable = root.join(format!("{stem}{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_sigy-test-recognizer"), &executable)?;
     let output = root.join(format!("{stem}.stdout"));
-    let mut child = Command::new(executable)
-        .args(arguments)
-        .env("OMP_WAIT_POLICY", "PASSIVE")
-        .env_remove("SIGY_TEST_FFMPEG")
-        .stdout(Stdio::from(fs::File::create(&output)?))
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut child = {
+        // Serialize copy + spawn across test threads so Linux fork() in another
+        // thread cannot momentarily inherit an open writable FD and trigger ETXTBSY.
+        let _guard = LAUNCH_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        fs::copy(env!("CARGO_BIN_EXE_sigy-test-recognizer"), &executable)?;
+        Command::new(&executable)
+            .args(arguments)
+            .env("OMP_WAIT_POLICY", "PASSIVE")
+            .env_remove("SIGY_TEST_FFMPEG")
+            .stdout(Stdio::from(fs::File::create(&output)?))
+            .stderr(Stdio::null())
+            .spawn()?
+    };
     let deadline = Instant::now() + Duration::from_secs(5);
     let status = loop {
         if let Some(status) = child.try_wait()? {

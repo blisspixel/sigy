@@ -53,23 +53,40 @@ pub(crate) fn read(directory: &Path) -> SessionHint {
 /// Returns an error when the hint cannot be replaced privately.
 pub(crate) fn write(directory: &Path, session: &PanelSession) -> io::Result<()> {
     let path = directory.join(FILE_NAME);
+    if let Ok(meta) = fs::symlink_metadata(&path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(io::Error::other("panel session hint cannot be a symlink"));
+    }
     let bytes = serde_json::to_vec(session).map_err(io::Error::other)?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    let temp = directory.join(format!(".{FILE_NAME}.{}.{nanos}.tmp", std::process::id()));
     let mut options = fs::OpenOptions::new();
-    options.create(true).write(true).truncate(true);
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&path)?;
-    file.write_all(&bytes)?;
-    file.sync_all()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let result = (|| -> io::Result<()> {
+        let mut file = options.open(&temp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&temp, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&temp, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp);
     }
-    Ok(())
+    result
 }
 
 /// # Errors

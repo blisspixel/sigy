@@ -840,6 +840,9 @@ impl DesktopModel {
         else {
             return;
         };
+        if self.station_after.as_deref() == Some(next.as_str()) {
+            return;
+        }
         let generation = self.start_station_request();
         let previous = self.station_after.replace(next.clone());
         self.station_cursor_history.push(previous);
@@ -1183,15 +1186,17 @@ impl DesktopModel {
     /// Currently active desktop-owned playback session (if attached to the selected recording).
     #[must_use]
     pub fn active_playback(&self) -> Option<&PlaybackView> {
+        let selected_rec = self.selected_recording_id.as_deref();
         if let Some(active_id) = self.active_session_id.as_deref()
-            && let Some(found) = self
-                .playback_sessions
-                .iter()
-                .find(|session| session.id == active_id)
+            && let Some(found) = self.playback_sessions.iter().find(|session| {
+                session.id == active_id
+                    && session.state != "closed"
+                    && selected_rec.is_none_or(|rec_id| session.recording_id == rec_id)
+            })
         {
             return Some(found);
         }
-        let rec_id = self.selected_recording_id.as_deref()?;
+        let rec_id = selected_rec?;
         self.playback_sessions
             .iter()
             .find(|session| session.recording_id == rec_id && session.state != "closed")
@@ -1232,24 +1237,13 @@ impl DesktopModel {
 
     /// Queue relative delta seek (`+/- 10s`) on the active client-owned playback session.
     pub fn seek_relative_us(&mut self, delta_us: i64) {
-        let Some(session_id) = self.active_playback().map(|view| view.id.clone()) else {
+        let Some(play) = self.active_playback() else {
             return;
         };
-        let next_us = {
-            let Some(play) = self
-                .playback_sessions
-                .iter_mut()
-                .find(|view| view.id == session_id)
-            else {
-                return;
-            };
-            let next_us = if delta_us < 0 {
-                play.playhead_us.saturating_sub(delta_us.unsigned_abs())
-            } else {
-                play.playhead_us.saturating_add(delta_us.unsigned_abs())
-            };
-            play.playhead_us = next_us;
-            next_us
+        let next_us = if delta_us < 0 {
+            play.playhead_us.saturating_sub(delta_us.unsigned_abs())
+        } else {
+            play.playhead_us.saturating_add(delta_us.unsigned_abs())
         };
         self.seek_active_playback(next_us);
     }
@@ -1607,6 +1601,9 @@ impl DesktopModel {
     fn ensure_connected_cursor(&mut self, latest_cursor: u64) {
         if let ConnectionState::Connected { event_cursor, .. } = &mut self.connection {
             *event_cursor = latest_cursor;
+            return;
+        }
+        if matches!(self.connection, ConnectionState::Resyncing) {
             return;
         }
         self.connection = ConnectionState::Connected {
@@ -2173,5 +2170,90 @@ mod tests {
         model.utc_unix_seconds = 1;
         model.tick_clock();
         assert!(model.utc_unix_seconds > 1_000_000_000);
+    }
+
+    #[test]
+    fn dvr_active_playback_respects_selected_recording_and_seek_does_not_mutate_playhead() {
+        let mut model = DesktopModel::new(
+            "desktop-dvr-guard".into(),
+            "/tmp/sigy-nonexistent-dvr-guard".into(),
+            ThemeMode::Dark,
+        );
+        model.selected_recording_id = Some("rec-a".into());
+        model.apply_event(BackendEvent::PlaybackUpdated(PlaybackView {
+            id: "s-a".into(),
+            client_id: Some("desktop-dvr-guard".into()),
+            recording_id: "rec-a".into(),
+            state: "paused".into(),
+            playhead_us: 20_000_000,
+            live_us: Some(60_000_000),
+            earliest_us: Some(0),
+            open_tail: false,
+        }));
+        assert_eq!(
+            model.active_playback().map(|view| view.id.as_str()),
+            Some("s-a")
+        );
+
+        // Switching recordings must not keep pointing at rec-a's session.
+        model.selected_recording_id = Some("rec-b".into());
+        assert!(model.active_playback().is_none());
+
+        // Switching back lets relative seek queue PlaybackSeek without optimistically mutating playhead.
+        model.selected_recording_id = Some("rec-a".into());
+        let _ = model.take_commands();
+        model.seek_relative_us(-10_000_000);
+        assert_eq!(
+            model.active_playback().map(|view| view.playhead_us),
+            Some(20_000_000)
+        );
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::PlaybackSeek {
+                session_id,
+                seek_us: 10_000_000
+            }] if session_id == "s-a"
+        ));
+    }
+
+    #[test]
+    fn resync_and_inflight_pagination_do_not_queue_duplicates() {
+        let mut model = DesktopModel::new(
+            "desktop-resync".into(),
+            "/tmp/sigy-nonexistent-resync".into(),
+            ThemeMode::Dark,
+        );
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::ResyncRequired {
+            earliest_cursor: 5,
+            latest_cursor: 10,
+            trailing_events: Vec::new(),
+        }));
+        assert!(matches!(model.connection, ConnectionState::Resyncing));
+        assert_eq!(model.take_commands().len(), 1);
+
+        // Idle arriving while Resyncing must not trigger a second RefreshAll storm.
+        model.apply_event(BackendEvent::ServiceEvents(EventUpdate::Idle {
+            latest_cursor: 10,
+        }));
+        assert!(matches!(model.connection, ConnectionState::Resyncing));
+        assert_eq!(model.take_commands(), Vec::new());
+
+        // Calling next_station_page twice before the next page arrives must not duplicate history.
+        model.station_page = Some(OrderedStationPage {
+            entries: Vec::new(),
+            favorite_ids: Vec::new(),
+            next_after: Some("cursor-2".into()),
+            missing_coordinates_count: Some(0),
+            catalog: DirectoryCatalog {
+                namespace: "radio-browser".into(),
+                revision: 1,
+                comparison: "test".into(),
+            },
+        });
+        model.next_station_page();
+        model.next_station_page();
+        assert_eq!(model.station_cursor_history.len(), 1);
+        assert_eq!(model.station_after.as_deref(), Some("cursor-2"));
+        assert_eq!(model.take_commands().len(), 1);
     }
 }

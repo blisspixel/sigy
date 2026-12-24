@@ -152,13 +152,13 @@ fi
 
 if ! command -v cargo >/dev/null 2>&1; then
     if ! command -v curl >/dev/null 2>&1; then
-        echo "cargo is missing and curl is unavailable. Install Rust 1.100.1, then run this script again." >&2
+        echo "cargo is missing and curl is unavailable. Install Rust 1.101.0, then run this script again." >&2
         exit 1
     fi
-    echo "Installing Rust 1.100.1 for the current user."
+    echo "Installing Rust 1.101.0 for the current user."
     installer=$(mktemp)
     curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o "$installer"
-    sh "$installer" -y --default-toolchain 1.100.1 --profile minimal
+    sh "$installer" -y --default-toolchain 1.101.0 --profile minimal
     rm -f "$installer"
     # shellcheck disable=SC1091
     . "$cargo_home/env"
@@ -175,11 +175,19 @@ if sigy_git -C "$root" rev-parse HEAD >/dev/null 2>&1; then
     fi
 fi
 
+if command -v flock >/dev/null 2>&1; then
+    mkdir -p "$sigy_state_dir"
+    exec 9>"$sigy_state_dir/install.lock"
+    flock -x 9
+fi
+
 stage_dir=$(mktemp -d 2>/dev/null || mktemp -d -t 'sigy-stage')
 cleanup_stage() {
     rm -rf "$stage_dir"
 }
-trap cleanup_stage EXIT INT TERM
+trap cleanup_stage EXIT
+trap 'cleanup_stage; exit 130' INT
+trap 'cleanup_stage; exit 143' TERM
 
 if [ -n "$commit" ]; then
     sigy_git -C "$root" archive "$commit" | (cd "$stage_dir" && tar -x) || {
@@ -191,7 +199,14 @@ if [ -n "$commit" ]; then
         exit 1
     fi
 else
-    cp -R "$root/." "$stage_dir/"
+    for entry in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+        [ -e "$entry" ] || [ -L "$entry" ] || continue
+        base=$(basename "$entry")
+        case "$base" in
+            target|.git) continue ;;
+        esac
+        cp -R "$entry" "$stage_dir/"
+    done
 fi
 
 (cd "$stage_dir" && cargo install --path crates/sigy --locked --force)

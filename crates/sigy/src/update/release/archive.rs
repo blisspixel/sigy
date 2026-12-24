@@ -254,7 +254,7 @@ fn verify_tar_checksum(header: &[u8; TAR_BLOCK_SIZE]) -> Result<(), String> {
 
 fn parse_tar_path(header: &[u8; TAR_BLOCK_SIZE]) -> Result<String, String> {
     let name = cstring_utf8(&header[0..100])?;
-    let prefix = if &header[257..262] == b"ustar" {
+    let prefix = if &header[257..263] == b"ustar\0" {
         cstring_utf8(&header[345..500])?
     } else {
         ""

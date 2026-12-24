@@ -1104,16 +1104,14 @@ impl SigyClient {
         max_events: u16,
         wait_ms: u16,
     ) -> Result<EventBatch> {
-        let snapshot = control::request(
-            &self.data_dir,
-            Operation::Events {
+        let snapshot = self
+            .request_transport(Operation::Events {
                 since_cursor,
                 expected_epoch,
                 max_events: Some(max_events),
                 wait_ms: Some(wait_ms),
-            },
-        )
-        .await?;
+            })
+            .await?;
         snapshot
             .events
             .ok_or(Error::Protocol("event batch missing from response"))

@@ -510,6 +510,14 @@ pub(crate) fn run_cli(
     assume_yes: bool,
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let _lock = if check_only {
+        None
+    } else {
+        let home = sigy_service::layout::home_dir().map_err(str::to_owned)?;
+        let metadata = sigy_service::layout::process_places(&home).state_dir;
+        fs::create_dir_all(&metadata)?;
+        Some(super::lock::acquire(&metadata.join("install.lock"))?)
+    };
     let executable = std::env::current_exe().map_err(|_| "cannot resolve running executable")?;
     let cargo_home = super::windows::cargo_home().ok();
     let recorded_exists = super::record_path().is_ok_and(|path| path.is_file());
@@ -780,6 +788,9 @@ async fn install_qualified_release<R: BufRead, W: Write>(
     let (expected_sha, verified_algorithms) = fetch_and_verify_manifest(ctx).await?;
 
     if !ctx.options.assume_yes {
+        if ctx.options.json {
+            return Err("pass --yes to confirm non-interactive --json release installation".into());
+        }
         let confirmed = prompt_confirm(input, output, ctx, &expected_sha, &verified_algorithms)?;
         if !confirmed {
             let report = ReleaseReport {

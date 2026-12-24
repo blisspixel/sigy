@@ -531,24 +531,33 @@ fn query_corroborating_news(
             }
         }
         let mut matched_place: Option<String> = None;
+        let mut matched_country = src_cc.clone();
         let mut geo_origin = NewsGeoOrigin::SourceDeclared;
         if let Some(pf) = place_filter {
             if let Some(hit) = tags.and_then(|list| {
                 list.iter().find(|t| {
-                    t.place_id == pf
-                        || term_matches(pf, &t.place_name)
-                        || term_matches(pf, &t.matched_text)
+                    country_filter.is_none_or(|cc| t.country_code == cc)
+                        && (t.place_id == pf
+                            || term_matches(pf, &t.place_name)
+                            || term_matches(pf, &t.matched_text))
                 })
             }) {
                 matched_place = Some(hit.place_id.clone());
+                matched_country.clone_from(&hit.country_code);
                 geo_origin = NewsGeoOrigin::TextInferred;
-            } else if city.as_deref().is_some_and(|c| term_matches(pf, c)) {
+            } else if country_filter.is_none_or(|cc| src_cc == cc)
+                && city.as_deref().is_some_and(|c| term_matches(pf, c))
+            {
                 matched_place = None;
             } else {
                 continue;
             }
-        } else if let Some(first_tag) = tags.and_then(|list| list.first()) {
+        } else if let Some(first_tag) = tags.and_then(|list| {
+            list.iter()
+                .find(|t| country_filter.is_none_or(|cc| t.country_code == cc))
+        }) {
             matched_place = Some(first_tag.place_id.clone());
+            matched_country.clone_from(&first_tag.country_code);
             geo_origin = NewsGeoOrigin::TextInferred;
         }
         let matched_text = find_matching_excerpt(term, &base_text, trans_map.get(&key));
@@ -561,7 +570,7 @@ fn query_corroborating_news(
             item_id: iid,
             revision: rev,
             repetition_group: rep_group,
-            country_code: src_cc,
+            country_code: matched_country,
             place_id: matched_place,
             geo_origin,
             observed_ms: obs_ms,

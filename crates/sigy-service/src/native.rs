@@ -12,11 +12,13 @@ const LEAF: &str = "sigy-control";
 /// # Errors
 /// Refuses missing delegation, foreign membership, symlinks and incomplete lifecycle bounds.
 pub fn delegated_parent() -> io::Result<PathBuf> {
-    static CONTEXT: std::sync::OnceLock<Result<PathBuf, String>> = std::sync::OnceLock::new();
-    CONTEXT
-        .get_or_init(inspect)
-        .clone()
-        .map_err(io::Error::other)
+    static CONTEXT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(parent) = CONTEXT.get() {
+        return Ok(parent.clone());
+    }
+    let parent = inspect().map_err(io::Error::other)?;
+    let _ = CONTEXT.set(parent.clone());
+    Ok(parent)
 }
 
 fn refuse(reason: &str) -> String {

@@ -151,7 +151,21 @@ impl Store {
         validate_key(source_id, "news source ID")?;
         validate_key(item_id, "news item ID")?;
         let target_rev = match item_revision {
-            Some(rev) if rev >= 1 => rev,
+            Some(rev) if rev >= 1 => {
+                let exists: Option<i64> = self
+                    .connection
+                    .query_row(
+                        "SELECT 1 FROM news_item_revisions
+                         WHERE source_id = ?1 AND item_id = ?2 AND revision = ?3",
+                        params![source_id, item_id, rev],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if exists.is_none() {
+                    return Err(Error::NotFound);
+                }
+                rev
+            }
             Some(_) => return Err(Error::InvalidInput("news item revision")),
             None => self
                 .connection

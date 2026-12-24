@@ -119,7 +119,8 @@ impl Store {
         let recent_start = now_ms.saturating_sub(DAY_MS);
         let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
         let mut recorded = Vec::new();
-        for (idx, raw_kw) in keywords.iter().enumerate() {
+        let mut emitted: i64 = 0;
+        for raw_kw in keywords {
             let kw = raw_kw.trim();
             if kw.is_empty() || kw.len() > 128 {
                 return Err(Error::InvalidInput("anomaly keyword"));
@@ -136,7 +137,8 @@ impl Store {
             if score_milli >= 2_000 {
                 fired.push("volume_outlier_28d".to_owned());
             }
-            let seq = next_seq.saturating_add(i64::try_from(idx).unwrap_or(0) + 1);
+            emitted = emitted.saturating_add(1);
+            let seq = next_seq.saturating_add(emitted);
             let id = format!("anom-{now_ms}-{seq}");
             let provenance = format!(
                 "trailing {BASELINE_DAYS}d news_item_revisions baseline: baseline={baseline_count}/{BASELINE_DAYS}d vs recent_24h={observed_count}"
@@ -221,7 +223,8 @@ impl Store {
         let recent_start = now_ms.saturating_sub(DAY_MS);
         let baseline_start = now_ms.saturating_sub(i64::from(BASELINE_DAYS).saturating_mul(DAY_MS));
         let mut recorded = Vec::new();
-        for (idx, raw_kw) in keywords.iter().enumerate() {
+        let mut emitted: i64 = 0;
+        for raw_kw in keywords {
             let kw = raw_kw.trim();
             if kw.is_empty() || kw.len() > 128 {
                 return Err(Error::InvalidInput("anomaly keyword"));
@@ -238,7 +241,8 @@ impl Store {
             if score_milli >= 2_000 {
                 fired.push("place_baseline_outlier_28d".to_owned());
             }
-            let seq = next_seq.saturating_add(i64::try_from(idx).unwrap_or(0) + 1);
+            emitted = emitted.saturating_add(1);
+            let seq = next_seq.saturating_add(emitted);
             let id = format!("anom-place-{now_ms}-{seq}");
             let subject_id: String = format!("{place_trimmed}:{kw}").chars().take(256).collect();
             let provenance = format!(

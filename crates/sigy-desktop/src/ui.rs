@@ -139,7 +139,15 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
     if ctx.text_edit_focused() {
         return;
     }
+    let has_focus = ctx.memory(|mem| mem.focused().is_some());
     let switched = ctx.input(|input| {
+        if input.modifiers.ctrl
+            || input.modifiers.alt
+            || input.modifiers.mac_cmd
+            || input.modifiers.command
+        {
+            return None;
+        }
         if input.key_pressed(Key::Num0) {
             return Some(WorkspaceTab::Home);
         } else if input.key_pressed(Key::Num1) {
@@ -170,11 +178,18 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             model.camera.pan(0.0, -10.0);
         } else if input.key_pressed(Key::F) && model.tab == WorkspaceTab::WorldDesk {
             model.toggle_selected_favorite();
-        } else if input.key_pressed(Key::PageDown) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::PageDown)
+            && model.tab == WorkspaceTab::WorldDesk
+            && !model.stations_loading()
+        {
             model.next_station_page();
-        } else if input.key_pressed(Key::PageUp) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::PageUp)
+            && model.tab == WorkspaceTab::WorldDesk
+            && !model.stations_loading()
+        {
             model.prev_station_page();
-        } else if input.key_pressed(Key::Space) && model.tab == WorkspaceTab::RadioDvr {
+        } else if input.key_pressed(Key::Space) && model.tab == WorkspaceTab::RadioDvr && !has_focus
+        {
             model.pause_active_playback();
         } else if input.key_pressed(Key::OpenBracket) && model.tab == WorkspaceTab::RadioDvr {
             model.seek_relative_us(-10_000_000);
@@ -679,7 +694,12 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
                     let selected = model.selected_recording_id.as_deref() == Some(id.as_str());
                     let label = format!("{id} [{state}] ({segs} segs, {gaps} gaps)");
                     if ui.selectable_label(selected, label).clicked() {
-                        model.selected_recording_id = Some(id);
+                        model.selected_recording_id = Some(id.clone());
+                        model.active_session_id = model
+                            .playback_sessions
+                            .iter()
+                            .find(|session| session.recording_id == id && session.state != "closed")
+                            .map(|session| session.id.clone());
                         model.range_start_us = None;
                         model.range_end_us = None;
                     }

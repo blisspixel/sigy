@@ -201,8 +201,8 @@ pub(super) async fn play_file(
         &mut stop,
     )
     .await?;
-    require_range_progress(&progress, remaining_us)?;
     group.finish().await?;
+    require_range_progress(&progress, remaining_us)?;
     Ok(PlaybackReport {
         playhead_us: seek_us
             .checked_add(progress.max_out_us)
@@ -325,10 +325,10 @@ where
         Ok(progress)
     };
     let progress = complete(&group, &mut child, work, deadline, system_audio, stop).await?;
+    group.finish().await?;
     if range.is_some() {
         require_range_progress(&progress, end_us - seek_us)?;
     }
-    group.finish().await?;
     Ok(PlaybackReport {
         playhead_us: seek_us
             .checked_add(progress.max_out_us)

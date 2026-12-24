@@ -13,9 +13,7 @@ if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyCo
 }
 $env:GIT_TERMINAL_PROMPT = "0"
 $env:GIT_CONFIG_NOSYSTEM = "1"
-if (-not $env:GIT_CONFIG_GLOBAL) {
-    $env:GIT_CONFIG_GLOBAL = "NUL"
-}
+$env:GIT_CONFIG_GLOBAL = "NUL"
 Remove-Item Env:GIT_CONFIG_PARAMETERS -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
@@ -188,10 +186,11 @@ if (Test-Path -LiteralPath (Join-Path $cargoHome "cargo.exe")) {
 }
 
 if (-not (Find-SigyCommand 'cargo')) {
-    Write-Host "Installing Rust 1.100.1 for the current user."
+    Write-Host "Installing Rust 1.101.0 for the current user."
     $installer = Join-Path $env:TEMP "rustup-init.exe"
-    Invoke-WebRequest -Uri "https://win.rustup.rs/x86_64" -OutFile $installer
-    & $installer -y --default-toolchain 1.100.1 --profile minimal
+    $rustupArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+    Invoke-WebRequest -Uri "https://win.rustup.rs/$rustupArch" -OutFile $installer
+    & $installer -y --default-toolchain 1.101.0 --profile minimal
     if ($LASTEXITCODE -ne 0) {
         throw "rustup-init failed with exit code $LASTEXITCODE"
     }
