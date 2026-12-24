@@ -268,6 +268,7 @@ impl DesktopPalette {
         visuals.extreme_bg_color = self.canvas_bg;
         visuals.faint_bg_color = self.card_bg;
         visuals.override_text_color = Some(self.text_primary);
+        visuals.weak_text_color = Some(self.text_muted);
         visuals.hyperlink_color = self.accent;
         visuals.warn_fg_color = self.warn;
         visuals.error_fg_color = self.danger;
@@ -282,9 +283,10 @@ impl DesktopPalette {
         visuals.widgets.hovered.bg_fill = self.card_bg;
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.5, self.accent);
         visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, self.text_primary);
-        visuals.widgets.active.bg_fill = self.accent;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.5, self.accent);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.5, self.accent_text);
+        visuals.widgets.active.bg_fill = self.card_bg;
+        visuals.widgets.active.weak_bg_fill = self.card_bg;
+        visuals.widgets.active.bg_stroke = Stroke::new(2.0, self.accent);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.5, self.text_primary);
         visuals
     }
 }
@@ -364,6 +366,17 @@ mod tests {
             assert!(contrast_ratio(palette.ok, palette.panel_bg) >= 4.5);
             assert!(contrast_ratio(palette.warn, palette.panel_bg) >= 4.5);
             assert!(contrast_ratio(palette.danger, palette.panel_bg) >= 4.5);
+
+            let visuals = palette.to_visuals();
+            assert!(contrast_ratio(visuals.strong_text_color(), palette.panel_bg) >= 10.0);
+            assert!(contrast_ratio(visuals.strong_text_color(), palette.card_bg) >= 8.0);
+            assert!(contrast_ratio(visuals.weak_text_color(), palette.panel_bg) >= 4.5);
+            assert!(
+                contrast_ratio(
+                    visuals.widgets.active.fg_stroke.color,
+                    visuals.widgets.active.bg_fill
+                ) >= 8.0
+            );
         }
 
         for palette in [
@@ -377,6 +390,17 @@ mod tests {
             assert!(contrast_ratio(palette.ok, palette.panel_bg) >= 7.0);
             assert!(contrast_ratio(palette.warn, palette.panel_bg) >= 7.0);
             assert!(contrast_ratio(palette.danger, palette.panel_bg) >= 7.0);
+
+            let visuals = palette.to_visuals();
+            assert!(contrast_ratio(visuals.strong_text_color(), palette.panel_bg) >= 15.0);
+            assert!(contrast_ratio(visuals.strong_text_color(), palette.card_bg) >= 15.0);
+            assert!(contrast_ratio(visuals.weak_text_color(), palette.panel_bg) >= 7.0);
+            assert!(
+                contrast_ratio(
+                    visuals.widgets.active.fg_stroke.color,
+                    visuals.widgets.active.bg_fill
+                ) >= 15.0
+            );
         }
     }
 

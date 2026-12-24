@@ -85,8 +85,10 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
         .resizable(false)
         .show(ctx, |ui| {
             ui.label(
-                RichText::new("Sigy Desktop operates strictly over sigy-client IPC v64 (zero SQLite handles).")
-                    .color(palette.text_muted),
+                RichText::new(format!(
+                    "Sigy Desktop operates strictly over sigy-client IPC v{PROTOCOL_VERSION} (zero SQLite handles)."
+                ))
+                .color(palette.text_muted),
             );
             ui.separator();
             for (keys, desc) in [
