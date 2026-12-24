@@ -99,11 +99,11 @@ fn launcher(unit: &str) -> Result<Command> {
             "--property=UMask=0077",
             "--setenv=SIGY_DELEGATED_LAUNCH=1",
         ])
-        .arg(format!("--setenv=XDG_RUNTIME_DIR=/run/user/{uid}"))
         .arg(format!(
             "--working-directory={}",
             std::env::current_dir()?.display()
         ))
+        .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path=/run/user/{uid}/bus"),
@@ -114,11 +114,29 @@ fn launcher(unit: &str) -> Result<Command> {
 }
 
 fn forward_runtime_environment(command: &mut Command) -> Result<()> {
+    // Mirror path-resolution variables verbatim (clearing inherited systemd --user
+    // defaults with empty values when unset in the caller) so client and service
+    // always compute identical default library and socket paths.
+    for key in [
+        "HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_RUNTIME_DIR",
+    ] {
+        match std::env::var(key) {
+            Ok(value) => {
+                if value.len() > 4096 || value.contains(['\0', '\n', '\r']) {
+                    return Err(format!("invalid {key} environment variable").into());
+                }
+                command.arg(format!("--setenv={key}={value}"));
+            }
+            Err(_) => {
+                command.arg(format!("--setenv={key}="));
+            }
+        }
+    }
     for (key, limit) in [
-        ("HOME", 4096),
-        ("XDG_DATA_HOME", 4096),
-        ("XDG_STATE_HOME", 4096),
-        ("XDG_CACHE_HOME", 4096),
         ("SIGY_REQUIRE_NETWORK_SANDBOX", 64),
         ("NO_COLOR", 64),
         ("PATH", 32_768),
@@ -177,16 +195,15 @@ pub(super) async fn start(directory: &Path) -> Result<Snapshot> {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     if started {
+        let uid = rustix::process::geteuid().as_raw();
         let mut stop = tokio::process::Command::new("/usr/bin/systemctl");
         stop.args(["--user", "stop", &unit])
             .kill_on_drop(true)
             .env("SYSTEMD_BUS_TIMEOUT", "2s")
+            .env("XDG_RUNTIME_DIR", format!("/run/user/{uid}"))
             .env(
                 "DBUS_SESSION_BUS_ADDRESS",
-                format!(
-                    "unix:path=/run/user/{}/bus",
-                    rustix::process::geteuid().as_raw()
-                ),
+                format!("unix:path=/run/user/{uid}/bus"),
             );
         let _ = tokio::time::timeout(Duration::from_secs(7), stop.status()).await;
     }

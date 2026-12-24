@@ -325,14 +325,14 @@ pub(crate) fn is_process_alive(pid: u32) -> bool {
         rustix::process::test_kill_process(pid_handle),
         Ok(()) | Err(rustix::io::Errno::PERM)
     );
-    if !alive {
-        return false;
-    }
     #[cfg(target_os = "linux")]
-    if is_linux_zombie(pid) {
-        return false;
+    {
+        alive && !is_linux_zombie(pid)
     }
-    true
+    #[cfg(not(target_os = "linux"))]
+    {
+        alive
+    }
 }
 
 #[cfg(target_os = "linux")]
