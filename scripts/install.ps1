@@ -13,7 +13,9 @@ if (Get-Variable PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyCo
 }
 $env:GIT_TERMINAL_PROMPT = "0"
 $env:GIT_CONFIG_NOSYSTEM = "1"
-$env:GIT_CONFIG_GLOBAL = "NUL"
+if (-not $env:GIT_CONFIG_GLOBAL) {
+    $env:GIT_CONFIG_GLOBAL = "NUL"
+}
 Remove-Item Env:GIT_CONFIG_PARAMETERS -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_CONFIG_COUNT -ErrorAction SilentlyContinue
 Remove-Item Env:GIT_SSH_COMMAND -ErrorAction SilentlyContinue
