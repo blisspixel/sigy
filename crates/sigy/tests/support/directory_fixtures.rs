@@ -530,6 +530,7 @@ fn check_closed_player(path: &std::path::Path) -> TestResult {
     Ok(())
 }
 
+#[cfg(windows)]
 fn favorite_page(stream_url: &str) -> std::io::Result<DirectoryServer> {
     let stations = (1..=20)
         .map(|number| {
