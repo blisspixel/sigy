@@ -6,6 +6,7 @@
 
 Source-only development checkpoint. No binaries, models or stage exit.
 
+- World Desk connects saved local news, nearby radio and transcript searches. Add public RSS or Atom feeds by place and confirm refreshes separately. The wall can tour mapped outlets.
 - Radio DVR remembers a selected time, distinguishes removed audio and previews up to 5, 15 or 30 seconds in one retained segment.
 - Reader can play the original recording behind a transcript or translation cue after confirmation. It shares the desktop audio player with Radio DVR and World Desk.
 

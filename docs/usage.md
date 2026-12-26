@@ -155,15 +155,19 @@ The desktop adapts three combinations from [Sanzo Wada’s color studies](https:
 
 ### World display
 
-Press **F10** or choose **Display** then **World display** to fill a monitor. Launch directly with `sigy-desktop --display`. The wall tours mapped stations on the current results page. It shows approximate coordinates and the three latest service event categories with their local receipt times in UTC. Service events have no geographic coordinates and do not imply activity at a highlighted station. The tour never selects a station in World Desk or starts playback. Existing audio and capture continue. Exit the display to control them.
+Press **F10** or choose **Display** then **World display** to fill a monitor. Launch directly with `sigy-desktop --display`. The wall follows World Desk. It tours mapped outlets in News or stations on the current radio page. It shows approximate coordinates and the three latest service event categories with their local receipt times in UTC. Service events have no geographic coordinates and do not imply activity at a highlighted station. The tour never selects a station in World Desk or starts playback. Existing audio and capture continue. Exit the display to control them.
 
-Use **M** for the world map or [globe](images/desktop-orbit.png), **Space** to hold or resume the tour, the **Left** and **Right** arrows to step between stations and **Esc** to leave. Stepping while on hold keeps the tour paused. The globe locator shows mapped stations on both sides of the world and tracks the center of the view. The sequence lists up to five stops in tour order. The UTC clock and service feed continue on hold. The wall uses a separate amber and black palette. Returning restores the workspace appearance.
+Use **M** for the world map or [globe](images/desktop-orbit.png), **Space** to hold or resume the tour, the **Left** and **Right** arrows to step between mapped sources and **Esc** to leave. Stepping while on hold keeps the tour paused. The globe locator shows mapped sources on both sides of the world and tracks the center of the view. The sequence lists up to five stops in tour order. The UTC clock and service feed continue on hold. The wall uses a separate amber and black palette. Returning restores the workspace appearance.
 
 Choose **Display** then **Relay simulation** in the app, or run `sigy-desktop --demo` for the [standalone simulation](images/desktop-display.png). The animation follows a fictional relay through twelve cities, drawing the active route in blue and recent paths in amber. No connection to the service, directory fetch or device playback is required. TX indicates a simulated transmission in progress. OK marks a completed simulated hop. The routes are illustrative and do not represent observed radio propagation.
 
+### Explore a place
+
+Start with the [Nairobi walkthrough](explore.md) to compare saved news, radio and transcript mentions. Choose **News** to add an outlet for the selected city or country. **Fetch news** requests a refresh after confirmation. **Reload library** reads the local collection.
+
 ### Find a station
 
-Choose **World Desk**. Search the local directory by name or expand **Location and tags** to filter by language, tag, country or city. Type a place name and select a suggestion to set the radius. **Clear all** returns to the first page. **Fetch stations** asks before contacting the directory. Selecting a station or map pin only changes the inspection view.
+Choose **World Desk** and **Radio**. Search the local directory by name or expand **Language and tags**. Type a place name and select a suggestion to set the radius. **Clear all** returns to the first page. **Fetch stations** asks before contacting the directory. Selecting a station or map pin only changes the inspection view.
 
 Choose **Play station** and confirm to start the installed sibling `sigy listen source` player with system output. Live audio requires the matching CLI beside the desktop executable, configured FFmpeg and an available local audio device. The player receives an immutable revision ID. Closing the window or confirming **Stop session** closes its private input pipe and requests cancellation. You can change workspaces or stations without redirecting the player. To record, pick a duration and choose whether to keep the recording, then select **Record**. Check the station in the confirmation bar. **Source details** includes the stream origin and copy actions. Use **Radio DVR** to inspect recorded segments and gaps.
 

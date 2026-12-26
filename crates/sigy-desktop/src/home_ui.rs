@@ -24,7 +24,7 @@ pub fn render_home_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &De
                 for (column, (title, description, tab)) in columns.iter_mut().zip([
                     (
                         "World Desk",
-                        "Find a station by city or tag",
+                        "Explore news and radio by place",
                         WorkspaceTab::WorldDesk,
                     ),
                     (
@@ -134,15 +134,15 @@ fn welcome_copy(step: NextStep) -> (&'static str, &'static str, &'static str, &'
             "View system",
         ),
         NextStep::Fetch => (
-            "03   /   STATION DIRECTORY",
-            "Find your first station",
-            "Fetch a page from the public radio directory. You can browse the saved stations offline.",
+            "03   /   WORLD DESK",
+            "Start with a place",
+            "Explore a city, add a news feed or fetch stations from the public directory.",
             "Fetch stations...",
         ),
         NextStep::Browse => (
             "LOCAL LIBRARY",
-            "Explore the airwaves",
-            "Browse your saved directory offline. Choose a station on the globe or search by name.",
+            "Explore a place",
+            "Choose a place to read local news, find radio stations or search saved transcripts.",
             "Open World Desk",
         ),
     }
@@ -177,6 +177,13 @@ fn render_welcome(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
                 );
             }
             ui.add_space(10.0);
+            if step == NextStep::Fetch
+                && ui
+                    .add(crate::theme::primary("Open World Desk", palette))
+                    .clicked()
+            {
+                model.select_tab(WorkspaceTab::WorldDesk);
+            }
             if ui.add(crate::theme::primary(action, palette)).clicked() {
                 match step {
                     NextStep::Create => model.request_confirmation(PendingAction::InitLibrary),

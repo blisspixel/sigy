@@ -1,0 +1,43 @@
+# Explore a place
+
+[Install the desktop](install.md#install-from-github) and open `sigy-desktop`. On Home, create a library and start the local service if prompted. You can skip the radio directory and go straight to **World Desk**.
+
+## Start with Nairobi
+
+Type **Nairobi** in the place field and select the city marked **KE**. The globe turns to Nairobi. Choose **News** to see saved articles, **Radio** to see nearby stations, or **Search transcripts** to look for the place name in recorded speech.
+
+![Nairobi with two fictional stories and their sources](images/desktop-news.png)
+
+The example uses fictional outlets. A new library starts empty. Place lookup uses bundled geography. Choosing a place does not contact publishers, fetch a station directory, start audio or send your location anywhere.
+
+For a wider view, choose **Africa** to browse outlets by declared country. Choose a country to narrow the list and enable radio search. **Worldwide** clears the geographic and radio filters. **Rotate view** changes the camera alone.
+
+## Add a local news source
+
+1. Select a city or country the outlet covers. On **News**, expand **Add RSS or Atom feed**.
+2. Enter the outlet name, a unique ID such as `city-bulletin` and a public HTTPS feed URL published by the outlet. Use only feeds you have permission to access. Avoid private links and tokens.
+3. Choose **Review feed** and check the origin and coverage. Confirm to save an immutable source locally. To correct it, create a source with a new ID.
+4. Choose **Fetch news** for that outlet and confirm. The service checks the saved policy and runs the request asynchronously. Wait for it to finish, then choose **Reload library**. Reload reads local data only.
+
+The desktop adds feed sources with redirects disabled and a 30-minute minimum polling interval. Fetching an existing source follows its configured policy, which may include article pages. See [news commands and extraction limits](usage.md#news-sources) for diagnostics, individual source history, translations and geotagging.
+
+### Read the labels
+
+| Label | What it tells you |
+| --- | --- |
+| Outlet coverage | The configured area matches the selected city, country or region. Map points use the declared coordinates. Several outlets can share one point. |
+| Place name in text | The selected city name appears as a word or phrase in the displayed title or excerpt. This can surface a story from another area. Names can be ambiguous. |
+| Saved | Time since the article revision was fetched. Publication and event times may differ. |
+
+The desktop samples up to 32 recently observed items across all outlets before filtering. City matching checks the title preview and the first 400 characters of the summary or body excerpt. Select an outlet to narrow that sample. **All outlets** restores the area view. An empty result can mean the story fell outside the sample.
+
+Press **F10** in News to tour mapped outlets and see a saved headline when available. In Radio the tour follows the current station page. Service events describe local activity. A pin does not establish where a reported event happened.
+
+## Compare what you hear
+
+1. Choose **Radio** and set a distance from Nairobi. The radius applies to cached station coordinates. Use **Fetch stations** to request a directory page if needed. [Play or record a station](usage.md#find-a-station) after configuring FFmpeg.
+2. Open [Radio DVR](images/desktop-dvr.png) to audition a short segment. Selecting a time is silent. Check the highlighted interval before confirming playback.
+3. For recordings with [transcripts](usage.md#analysis), **Search transcripts** sends the place name to Reader using its current archive filters. Try alternate names and spellings. Use **Play original** on a cue to check the exact passage.
+4. Compare the source, wording and date before drawing a conclusion. A shared name, a repeated bulletin or a translation can all look like independent agreement. Keep the [original evidence](usage.md#provenance-report-bundles).
+
+For keyboard workflows, open [the terminal explorer](usage.md#list-explorer). For feeds with audio enclosures, see [podcasts](usage.md#podcasts).

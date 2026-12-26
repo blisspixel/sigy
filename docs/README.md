@@ -1,6 +1,19 @@
-# Design documents
+# Sigy documentation
 
-Last updated: 2026-12-02
+## Start here
+
+| Goal | Guide |
+| --- | --- |
+| Install or update | [Build and first use](install.md) |
+| Explore a city or region | [World Desk walkthrough](explore.md) |
+| Work from the keyboard | [Terminal explorer](usage.md#list-explorer) and [commands](usage.md) |
+| Follow a topic | [News](usage.md#news-sources), [monitors](usage.md#monitors), [claims](usage.md#claims) and [tasks](usage.md#tasks) |
+| Explore other signals | [Music](usage.md#music-intelligence), [receive-only signals](usage.md#receive-only-signals) and [workbench](usage.md#workbench) |
+| Review project status | [Active work](development/current.md), [roadmap](../ROADMAP.md) and [planning](planning/README.md) |
+
+## Design history
+
+The notes below describe individual checkpoints. See [active work](development/current.md) for current limits
 
 [Discovery guidance and action search](decisions/0125-discovery-guidance-and-action-search.md) add passive first-use guidance, a cache-only script route, connectivity-aware retries, and searchable action and key popups. [Maintained SQLite and query scopes](decisions/0126-maintained-sqlite-and-query-scopes.md) update the toolchain and compatible dependencies while preserving bounded SQL work. The [delivery waves](../research/50-maintenance-and-delivery-waves.md) retain the remaining acceptance gates.
 

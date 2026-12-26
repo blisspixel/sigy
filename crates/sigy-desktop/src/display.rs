@@ -506,7 +506,13 @@ fn footer(
     label(
         0.0,
         15.0,
-        if demo { "RELAY ORIGIN" } else { "STATION TOUR" },
+        if demo {
+            "RELAY ORIGIN"
+        } else if model.signals.news {
+            "NEWS COVERAGE"
+        } else {
+            "STATION TOUR"
+        },
         14.0,
         AMBER,
     );
@@ -526,8 +532,13 @@ fn footer(
             MUTED,
         );
     } else {
-        label(0.0, 48.0, "No mapped stations", 18.0, WHITE);
-        label(0.0, 82.0, "Load stations in World Desk", 13.0, MUTED);
+        label(0.0, 48.0, "No mapped sources", 18.0, WHITE);
+        label(0.0, 82.0, "Select sources in World Desk", 13.0, MUTED);
+    }
+    if !demo && model.signals.news {
+        news_column(model, pins.get(index), &label);
+        event_column(model, index, &label);
+        return;
     }
     label(
         0.38,
@@ -552,6 +563,34 @@ fn footer(
     };
     label(0.38, 87.0, &detail, 15.0, MUTED);
     event_column(model, index, &label);
+}
+
+fn news_column(
+    model: &DesktopModel,
+    pin: Option<&MapStationPin>,
+    label: &impl Fn(f32, f32, &str, f32, Color32),
+) {
+    label(0.38, 15.0, "SAVED HEADLINE", 14.0, AMBER);
+    let item = pin.and_then(|p| {
+        model
+            .signals
+            .library
+            .items
+            .iter()
+            .find(|s| s.source == p.id)
+    });
+    let Some(story) = item else {
+        label(0.38, 48.0, "No recent article", 16.0, MUTED);
+        return;
+    };
+    let mut chars = story.title.chars().filter(|c| !c.is_control());
+    for y in [41.0, 62.0, 83.0] {
+        let mut line = chars.by_ref().take(24).collect::<String>();
+        if y > 82.0 && chars.next().is_some() {
+            line.push_str("...");
+        }
+        label(0.38, y, &line, 15.0, ICE);
+    }
 }
 
 fn event_column(model: &DesktopModel, index: usize, label: &impl Fn(f32, f32, &str, f32, Color32)) {
@@ -799,7 +838,7 @@ pub(crate) fn show(model: &mut DesktopModel, ui: &mut Ui) {
     let mut pins = if model.display.demo {
         simulation_pins()
     } else {
-        model.map_pins()
+        model.signal_pins()
     };
     model.display.controls(&ctx, pins.len());
     let (index, phase) = selection(model.display.elapsed, pins.len());

@@ -284,6 +284,43 @@ async fn exercise_pause_archive_and_missing_reads(app: &mut DesktopApp) -> TestR
     Ok(())
 }
 
+async fn register_local_news(app: &mut DesktopApp, cli: &SigyClient) -> TestResult {
+    use sigy_client::{NewsCoverageArea, NewsGeoOrigin, NewsMode, NewsSourceSpec, RedirectPolicy};
+    use sigy_desktop::{signals::Change, state::PendingAction};
+    let spec = NewsSourceSpec {
+        id: "city-news".into(),
+        name: "City News".into(),
+        origin: "https://example.invalid".into(),
+        mode: NewsMode::Feed,
+        feed_url: Some("https://example.invalid/feed".into()),
+        language_hint: None,
+        network: sigy_service::sources::NetworkScope::PublicInternet {},
+        redirects: RedirectPolicy::Deny,
+        poll_floor_ms: 1_800_000,
+        coverage: NewsCoverageArea {
+            country_code: "KE".into(),
+            city: Some("Nairobi".into()),
+            lat_e5: None,
+            lon_e5: None,
+            radius_km: None,
+            geo_origin: NewsGeoOrigin::SourceDeclared,
+        },
+        scrape: None,
+    };
+    app.model_mut()
+        .request_confirmation(PendingAction::News(Change::Add(Box::new(spec))));
+    assert_eq!(cli.news_list_sources().await?.sources.len(), 0);
+    app.model_mut().confirm_pending_action();
+    pump_until("news-source", app, |a| {
+        a.model().signals.library.outlets.len() == 1
+    })
+    .await?;
+    let sources = cli.news_list_sources().await?.sources;
+    assert_eq!(sources[0].id, "city-news");
+    assert_eq!(sources[0].last_refresh_ms, None);
+    Ok(())
+}
+
 async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestResult {
     pump_until("initial-connect", app, |a| {
         matches!(a.model().connection, ConnectionState::Connected { .. })
@@ -293,6 +330,7 @@ async fn run_desktop_assertions(app: &mut DesktopApp, cli: &SigyClient) -> TestR
     })
     .await?;
 
+    register_local_news(app, cli).await?;
     // Desktop attaches its own isolated playback session and seeks independently.
     app.model_mut().attach_selected_recording();
     pump_until("playback-attach", app, |a| {

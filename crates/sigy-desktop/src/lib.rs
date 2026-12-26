@@ -11,6 +11,7 @@ pub mod globe;
 pub mod home_ui;
 pub mod preferences;
 pub mod reader_ui;
+pub mod signals;
 pub mod state;
 pub mod system_ui;
 pub mod tasks_ui;

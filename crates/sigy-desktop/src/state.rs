@@ -77,6 +77,7 @@ impl WorkspaceTab {
 /// Explicit user-confirmed actions covering Stories 1-3 (#83).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingAction {
+    News(crate::signals::Change),
     InitLibrary,
     StartService,
     RefreshDirectory,
@@ -108,6 +109,7 @@ impl PendingAction {
     #[must_use]
     pub fn summary(&self, data_dir: &str) -> String {
         match self {
+            Self::News(change) => change.summary(),
             Self::InitLibrary => format!(
                 "Initialize private Sigy library in {data_dir} via `sigy library init` (zero paid spending)."
             ),
@@ -168,6 +170,8 @@ pub enum ConnectionState {
 /// Asynchronous commands emitted by the UI and executed on the Tokio `SigyClient` bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopCommand {
+    LoadNews,
+    ChangeNews(crate::signals::Change),
     RefreshAll {
         filter: StationFilter,
         favorites_only: bool,
@@ -287,6 +291,8 @@ pub enum DesktopCommand {
 /// Asynchronous events returned by the Tokio `SigyClient` bridge to the UI thread.
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    NewsLoaded(std::result::Result<crate::signals::Library, String>),
+    NewsChanged(bool),
     WorkspaceLoaded(Box<WorkspaceSummary>),
     ChangesLoaded(Box<ChangesPage>),
     ListenEnded {
@@ -533,6 +539,7 @@ pub struct DesktopModel {
     // World Listening Desk
     pub camera: GlobeCamera,
     pub name_query: String,
+    pub signals: crate::signals::Signals,
     pub country_query: String,
     pub country_matches: Vec<Country>,
     pub selected_country: Option<Country>,
@@ -619,6 +626,7 @@ impl DesktopModel {
             record_retention: Retention::Temporary,
             camera: GlobeCamera::default(),
             name_query: String::new(),
+            signals: crate::signals::Signals::default(),
             country_query: String::new(),
             country_matches: Vec::new(),
             selected_country: None,
@@ -731,6 +739,9 @@ impl DesktopModel {
         let seq = self.next_session_seq;
         self.next_session_seq = self.next_session_seq.saturating_add(1);
         match action {
+            PendingAction::News(change) => self
+                .pending_commands
+                .push(DesktopCommand::ChangeNews(change)),
             PendingAction::InitLibrary => {
                 self.pending_commands.push(DesktopCommand::InitLocalLibrary);
             }
@@ -1200,6 +1211,8 @@ impl DesktopModel {
 
     /// Select an offline country filter and update dependent offline place matches.
     pub fn select_country(&mut self, country: Option<Country>) {
+        self.signals.africa = false;
+        self.signals.outlet = None;
         self.selected_country = country;
         self.selected_place = None;
         self.refresh_offline_places();
@@ -1211,6 +1224,8 @@ impl DesktopModel {
         if let Some(chosen) = &place {
             self.camera.focus(chosen.longitude, chosen.latitude);
         }
+        self.signals.africa = false;
+        self.signals.outlet = None;
         self.selected_place = place;
         self.queue_station_search();
     }
@@ -1346,6 +1361,23 @@ impl DesktopModel {
     /// Apply one asynchronous [`BackendEvent`] to the desktop model cleanly.
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
+            BackendEvent::NewsLoaded(result) => match result {
+                Ok(library) => {
+                    self.signals.library = library;
+                    self.signals.error = None;
+                }
+                Err(message) => self.signals.error = Some(message),
+            },
+            BackendEvent::NewsChanged(added) => {
+                self.status_banner = Some(
+                    if added {
+                        "Outlet saved. Use Fetch news to contact it."
+                    } else {
+                        "Refresh requested. Reload the library after the service finishes."
+                    }
+                    .into(),
+                );
+            }
             BackendEvent::WorkspaceLoaded(summary) => self.apply_workspace_loaded(*summary),
             BackendEvent::ChangesLoaded(page) => {
                 self.recent_changes = Some(*page);

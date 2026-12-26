@@ -220,20 +220,26 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             model.camera.pan(0.0, -10.0);
         } else if (input.key_pressed(Key::J) || input.key_pressed(Key::K))
             && model.tab == WorkspaceTab::WorldDesk
+            && !model.signals.news
             && !model.stations_loading()
             && !model.show_help
             && model.pending_confirmation.is_none()
         {
             model.step_station(input.key_pressed(Key::J));
-        } else if input.key_pressed(Key::F) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::F)
+            && !model.signals.news
+            && model.tab == WorkspaceTab::WorldDesk
+        {
             model.toggle_selected_favorite();
         } else if input.key_pressed(Key::PageDown)
             && model.tab == WorkspaceTab::WorldDesk
+            && !model.signals.news
             && !model.stations_loading()
         {
             model.next_station_page();
         } else if input.key_pressed(Key::PageUp)
             && model.tab == WorkspaceTab::WorldDesk
+            && !model.signals.news
             && !model.stations_loading()
         {
             model.prev_station_page();
@@ -305,7 +311,7 @@ fn navigation(model: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette, compact
             }
             ui.label(
                 RichText::new(if i == 0 {
-                    "    LISTEN"
+                    "    EXPLORE"
                 } else {
                     "    WORKSPACE"
                 })
@@ -567,7 +573,25 @@ fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
         .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             ScrollArea::vertical().id_salt("directory").show(ui, |ui| {
-                ui.label(RichText::new("Stations").size(23.0).strong());
+                crate::signals::location(model, ui, palette);
+                if model.signals.news {
+                    crate::signals::sidebar(model, ui, palette);
+                    return;
+                }
+                ui.add_space(6.0);
+                if model.selected_place.is_some() {
+                    ui.horizontal_wrapped(|ui| {
+                        for km in [50_u32, 150, 350, 750] {
+                            if ui
+                                .selectable_value(&mut model.radius_km, km, format!("{km} km"))
+                                .changed()
+                            {
+                                model.queue_station_search();
+                            }
+                        }
+                    });
+                }
+
                 render_world_filters(model, ui);
                 ui.separator();
                 render_station_sidebar(model, ui, palette);
@@ -629,118 +653,46 @@ fn render_world_filters(model: &mut DesktopModel, ui: &mut Ui) {
             model.request_confirmation(PendingAction::RefreshDirectory);
         }
     });
-    egui::CollapsingHeader::new(if filtered {
-        "Location and tags (active)"
-    } else {
-        "Location and tags"
-    })
-    .id_salt("more_filters")
-    .show(ui, |ui| {
-        ui.label("Language");
-        let lang = ui.text_edit_singleline(&mut model.language_query).changed();
-        ui.label("Tag");
-        let tag = ui.text_edit_singleline(&mut model.tag_query).changed();
-        if lang || tag {
-            model.queue_station_search();
-        }
-        render_locations(model, ui);
-    });
-}
-
-fn render_locations(model: &mut DesktopModel, ui: &mut Ui) {
-    ui.label(RichText::new("Country or territory").strong());
-    if ui.text_edit_singleline(&mut model.country_query).changed() {
-        model.refresh_offline_countries();
-    }
-    if let Some(selected) = model.selected_country.clone() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(format!("{} ({})", selected.name, selected.code)).strong());
-            if ui.small_button("Clear").clicked() {
-                model.select_country(None);
+    egui::CollapsingHeader::new("Language and tags")
+        .id_salt("more_filters")
+        .show(ui, |ui| {
+            ui.label("Language");
+            let lang = ui.text_edit_singleline(&mut model.language_query).changed();
+            ui.label("Tag");
+            let tag = ui.text_edit_singleline(&mut model.tag_query).changed();
+            if lang || tag {
+                model.queue_station_search();
             }
         });
-    }
-    let countries: Vec<_> = model
-        .country_matches
-        .iter()
-        .take(if model.country_query.is_empty() { 0 } else { 6 })
-        .cloned()
-        .collect();
-    for country in countries {
-        let label = format!("{} [{}]", country.name, country.code);
-        let active = model
-            .selected_country
-            .as_ref()
-            .is_some_and(|c| c.code == country.code);
-        if ui.selectable_label(active, label).clicked() {
-            model.select_country(Some(country));
-        }
-    }
-
-    ui.separator();
-    ui.label(RichText::new("City and radius").strong());
-    if ui.text_edit_singleline(&mut model.place_query).changed() {
-        model.refresh_offline_places();
-    }
-    if let Some(place) = model.selected_place.clone() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(format!(
-                    "{}, {} ({} km)",
-                    place.name, place.country_code, model.radius_km
-                ))
-                .strong(),
-            );
-            if ui.small_button("Clear").clicked() {
-                model.select_place(None);
-            }
-        });
-        ui.horizontal_wrapped(|ui| {
-            for km in [50_u32, 150, 350, 750] {
-                if ui
-                    .selectable_label(model.radius_km == km, format!("{km}km"))
-                    .clicked()
-                {
-                    model.radius_km = km;
-                    model.queue_station_search();
-                }
-            }
-        });
-    }
-    let places: Vec<_> = model
-        .place_matches
-        .iter()
-        .take(if model.place_query.is_empty() { 0 } else { 6 })
-        .cloned()
-        .collect();
-    for place in places {
-        let label = format!("{} ({})", place.name, place.country_code);
-        let active = model
-            .selected_place
-            .as_ref()
-            .is_some_and(|p| p.id == place.id);
-        if ui.selectable_label(active, label).clicked() {
-            model.select_place(Some(place));
-        }
-    }
 }
 
 fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    let pins = model.map_pins();
-    let total = model
-        .station_page
-        .as_ref()
-        .map_or(0, |page| page.entries.len());
+    let pins = model.signal_pins();
+    let total = if model.signals.news {
+        model
+            .signals
+            .library
+            .outlets
+            .iter()
+            .filter(|o| crate::signals::area_matches(model, &o.area))
+            .count()
+    } else {
+        model
+            .station_page
+            .as_ref()
+            .map_or(0, |page| page.entries.len())
+    };
 
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("World Desk").size(28.0).strong());
         ui.add_space(8.0);
         ui.selectable_value(&mut model.camera.flat_map, false, "Globe");
         ui.selectable_value(&mut model.camera.flat_map, true, "Map");
-        ui.menu_button("Focus region", |ui| {
+        ui.menu_button("Rotate view", |ui| {
             for (label, lon, lat) in [
                 ("Americas", -82.0, 22.0),
-                ("Europe / Africa", 12.0, 25.0),
+                ("Europe", 12.0, 49.0),
+                ("Africa", 20.0, 3.0),
                 ("Asia / Pacific", 105.0, 20.0),
             ] {
                 if ui.button(label).clicked() {
@@ -753,10 +705,15 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
     let utc = model.utc_unix_seconds.rem_euclid(86400);
     ui.label(
         RichText::new(format!(
-            "{:02}:{:02} UTC     /     {} of {total} mapped     /     Approximate locations",
+            "{:02}:{:02} UTC     /     {} of {total} mapped     /     {}",
             utc / 3600,
             (utc / 60) % 60,
-            pins.len()
+            pins.len(),
+            if model.signals.news {
+                "Declared outlet coverage"
+            } else {
+                "Approximate station locations"
+            }
         ))
         .size(13.0)
         .color(palette.text_muted),
@@ -767,12 +724,21 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
         model.utc_unix_seconds,
         &pins,
         palette,
+        model.signals.news,
     ) {
-        model.selected_station_id = Some(clicked_id);
+        if model.signals.news {
+            model.signals.outlet = Some(clicked_id);
+        } else {
+            model.selected_station_id = Some(clicked_id);
+        }
     }
 
     ui.add_space(8.0);
-    render_selected_station(model, ui, palette);
+    if model.signals.news {
+        crate::signals::articles(model, ui, palette);
+    } else {
+        render_selected_station(model, ui, palette);
+    }
 }
 
 fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {

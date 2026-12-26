@@ -209,15 +209,76 @@ async fn seed_synthetic_stations(lib_path: &Path, port: u16) -> TestResult {
     Ok(())
 }
 
-#[path = "support/dvr.rs"]
-mod dvr;
+mod dvr {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/dvr.rs"));
+}
+
+fn news_preview(m: &mut sigy_desktop::state::DesktopModel) {
+    use sigy_desktop::signals::{Outlet, Story};
+    m.tab = WorkspaceTab::WorldDesk;
+    m.connection = ConnectionState::Connected {
+        event_cursor: 1,
+        event_epoch: None,
+        service_pid: None,
+        uptime_seconds: None,
+    };
+    m.utc_unix_seconds = FIXED_CLOCK_UTC_S;
+    m.signals.news = true;
+    if let Ok(city) = sigy_service::discovery::places::resolve("Nairobi", "KE") {
+        for (name, title, summary, age) in [
+            (
+                "City Notebook",
+                "New reading rooms open on Saturday",
+                "Three neighbourhood libraries will extend their weekend hours during the school break.",
+                7,
+            ),
+            (
+                "The Morning Relay",
+                "Nairobi hosts a student radio festival",
+                "Local schools will share field recordings in a public listening session.",
+                32,
+            ),
+        ] {
+            m.signals.library.outlets.push(Outlet {
+                id: name.into(),
+                name: name.into(),
+                origin: "https://example.invalid".into(),
+                area: sigy_client::NewsCoverageArea {
+                    country_code: "KE".into(),
+                    city: Some(city.name.clone()),
+                    lat_e5: Some(city.lat_e5()),
+                    lon_e5: Some(city.lon_e5()),
+                    radius_km: None,
+                    geo_origin: sigy_client::NewsGeoOrigin::SourceDeclared,
+                },
+            });
+            m.signals.library.items.push(Story {
+                source: name.into(),
+                title: title.into(),
+                summary: summary.into(),
+                fetched_ms: (FIXED_CLOCK_UTC_S - age * 60) * 1000,
+                revision: 1,
+                url: None,
+            });
+        }
+        m.select_place(Some(city));
+        m.status_banner = Some("Offline example   /   Fictional outlets and stories".into());
+    }
+}
 
 fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::DesktopModel> {
-    matches!(file, "desktop-home.png" | "desktop-dvr.png").then(|| {
+    matches!(
+        file,
+        "desktop-home.png" | "desktop-news.png" | "desktop-dvr.png"
+    )
+    .then(|| {
         let mut model =
             sigy_desktop::state::DesktopModel::new("preview".into(), "Local library".into(), mode);
         model.connection = ConnectionState::Disconnected("Library not created".into());
         model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
+        if file == "desktop-news.png" {
+            news_preview(&mut model);
+        }
         if file == "desktop-dvr.png" {
             let mut rec = dvr::sample_recording();
             rec.id = "North Coast 04".into();
@@ -249,11 +310,12 @@ fn run_capture() -> TestResult<String> {
         Ok("grove") => (ThemeMode::Dark, "desktop-grove.png"),
         Ok("home") => (ThemeMode::Dark, "desktop-home.png"),
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
+        Ok("news") => (ThemeMode::Dark, "desktop-news.png"),
         Ok("dvr") => (ThemeMode::Dark, "desktop-dvr.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be dvr, orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }

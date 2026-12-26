@@ -199,10 +199,11 @@ pub fn show_globe(
     utc_unix_seconds: i64,
     pins: &[MapStationPin],
     palette: &DesktopPalette,
+    news: bool,
 ) -> Option<String> {
     let desired = Vec2::new(
         ui.available_width(),
-        (ui.available_height() - 174.0).clamp(220.0, 820.0),
+        (ui.available_height() - if news { 286.0 } else { 174.0 }).clamp(220.0, 820.0),
     );
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     if response.dragged() {
@@ -249,10 +250,13 @@ pub fn show_globe(
         paint_callout(&painter, viewport, pin, palette);
     }
     for (offset, name, selected, favorite) in [
-        (16.0, "Station", false, false),
+        (16.0, if news { "Outlet" } else { "Station" }, false, false),
         (101.0, "Favorite", false, true),
-        (198.0, "Selected", true, false),
+        (if news { 104.0 } else { 198.0 }, "Selected", true, false),
     ] {
+        if news && favorite {
+            continue;
+        }
         let pos = pos2(rect.min.x + offset, rect.max.y - 16.0);
         paint_station_pin(
             &painter,
@@ -277,7 +281,11 @@ pub fn show_globe(
         .hover_pos()
         .is_some_and(|pos| pos.y > rect.bottom() - 30.0)
     {
-        response.clone().on_hover_text(pin_shape_legend());
+        response.clone().on_hover_text(if news {
+            "Outlets may share a coverage point. Select an outlet in the list to see its articles."
+        } else {
+            pin_shape_legend()
+        });
     }
 
     if response.clicked()

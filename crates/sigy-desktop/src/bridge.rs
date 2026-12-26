@@ -311,6 +311,9 @@ async fn execute_command(
             )
             .await;
         }
+        DesktopCommand::LoadNews | DesktopCommand::ChangeNews(_) => {
+            news_command(client, command, event_tx, notify).await;
+        }
         DesktopCommand::SearchStations { .. }
         | DesktopCommand::SetFavorite { .. }
         | DesktopCommand::RefreshRecordings => {
@@ -376,6 +379,32 @@ async fn execute_command(
             execute_media_action_command(client, command, event_tx, notify).await;
         }
     }
+}
+
+async fn news_command(
+    client: &SigyClient,
+    command: DesktopCommand,
+    tx: &mpsc::Sender<BackendEvent>,
+    notify: &Arc<dyn Fn() + Send + Sync>,
+) {
+    use crate::signals::Change;
+    if let DesktopCommand::ChangeNews(change) = command {
+        let result = match change {
+            Change::Add(spec) => client.news_add_source(*spec).await.map(|_| true),
+            Change::Fetch { id, .. } => client.news_refresh(&id, false).await.map(|_| false),
+        };
+        match result {
+            Ok(added) => emit(tx, notify, BackendEvent::NewsChanged(added)).await,
+            Err(err) => {
+                emit(tx, notify, BackendEvent::NewsLoaded(Err(err.to_string()))).await;
+                return;
+            }
+        }
+    }
+    let result = crate::signals::load(client)
+        .await
+        .map_err(|e| e.to_string());
+    emit(tx, notify, BackendEvent::NewsLoaded(result)).await;
 }
 
 async fn execute_station_command(
@@ -580,6 +609,7 @@ async fn execute_watch_command(
 ) {
     match command {
         DesktopCommand::RefreshMonitorsAndClaims => {
+            news_command(client, DesktopCommand::LoadNews, event_tx, notify).await;
             refresh_monitors_and_claims(client, event_tx, notify).await;
         }
         DesktopCommand::InspectMonitor { id, from_ms, to_ms } => {
