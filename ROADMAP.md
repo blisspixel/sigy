@@ -1,12 +1,14 @@
 # Roadmap
 
-Last updated: 2026-12-23
+Last updated: 2026-12-26
 
 Build Sigy into a dependable multilingual listening and analysis instrument: discover sources, retain observations, understand them in context and trace each result back to evidence. A complete CLI (`sigy`), an expressive terminal explorer (`sigy tui`), and a true native macOS, Linux, and Windows desktop workstation (`sigy-desktop`, pure-Rust `eframe` / `egui` with native light/dark/high-contrast modes and zero web or WebView wrappers) share one persistent service on the same machine over `sigy-client` IPC v71 (plus opt-in PQ-hybrid mTLS remote control) and scale from tiny single-board hosts to large multi-node deployments. Local processing remains useful with paid inference disabled.
 
 The first complete release includes radio and podcasts, recordings and DVR, live translation, bounded topic monitoring, a durable task workflow and evidence inspection. Language, platform, capacity, privacy and recovery claims require measured profiles. No roadmap stage has exited and there is no supported release. [Active work](docs/development/progress.md) records implementation and verification; the stages below remain acceptance requirements.
 
 ## What's next
+
+Start with the [first release handoff](docs/development/current.md). The native [desktop preview](docs/usage.md#native-desktop-sigy-desktop) now groups station search with results, separates source details from playback, and supports independent accent pairs. Physical display, audio and accessibility qualification remain open.
 
 ### Delivery waves
 

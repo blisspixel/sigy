@@ -211,8 +211,14 @@ async fn seed_synthetic_stations(lib_path: &Path, port: u16) -> TestResult {
 
 fn run_capture() -> TestResult<String> {
     let harness = LocalHarness::start()?;
-    let output_path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images/desktop-dark.png");
+    let (mode, file) = match std::env::var("SIGY_DESKTOP_CAPTURE").as_deref() {
+        Ok("light") => (ThemeMode::Light, "desktop-light.png"),
+        Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
+        _ => return Err("SIGY_DESKTOP_CAPTURE must be light or dark".into()),
+    };
+    let output_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/images")
+        .join(file);
     let captured: Arc<Mutex<Option<Arc<egui::ColorImage>>>> = Arc::new(Mutex::new(None));
     let capture_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
@@ -231,7 +237,7 @@ fn run_capture() -> TestResult<String> {
         "Sigy Desktop Workstation",
         options,
         Box::new(move |cc| {
-            let app = DesktopApp::new(data_dir, ThemeMode::Dark, Some(cc.egui_ctx.clone()))?;
+            let app = DesktopApp::new(data_dir, mode, Some(cc.egui_ctx.clone()))?;
             Ok(Box::new(ScreenshotApp {
                 inner: app,
                 started_at: Instant::now(),

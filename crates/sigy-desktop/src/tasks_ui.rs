@@ -1,4 +1,4 @@
-//! Tasks, Bounded Local Planner (`monitor-observation-plan-v1`), Recording Schedules,
+//! Tasks, Bounded Local Planner (`monitor-observation-plan-v1`), Recording schedules,
 //! and Offline Redacted Provenance Report Bundle Verifier UI.
 
 use eframe::egui::{self, CentralPanel, Panel, RichText, ScrollArea, Ui};
@@ -13,28 +13,36 @@ use crate::{
 pub fn render_tasks_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     Panel::left("tasks_sidebar")
         .default_size(270.0)
+        .min_size(260.0)
+        .max_size(400.0)
+        .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             render_tasks_sidebar(model, ui, palette);
         });
 
-    CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical()
-            .id_salt("tasks_center_scroll")
-            .show(ui, |ui| {
-                render_task_and_planner(model, ui, palette);
-                ui.add_space(10.0);
-                render_schedules_section(model, ui, palette);
-                ui.add_space(10.0);
-                render_report_bundle_verifier(model, ui, palette);
-            });
-    });
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 14,
+            ..Default::default()
+        }))
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("tasks_center_scroll")
+                .show(ui, |ui| {
+                    render_task_and_planner(model, ui, palette);
+                    ui.add_space(10.0);
+                    render_schedules_section(model, ui, palette);
+                    ui.add_space(10.0);
+                    render_report_bundle_verifier(model, ui, palette);
+                });
+        });
 }
 
 fn render_tasks_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ScrollArea::vertical()
         .id_salt("tasks_sidebar_scroll")
         .show(ui, |ui| {
-            ui.heading("Finite Tasks");
+            ui.heading("Tasks");
             if ui.button("Reload Tasks & Schedules").clicked() {
                 model
                     .pending_commands
@@ -43,8 +51,8 @@ fn render_tasks_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
             ui.separator();
             if model.tasks.task_ids.is_empty() {
                 ui.label(
-                    RichText::new("No finite tasks stored yet.")
-                        .size(11.5)
+                    RichText::new("No tasks saved in this library.")
+                        .size(12.5)
                         .color(palette.text_muted),
                 );
             } else {
@@ -62,16 +70,17 @@ fn render_tasks_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
 
             ui.add_space(10.0);
             ui.separator();
-            ui.heading("Local Planner Profiles");
+            ui.heading("Local planners");
             if model.tasks.planner_profiles.is_empty() {
                 ui.label(
                     RichText::new("No local planner profiles registered.")
-                        .size(11.5)
+                        .size(12.5)
                         .color(palette.text_muted),
                 );
             } else {
                 for profile in &model.tasks.planner_profiles {
-                    ui.group(|ui| {
+                    crate::theme::surface(palette).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.label(RichText::new(&profile.id).strong());
                         ui.label(
                             RichText::new(format!(
@@ -81,7 +90,7 @@ fn render_tasks_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
                                 profile.skill_version,
                                 profile.threads
                             ))
-                            .size(11.0)
+                            .size(12.0)
                             .color(palette.text_muted),
                         );
                     });
@@ -91,14 +100,15 @@ fn render_tasks_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
 }
 
 fn render_task_and_planner(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Task Scope & Exact Reconciled Evidence");
+    ui.heading("Scope and evidence");
     if let Some(task) = &model.tasks.task {
         let scope_color = if task.scope_current {
             palette.ok
         } else {
             palette.warn
         };
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(format!(
                     "{} ({}) | monitor: {} v{} | paid allowance: ${}",
@@ -135,7 +145,8 @@ fn render_task_and_planner(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
     }
 
     if let Some(ev) = &model.tasks.evidence {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(format!(
                     "Reconciled Evidence ({:?}) | planned {:.1}s, recorded {:.1}s, uncovered {:.1}s, recognized {:.1}s, unprocessed {:.1}s",
@@ -182,7 +193,8 @@ fn render_planner_run_inspector(model: &mut DesktopModel, ui: &mut Ui, palette: 
     });
 
     if let Some(plan) = &model.tasks.task_plan {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(format!(
                     "Plan {} -> task {} [{}] | skill: {} | steps: {}/{} | paid: ${}",
@@ -220,7 +232,7 @@ fn render_planner_run_inspector(model: &mut DesktopModel, ui: &mut Ui, palette: 
 
 fn render_schedules_section(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.separator();
-    ui.heading("Recording Schedules");
+    ui.heading("Recording schedules");
     let Some(page) = &model.tasks.schedules else {
         ui.label(RichText::new("Loading schedules...").color(palette.text_muted));
         return;
@@ -230,7 +242,8 @@ fn render_schedules_section(model: &DesktopModel, ui: &mut Ui, palette: &Desktop
         return;
     }
     for rule in &page.rules {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(format!(
                     "{} ({}) | source: {} | {:02}:{:02}:{:02} {} | {}s cap, {} bytes",
@@ -252,12 +265,12 @@ fn render_schedules_section(model: &DesktopModel, ui: &mut Ui, palette: &Desktop
 
 fn render_report_bundle_verifier(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.separator();
-    ui.heading("Offline Report Bundle Verifier (sigy-report-bundle-v1)");
+    ui.heading("Verify a report offline");
     ui.label(
         RichText::new(
             "Verifies manifest SHA-256 digests, path boundaries, and internal citation provenance strictly offline without opening any catalog or contacting any network.",
         )
-        .size(11.5)
+        .size(12.5)
         .color(palette.text_muted),
     );
     ui.horizontal_wrapped(|ui| {
@@ -275,7 +288,8 @@ fn render_report_bundle_verifier(model: &mut DesktopModel, ui: &mut Ui, palette:
     if let Some(outcome) = &model.tasks.verified_bundle {
         match outcome {
             Ok(verified) => {
-                ui.group(|ui| {
+                crate::theme::surface(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(format!(
                             "[VERIFIED] {} ({:?}) | {} files | {} findings | {} audio files ({} bytes)",
@@ -291,13 +305,14 @@ fn render_report_bundle_verifier(model: &mut DesktopModel, ui: &mut Ui, palette:
                     );
                     ui.label(
                         RichText::new(&verified.manifest.note)
-                            .size(11.5)
+                            .size(12.5)
                             .color(palette.text_muted),
                     );
                 });
             }
             Err(err) => {
-                ui.group(|ui| {
+                crate::theme::surface(palette).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     ui.label(
                         RichText::new(format!("[VERIFICATION FAILED] {err}"))
                             .strong()

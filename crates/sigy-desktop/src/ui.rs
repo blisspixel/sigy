@@ -15,7 +15,7 @@ use crate::{
     state::{ConnectionState, DesktopModel, PendingAction, WorkspaceTab},
     system_ui::render_system_workspace,
     tasks_ui::render_tasks_workspace,
-    theme::{DesktopPalette, ThemeMode, apply_theme},
+    theme::{ACCENTS, DesktopPalette, ThemeMode, apply_accent},
     timeline::{TimelineScene, micros_to_secs, show_pcm_meter, show_timeline},
     watch_ui::render_watch_workspace,
 };
@@ -23,12 +23,19 @@ use crate::{
 /// Render one complete frame of the Sigy native desktop workstation.
 pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
-    let palette = apply_theme(&ctx, model.theme_mode);
     handle_shortcuts(model, &ctx);
+    let palette = apply_accent(&ctx, model.theme_mode, model.accent);
+    ui.set_style(ctx.global_style());
 
-    Panel::top("sigy_top_bar").show(ui, |ui| {
-        render_top_bar(model, ui, &palette);
-    });
+    Panel::top("sigy_top_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.panel_bg)
+                .inner_margin(egui::Margin::symmetric(18, 12)),
+        )
+        .show(ui, |ui| {
+            render_top_bar(model, ui, &palette);
+        });
 
     if model.pending_confirmation.is_some() {
         Panel::top("sigy_confirm_bar").show(ui, |ui| {
@@ -36,19 +43,27 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
         });
     }
 
-    Panel::bottom("sigy_status_bar").show(ui, |ui| {
-        render_status_bar(model, ui, &palette);
-    });
+    Panel::bottom("sigy_status_bar")
+        .frame(
+            egui::Frame::NONE
+                .fill(palette.panel_bg)
+                .inner_margin(egui::Margin::symmetric(18, 6)),
+        )
+        .show(ui, |ui| {
+            render_status_bar(model, ui, &palette);
+        });
 
-    CentralPanel::default().show(ui, |ui| match model.tab {
-        WorkspaceTab::Home => render_home_workspace(model, ui, &palette),
-        WorkspaceTab::WorldDesk => render_world_desk(model, ui, &palette),
-        WorkspaceTab::RadioDvr => render_radio_dvr(model, ui, &palette),
-        WorkspaceTab::Reader => render_reader_workspace(model, ui, &palette),
-        WorkspaceTab::Watch => render_watch_workspace(model, ui, &palette),
-        WorkspaceTab::Tasks => render_tasks_workspace(model, ui, &palette),
-        WorkspaceTab::SystemStatus => render_system_workspace(model, ui, &palette),
-    });
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.fill(palette.canvas_bg).inner_margin(12))
+        .show(ui, |ui| match model.tab {
+            WorkspaceTab::Home => render_home_workspace(model, ui, &palette),
+            WorkspaceTab::WorldDesk => render_world_desk(model, ui, &palette),
+            WorkspaceTab::RadioDvr => render_radio_dvr(model, ui, &palette),
+            WorkspaceTab::Reader => render_reader_workspace(model, ui, &palette),
+            WorkspaceTab::Watch => render_watch_workspace(model, ui, &palette),
+            WorkspaceTab::Tasks => render_tasks_workspace(model, ui, &palette),
+            WorkspaceTab::SystemStatus => render_system_workspace(model, ui, &palette),
+        });
 
     if model.show_help {
         render_help_window(model, &ctx, &palette);
@@ -107,7 +122,7 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
                 ("F1", "Toggle this keyboard shortcuts reference"),
                 ("Esc", "Cancel staged confirmation, close help, or clear error banner"),
             ] {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(keys).monospace().strong().color(palette.accent));
                     ui.label(desc);
                 });
@@ -215,46 +230,111 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
 
 fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new("SIGY")
-                .strong()
-                .size(16.0)
-                .color(palette.accent),
-        );
-        ui.separator();
-        for tab in WorkspaceTab::ALL {
-            if ui.selectable_label(model.tab == tab, tab.label()).clicked() {
-                model.select_tab(tab);
+        let (logo, _) = ui.allocate_exact_size(egui::vec2(30.0, 32.0), egui::Sense::hover());
+        for (x, h) in [
+            (-10.0, 4.0),
+            (-5.0, 9.0),
+            (0.0, 14.0),
+            (5.0, 7.0),
+            (10.0, 3.0),
+        ] {
+            let c = logo.center() + egui::vec2(x, 0.0);
+            ui.painter().line_segment(
+                [c - egui::vec2(0.0, h), c + egui::vec2(0.0, h)],
+                egui::Stroke::new(3.0, palette.accent),
+            );
+        }
+        ui.label(RichText::new("Sigy").size(23.0).strong());
+        ui.add_space(14.0);
+        for (index, (tab, title)) in WorkspaceTab::ALL
+            .into_iter()
+            .zip([
+                "Home",
+                "World Desk",
+                "Radio DVR",
+                "Reader",
+                "Watch",
+                "Tasks",
+                "System",
+            ])
+            .enumerate()
+        {
+            let active = model.tab == tab;
+            let response = ui
+                .selectable_label(
+                    active,
+                    RichText::new(title).color(if active {
+                        palette.text_primary
+                    } else {
+                        palette.text_muted
+                    }),
+                )
+                .on_hover_text(format!("{}  ({index})", tab.label()));
+            if active {
+                let r = response.rect.shrink2(egui::vec2(7.0, 0.0));
+                ui.painter().line_segment(
+                    [r.left_bottom(), r.right_bottom()],
+                    egui::Stroke::new(2.0, palette.accent),
+                );
+            }
+            if response.clicked() {
+                switch_tab(model, ui.ctx(), tab);
+            }
+        }
+        ui.add_space((ui.available_size_before_wrap().x - 282.0).max(0.0));
+        if ui
+            .button("Refresh")
+            .on_hover_text("Reload local data (R)")
+            .clicked()
+        {
+            model.queue_refresh_all();
+        }
+        if ui
+            .button("Help")
+            .on_hover_text("Keyboard shortcuts (F1)")
+            .clicked()
+        {
+            model.show_help = !model.show_help;
+        }
+        appearance_menu(model, ui, palette);
+    });
+}
+
+fn appearance_menu(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
+    ui.menu_button(format!("Theme  {}", model.theme_mode.label()), |ui| {
+        ui.label("Appearance");
+        for mode in [
+            ThemeMode::System,
+            ThemeMode::Light,
+            ThemeMode::Dark,
+            ThemeMode::HighContrastLight,
+            ThemeMode::HighContrastDark,
+        ] {
+            if ui
+                .selectable_value(&mut model.theme_mode, mode, mode.label())
+                .clicked()
+            {
+                ui.close();
             }
         }
         ui.separator();
-        if ui.button("Refresh").clicked() {
-            model.queue_refresh_all();
-        }
-        if ui.selectable_label(model.show_help, "Help (F1)").clicked() {
-            model.show_help = !model.show_help;
-        }
-        ui.separator();
-        ui.menu_button(format!("Theme: {}", model.theme_mode.label()), |ui| {
-            for mode in [
-                ThemeMode::System,
-                ThemeMode::Light,
-                ThemeMode::Dark,
-                ThemeMode::HighContrastLight,
-                ThemeMode::HighContrastDark,
-            ] {
+        if palette.high_contrast {
+            ui.label("Fixed high contrast colors");
+        } else {
+            ui.label("Accent");
+            for accent in ACCENTS.iter().chain(model.custom_accent.iter()) {
                 if ui
-                    .selectable_label(model.theme_mode == mode, mode.label())
+                    .selectable_value(
+                        &mut model.accent,
+                        *accent,
+                        RichText::new(accent.name).color(accent.apply(*palette).accent),
+                    )
                     .clicked()
                 {
-                    model.theme_mode = mode;
                     ui.close();
                 }
             }
-        });
-        ui.separator();
-        let (conn_label, conn_color) = connection_badge(&model.connection, palette);
-        ui.label(RichText::new(conn_label).strong().color(conn_color));
+        }
     });
 }
 
@@ -273,140 +353,195 @@ fn connection_badge(state: &ConnectionState, palette: &DesktopPalette) -> (Strin
 
 fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(
-            RichText::new(format!("Client: {}", model.client_id))
-                .monospace()
-                .size(11.0)
-                .color(palette.text_muted),
-        );
+        let (details, color) = connection_badge(&model.connection, palette);
+        let label = if matches!(model.connection, ConnectionState::Connected { .. }) {
+            "Connected"
+        } else {
+            &details
+        };
+        ui.label(RichText::new(label).size(12.0).color(color))
+            .on_hover_text(format!("{}  /  {}", model.client_id, details));
         ui.separator();
         if let Some(error) = &model.last_error {
-            ui.label(RichText::new(error).color(palette.danger));
+            ui.add(egui::Label::new(RichText::new(error).color(palette.danger)).truncate())
+                .on_hover_text(error);
         } else if let Some(banner) = &model.status_banner {
-            ui.label(RichText::new(banner).color(palette.text_muted));
+            ui.add(egui::Label::new(banner).truncate())
+                .on_hover_text(banner);
+        } else {
+            let keys = match model.tab {
+                WorkspaceTab::WorldDesk => {
+                    "M  Switch map     F  Favorite     PgUp / PgDn  Browse pages"
+                }
+                WorkspaceTab::RadioDvr => "Space  Pause     [ / ]  Seek 10 seconds",
+                _ => "0 to 6  Switch workspace     T  Change appearance",
+            };
+            ui.label(RichText::new(keys).size(12.0).color(palette.text_muted));
         }
-        ui.separator();
-        ui.label(
-            RichText::new(
-                "Keys: 0-6 tabs | T theme | F favorite | PgUp/PgDn pages | M map | R refresh | F1 help",
-            )
-            .size(11.0)
-            .color(palette.text_muted),
-        );
     });
 }
 
 fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    Panel::left("world_filters")
-        .default_size(270.0)
+    Panel::left("world_directory")
+        .default_size(322.0)
+        .min_size(265.0)
+        .max_size(390.0)
+        .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
-            render_world_filters(model, ui, palette);
+            ScrollArea::vertical().id_salt("directory").show(ui, |ui| {
+                ui.heading("Stations");
+                ui.label(RichText::new("Search your offline directory").color(palette.text_muted));
+                render_world_filters(model, ui);
+                ui.separator();
+                render_station_sidebar(model, ui, palette);
+            });
         });
-
-    Panel::right("world_station_list")
-        .default_size(320.0)
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 14,
+            ..Default::default()
+        }))
         .show(ui, |ui| {
-            render_station_sidebar(model, ui, palette);
+            ScrollArea::vertical()
+                .id_salt("map_and_inspector")
+                .show(ui, |ui| {
+                    render_world_map_center(model, ui, palette);
+                });
         });
-
-    CentralPanel::default().show(ui, |ui| {
-        render_world_map_center(model, ui, palette);
-    });
 }
 
-fn render_world_filters(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Discovery Filters");
-        ui.label(
-            RichText::new("Cache-only search; never contacts remote stations automatically.")
-                .size(11.0)
-                .color(palette.text_muted),
-        );
-        ui.add_space(6.0);
-
-        ui.label("Station name");
-        let name_changed = ui.text_edit_singleline(&mut model.name_query).changed();
-        ui.label("Language / Tag");
-        let lang_changed = ui.text_edit_singleline(&mut model.language_query).changed();
-        let tag_changed = ui.text_edit_singleline(&mut model.tag_query).changed();
-
+fn render_world_filters(model: &mut DesktopModel, ui: &mut Ui) {
+    let name_changed = ui
+        .add(
+            egui::TextEdit::singleline(&mut model.name_query)
+                .hint_text("Search by station name")
+                .desired_width(f32::INFINITY)
+                .margin(8),
+        )
+        .changed();
+    let filtered = !model.language_query.is_empty()
+        || !model.tag_query.is_empty()
+        || model.selected_country.is_some()
+        || model.selected_place.is_some();
+    ui.horizontal_wrapped(|ui| {
         let fav_changed = ui
             .checkbox(&mut model.favorites_only, "Favorites only")
             .changed();
         let healthy_changed = ui
             .checkbox(&mut model.healthy_only, "Healthy only")
             .changed();
-        if name_changed || lang_changed || tag_changed || fav_changed || healthy_changed {
+
+        if name_changed || fav_changed || healthy_changed {
             model.queue_station_search();
         }
-
-        ui.separator();
-        ui.label(RichText::new("Offline Country (257 CLDR territories)").strong());
-        if ui.text_edit_singleline(&mut model.country_query).changed() {
-            model.refresh_offline_countries();
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Clear all").clicked() {
+            model.clear_station_filters();
         }
-        if let Some(selected) = model.selected_country.clone() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} ({})", selected.name, selected.code)).strong());
-                if ui.small_button("Clear").clicked() {
-                    model.select_country(None);
-                }
-            });
-        }
-        let countries: Vec<_> = model.country_matches.iter().take(6).cloned().collect();
-        for country in countries {
-            let label = format!("{} [{}]", country.name, country.code);
-            let active = model
-                .selected_country
-                .as_ref()
-                .is_some_and(|c| c.code == country.code);
-            if ui.selectable_label(active, label).clicked() {
-                model.select_country(Some(country));
-            }
-        }
-
-        ui.separator();
-        ui.label(RichText::new("Offline Place & Radius (2,639 GeoNames)").strong());
-        if ui.text_edit_singleline(&mut model.place_query).changed() {
-            model.refresh_offline_places();
-        }
-        if let Some(place) = model.selected_place.clone() {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}, {} ({} km)",
-                        place.name, place.country_code, model.radius_km
-                    ))
-                    .strong(),
-                );
-                if ui.small_button("Clear").clicked() {
-                    model.select_place(None);
-                }
-            });
-            ui.horizontal(|ui| {
-                for km in [50_u32, 150, 350, 750] {
-                    if ui
-                        .selectable_label(model.radius_km == km, format!("{km}km"))
-                        .clicked()
-                    {
-                        model.radius_km = km;
-                        model.queue_station_search();
-                    }
-                }
-            });
-        }
-        let places: Vec<_> = model.place_matches.iter().take(6).cloned().collect();
-        for place in places {
-            let label = format!("{} ({})", place.name, place.country_code);
-            let active = model
-                .selected_place
-                .as_ref()
-                .is_some_and(|p| p.id == place.id);
-            if ui.selectable_label(active, label).clicked() {
-                model.select_place(Some(place));
-            }
+        if matches!(model.connection, ConnectionState::Connected { .. })
+            && ui
+                .button("Fetch stations...")
+                .on_hover_text("Request a directory page over the network")
+                .clicked()
+        {
+            model.request_confirmation(PendingAction::RefreshDirectory);
         }
     });
+    egui::CollapsingHeader::new(if filtered {
+        "Location and tags (active)"
+    } else {
+        "Location and tags"
+    })
+    .id_salt("more_filters")
+    .show(ui, |ui| {
+        ui.label("Language");
+        let lang = ui.text_edit_singleline(&mut model.language_query).changed();
+        ui.label("Tag");
+        let tag = ui.text_edit_singleline(&mut model.tag_query).changed();
+        if lang || tag {
+            model.queue_station_search();
+        }
+        render_locations(model, ui);
+    });
+}
+
+fn render_locations(model: &mut DesktopModel, ui: &mut Ui) {
+    ui.label(RichText::new("Country or territory").strong());
+    if ui.text_edit_singleline(&mut model.country_query).changed() {
+        model.refresh_offline_countries();
+    }
+    if let Some(selected) = model.selected_country.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{} ({})", selected.name, selected.code)).strong());
+            if ui.small_button("Clear").clicked() {
+                model.select_country(None);
+            }
+        });
+    }
+    let countries: Vec<_> = model
+        .country_matches
+        .iter()
+        .take(if model.country_query.is_empty() { 0 } else { 6 })
+        .cloned()
+        .collect();
+    for country in countries {
+        let label = format!("{} [{}]", country.name, country.code);
+        let active = model
+            .selected_country
+            .as_ref()
+            .is_some_and(|c| c.code == country.code);
+        if ui.selectable_label(active, label).clicked() {
+            model.select_country(Some(country));
+        }
+    }
+
+    ui.separator();
+    ui.label(RichText::new("City and radius").strong());
+    if ui.text_edit_singleline(&mut model.place_query).changed() {
+        model.refresh_offline_places();
+    }
+    if let Some(place) = model.selected_place.clone() {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "{}, {} ({} km)",
+                    place.name, place.country_code, model.radius_km
+                ))
+                .strong(),
+            );
+            if ui.small_button("Clear").clicked() {
+                model.select_place(None);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for km in [50_u32, 150, 350, 750] {
+                if ui
+                    .selectable_label(model.radius_km == km, format!("{km}km"))
+                    .clicked()
+                {
+                    model.radius_km = km;
+                    model.queue_station_search();
+                }
+            }
+        });
+    }
+    let places: Vec<_> = model
+        .place_matches
+        .iter()
+        .take(if model.place_query.is_empty() { 0 } else { 6 })
+        .cloned()
+        .collect();
+    for place in places {
+        let label = format!("{} ({})", place.name, place.country_code);
+        let active = model
+            .selected_place
+            .as_ref()
+            .is_some_and(|p| p.id == place.id);
+        if ui.selectable_label(active, label).clicked() {
+            model.select_place(Some(place));
+        }
+    }
 }
 
 fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -417,47 +552,33 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
         .map_or(0, |page| page.entries.len());
 
     ui.horizontal_wrapped(|ui| {
-        ui.heading("World Listening Desk");
-        ui.separator();
-        if ui
-            .button(if model.camera.flat_map {
-                "Switch to Globe"
-            } else {
-                "Switch to Flat Map"
-            })
-            .clicked()
-        {
-            model.camera.flat_map = !model.camera.flat_map;
-        }
-        for (label, lon, lat) in [
-            ("Americas", -82.0, 22.0),
-            ("Europe/Africa", 12.0, 25.0),
-            ("Asia/Pacific", 105.0, 20.0),
-        ] {
-            if ui.small_button(label).clicked() {
-                model.camera.focus(lon, lat);
+        ui.heading("World Desk");
+        ui.add_space(8.0);
+        ui.selectable_value(&mut model.camera.flat_map, false, "Globe");
+        ui.selectable_value(&mut model.camera.flat_map, true, "Map");
+        ui.menu_button("Focus region", |ui| {
+            for (label, lon, lat) in [
+                ("Americas", -82.0, 22.0),
+                ("Europe / Africa", 12.0, 25.0),
+                ("Asia / Pacific", 105.0, 20.0),
+            ] {
+                if ui.button(label).clicked() {
+                    model.camera.focus(lon, lat);
+                    ui.close();
+                }
             }
-        }
-        if matches!(model.connection, ConnectionState::Connected { .. })
-            && ui.small_button("Fetch Directory Page...").clicked()
-        {
-            model.request_confirmation(PendingAction::RefreshDirectory);
-        }
+        });
     });
-
     ui.label(
         RichText::new(format!(
-            "Center {:.0} deg lon, {:.0} deg lat | {} of {} cached stations mapped (approximate directory coordinates)",
-            model.camera.center_lon,
-            model.camera.center_lat,
+            "{} of {total} mapped   /   Approximate locations   /   {:.0} lon, {:.0} lat",
             pins.len(),
-            total
+            model.camera.center_lon,
+            model.camera.center_lat
         ))
-        .size(11.5)
+        .size(13.0)
         .color(palette.text_muted),
     );
-    ui.add_space(6.0);
-
     if let Some(clicked_id) = show_globe(
         ui,
         &mut model.camera,
@@ -479,7 +600,7 @@ fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
             .as_ref()
             .is_some_and(|page| page.entries.is_empty())
         {
-            "No cached stations match the current filters. Run `sigy radio refresh` or clear filters."
+            "No matches. Clear all filters or fetch stations to update the directory."
         } else if model.station_page.is_none() {
             "Loading cached station directory..."
         } else {
@@ -492,45 +613,51 @@ fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
         .station_page
         .as_ref()
         .is_some_and(|page| page.favorite_ids.contains(&station.id));
-    ui.group(|ui| {
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(&station.name).strong().size(14.0));
+            ui.heading(&station.name);
+            ui.label(
+                RichText::new(format!(
+                    "{}   /   {}   {} kbps",
+                    station.country, station.codec, station.bitrate_kbps
+                ))
+                .color(palette.text_muted),
+            );
             if ui
-                .small_button(if is_fav { "Unfavorite" } else { "Favorite" })
+                .button(if is_fav { "Unfavorite" } else { "Favorite" })
                 .clicked()
             {
                 model.toggle_selected_favorite();
             }
-            if ui.small_button("Copy UUID").clicked() {
-                ui.ctx().copy_text(station.id.clone());
-                model.status_banner = Some(format!("Copied station UUID {}.", station.id));
-            }
-            if ui.small_button("Copy Origin").clicked() {
-                ui.ctx().copy_text(station.stream_origin.clone());
-                model.status_banner = Some("Copied station stream origin.".into());
-            }
         });
         render_station_controls(model, &station.id, &station.name, ui, palette);
-        ui.label(format!(
-            "Country: {} | Codec: {} ({} kbps) | HLS: {}",
-            station.country, station.codec, station.bitrate_kbps, station.hls
-        ));
-        if !station.languages.is_empty() || !station.tags.is_empty() {
-            ui.label(
-                RichText::new(format!(
-                    "Languages: {} | Tags: {}",
-                    station.languages.join(", "),
-                    station.tags.join(", ")
-                ))
-                .color(palette.text_muted),
-            );
-        }
-        ui.label(
-            RichText::new(format!("Origin: {}", station.stream_origin))
-                .monospace()
-                .size(11.0)
-                .color(palette.text_muted),
-        );
+        ui.horizontal_wrapped(|ui| {
+            ui.menu_button("Source details", |ui| {
+                ui.set_max_width(360.0);
+                ui.label(format!("HLS: {}", station.hls));
+                ui.label(&station.stream_origin);
+                if ui.button("Copy UUID").clicked() {
+                    ui.ctx().copy_text(station.id.clone());
+                    model.status_banner = Some("Copied station UUID.".into());
+                    ui.close();
+                }
+                if ui.button("Copy origin").clicked() {
+                    ui.ctx().copy_text(station.stream_origin.clone());
+                    model.status_banner = Some("Copied station origin.".into());
+                    ui.close();
+                }
+            });
+            for (label, values) in [("Languages", &station.languages), ("Tags", &station.tags)] {
+                if !values.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{label}: {}", values.join(", ")))
+                            .size(12.5)
+                            .color(palette.text_muted),
+                    );
+                }
+            }
+        });
     });
 }
 
@@ -549,13 +676,13 @@ fn render_station_controls(
     ui.horizontal_wrapped(|ui| {
         if let Some(listen_id) = active_listen_id {
             if ui
-                .button(RichText::new("Stop Listen...").color(palette.warn))
+                .button(RichText::new("Stop listening...").color(palette.warn))
                 .clicked()
             {
                 model.request_confirmation(PendingAction::StopListen { listen_id });
             }
         } else if ui
-            .button(RichText::new("Play Station...").color(palette.accent))
+            .add(crate::theme::primary("Play station...", palette))
             .clicked()
         {
             model.request_confirmation(PendingAction::PlayStation {
@@ -563,6 +690,12 @@ fn render_station_controls(
                 station_name: station_name.to_owned(),
             });
         }
+        ui.separator();
+        ui.label(
+            RichText::new("Duration")
+                .size(12.0)
+                .color(palette.text_muted),
+        );
         for (secs, label) in [(60_u64, "1m"), (600, "10m"), (1800, "30m")] {
             if ui
                 .selectable_label(model.record_duration_seconds == secs, label)
@@ -571,16 +704,16 @@ fn render_station_controls(
                 model.record_duration_seconds = secs;
             }
         }
-        let keep = model.record_retention == Retention::Kept;
-        if ui.selectable_label(keep, "Keep").clicked() {
+        let mut keep = model.record_retention == Retention::Kept;
+        if ui.checkbox(&mut keep, "Keep").changed() {
             model.record_retention = if keep {
-                Retention::Temporary
-            } else {
                 Retention::Kept
+            } else {
+                Retention::Temporary
             };
         }
         if ui
-            .button(RichText::new("Record Station...").color(palette.ok))
+            .button(RichText::new("Record...").color(palette.text_primary))
             .clicked()
         {
             model.request_confirmation(PendingAction::StartRecording {
@@ -594,7 +727,6 @@ fn render_station_controls(
 }
 
 fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Cached Stations");
     if model.stations_loading() {
         ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
         return;
@@ -603,7 +735,7 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
         ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
         return;
     };
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let has_prev = !model.station_cursor_history.is_empty();
         let has_next = page.next_after.is_some();
         if ui
@@ -624,7 +756,7 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
                 model.station_cursor_history.len().saturating_add(1),
                 page.entries.len()
             ))
-            .size(11.0)
+            .size(12.0)
             .color(palette.text_muted),
         );
     });
@@ -635,32 +767,62 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
             RichText::new(format!(
                 "{missing} stations omitted from radius (no coordinates)"
             ))
-            .size(11.0)
+            .size(12.0)
             .color(palette.warn),
         );
     }
-    ScrollArea::vertical().show(ui, |ui| {
-        for station in &page.entries {
-            let selected = model.selected_station_id.as_deref() == Some(station.id.as_str());
-            let fav_prefix = if page.favorite_ids.contains(&station.id) {
-                "[*] "
-            } else {
-                ""
-            };
-            let title = format!("{fav_prefix}{} ({})", station.name, station.country);
-            if ui.selectable_label(selected, title).clicked() {
-                model.selected_station_id = Some(station.id.clone());
-                if let (Some(lon), Some(lat)) = (station.longitude, station.latitude) {
-                    model.camera.focus(lon, lat);
-                }
+    if page.entries.is_empty() {
+        ui.label("No stations in this view.");
+    }
+    for station in &page.entries {
+        let selected = model.selected_station_id.as_deref() == Some(station.id.as_str());
+
+        let mut title = egui::text::LayoutJob::default();
+        title.append(
+            &station.name,
+            0.0,
+            egui::TextFormat::simple(egui::FontId::proportional(15.0), palette.text_primary),
+        );
+        let favorite = if page.favorite_ids.contains(&station.id) {
+            "    /    Favorite"
+        } else {
+            ""
+        };
+        title.append(
+            &format!(
+                "\n{}    /    {}   {} kbps{favorite}",
+                station.country, station.codec, station.bitrate_kbps
+            ),
+            0.0,
+            egui::TextFormat::simple(egui::FontId::proportional(12.0), palette.text_muted),
+        );
+        let button = egui::Button::selectable(selected, title)
+            .min_size(egui::vec2(ui.available_width(), 47.0))
+            .wrap();
+        let response = ui.add(button);
+        if selected {
+            let r = response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_size(
+                    r.left_top() + egui::vec2(0.0, 7.0),
+                    egui::vec2(3.0, r.height() - 14.0),
+                ),
+                2.0,
+                palette.accent,
+            );
+        }
+        if response.clicked() {
+            model.selected_station_id = Some(station.id.clone());
+            if let (Some(lon), Some(lat)) = (station.longitude, station.latitude) {
+                model.camera.focus(lon, lat);
             }
         }
-    });
+    }
 }
 
 fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     Panel::left("dvr_recordings")
-        .default_size(300.0)
+        .default_size(300.0).min_size(260.0).max_size(400.0).frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             ui.heading("Recordings");
             if ui.button("Reload Recordings").clicked() {
@@ -685,14 +847,19 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
                 if ids.is_empty() {
                     ui.label(
                         RichText::new(
-                            "No recordings retained yet. Start one with `sigy record start`.",
+                            "Choose a station in World Desk and select Record to start your first recording.",
                         )
                         .color(palette.text_muted),
                     );
                 }
+                if ids.is_empty()
+                    && ui.add(crate::theme::primary("Find a station", palette)).clicked()
+                {
+                    model.select_tab(WorkspaceTab::WorldDesk);
+                }
                 for (id, state, segs, gaps) in ids {
                     let selected = model.selected_recording_id.as_deref() == Some(id.as_str());
-                    let label = format!("{id} [{state}] ({segs} segs, {gaps} gaps)");
+                    let label = format!("{id}\n{state}   /   {segs} segments   /   {gaps} gaps");
                     if ui.selectable_label(selected, label).clicked() {
                         model.selected_recording_id = Some(id.clone());
                         model.active_session_id = model
@@ -707,13 +874,22 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
             });
         });
 
-    CentralPanel::default().show(ui, |ui| {
-        render_dvr_center(model, ui, palette);
-    });
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 14,
+            ..Default::default()
+        }))
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("dvr_details")
+                .show(ui, |ui| {
+                    render_dvr_center(model, ui, palette);
+                });
+        });
 }
 
 fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Radio DVR Workstation");
+    ui.heading("Playback");
     let Some(recording) = model.selected_recording().cloned() else {
         ui.label(
             RichText::new("Select a recording to inspect segments, gaps, and playback.")
@@ -764,31 +940,34 @@ fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
     });
 
     ui.separator();
-    render_dvr_transport(
-        model,
-        ui,
-        palette,
-        &recording.id,
-        &recording.state,
-        active_play.is_some(),
-    );
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        render_dvr_transport(
+            model,
+            ui,
+            palette,
+            &recording.id,
+            &recording.state,
+            active_play.is_some(),
+        );
 
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new(if model.meter.active {
-            format!(
-                "Operation 37 PCM Activity ({} Hz, {} ch, peak {}/1000, clipped {})",
-                model.meter.sample_rate_hz,
-                model.meter.channels,
-                model.meter.peak_milli,
-                model.meter.clipped_samples
-            )
-        } else {
-            "Operation 37 PCM Activity: IDLE / SILENT (zero fabricated motion)".into()
-        })
-        .strong(),
-    );
-    show_pcm_meter(ui, model.meter, palette);
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(if model.meter.active {
+                format!(
+                    "Audio levels   /   ({} Hz, {} ch, peak {}/1000, clipped {})",
+                    model.meter.sample_rate_hz,
+                    model.meter.channels,
+                    model.meter.peak_milli,
+                    model.meter.clipped_samples
+                )
+            } else {
+                "Audio levels   /   Idle".into()
+            })
+            .strong(),
+        );
+        show_pcm_meter(ui, model.meter, palette);
+    });
     render_dvr_sessions(model, ui, palette);
 }
 

@@ -10,40 +10,48 @@ use crate::{state::DesktopModel, theme::DesktopPalette, timeline::micros_to_secs
 pub fn render_reader_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     Panel::left("reader_controls")
         .default_size(310.0)
+        .min_size(260.0)
+        .max_size(400.0)
+        .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             render_reader_sidebar(model, ui, palette);
         });
 
-    CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical()
-            .id_salt("reader_center_scroll")
-            .show(ui, |ui| {
-                render_parallel_cues(model, ui, palette);
-                ui.add_space(10.0);
-                render_archive_results(model, ui, palette);
-                ui.add_space(10.0);
-                render_revision_diff_and_deps(model, ui, palette);
-            });
-    });
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 14,
+            ..Default::default()
+        }))
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("reader_center_scroll")
+                .show(ui, |ui| {
+                    render_parallel_cues(model, ui, palette);
+                    ui.add_space(10.0);
+                    render_archive_results(model, ui, palette);
+                    ui.add_space(10.0);
+                    render_revision_diff_and_deps(model, ui, palette);
+                });
+        });
 }
 
 fn render_reader_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ScrollArea::vertical()
         .id_salt("reader_sidebar_scroll")
         .show(ui, |ui| {
-            ui.heading("Multilingual Reader");
+            ui.heading("Open a transcript");
             ui.label(
                 RichText::new(
                     "Original script stays immutable beside chosen target translations. Wording remains unreviewed machine output.",
                 )
-                .size(11.0)
+                .size(12.0)
                 .color(palette.text_muted),
             );
             ui.add_space(6.0);
 
             ui.label("Transcript / Analysis ID");
             ui.text_edit_singleline(&mut model.reader.transcript_id_input);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Rev:");
                 ui.add(
                     egui::TextEdit::singleline(&mut model.reader.revision_input)
@@ -69,10 +77,10 @@ fn render_reader_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskto
 }
 
 fn render_archive_search_controls(model: &mut DesktopModel, ui: &mut Ui) {
-    ui.heading("Archive Literal Search");
+    ui.heading("Search the archive");
     ui.label("Literal term");
     ui.text_edit_singleline(&mut model.reader.archive_term);
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Lang:");
         ui.add(
             egui::TextEdit::singleline(&mut model.reader.archive_language)
@@ -118,14 +126,14 @@ fn render_archive_search_controls(model: &mut DesktopModel, ui: &mut Ui) {
 }
 
 fn render_diff_controls(model: &mut DesktopModel, ui: &mut Ui) {
-    ui.heading("Operation 46 Revision Diff");
-    ui.horizontal(|ui| {
+    ui.heading("Compare revisions");
+    ui.horizontal_wrapped(|ui| {
         ui.label("Left:");
         ui.add(egui::TextEdit::singleline(&mut model.reader.diff_left_input).desired_width(48.0));
         ui.label("Right:");
         ui.add(egui::TextEdit::singleline(&mut model.reader.diff_right_input).desired_width(48.0));
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.label("Base rev:");
         ui.add(
             egui::TextEdit::singleline(&mut model.reader.diff_transcript_rev_input)
@@ -139,7 +147,7 @@ fn render_diff_controls(model: &mut DesktopModel, ui: &mut Ui) {
                 .hint_text("opt"),
         );
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Compare Revisions").clicked() {
             model.queue_compare_revisions();
         }
@@ -150,11 +158,11 @@ fn render_diff_controls(model: &mut DesktopModel, ui: &mut Ui) {
 }
 
 fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Original Script & Target Translation");
+    ui.heading("Original and translation");
     let Some(transcript) = model.reader.transcript.clone() else {
         ui.label(
             RichText::new(
-                "No transcript loaded yet. Enter a transcript ID or click a result from Archive Search.",
+                "Search for a phrase in the archive or open a transcript by ID. Select a cue to review its recording.",
             )
             .color(palette.text_muted),
         );
@@ -219,7 +227,8 @@ fn render_cue_rows(
     let mut jump_target: Option<(String, u64)> = None;
     if let Some(tr) = translation {
         for pair in &tr.pairs {
-            ui.group(|ui| {
+            crate::theme::surface(palette).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -236,12 +245,12 @@ fn render_cue_rows(
                     }
                 });
                 ui.columns(2, |cols| {
-                    cols[0].label(RichText::new("Original").strong().size(11.0));
+                    cols[0].label(RichText::new("Original").strong().size(12.0));
                     cols[0].label(&pair.original);
                     cols[1].label(
                         RichText::new(format!("Target ({})", tr.target))
                             .strong()
-                            .size(11.0),
+                            .size(12.0),
                     );
                     if let Some(text) = &pair.english {
                         cols[1].label(text);
@@ -257,7 +266,8 @@ fn render_cue_rows(
         }
     } else {
         for cue in &transcript.cues {
-            ui.group(|ui| {
+            crate::theme::surface(palette).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(
                         RichText::new(format!(
@@ -301,7 +311,8 @@ fn render_archive_results(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
     let mut open_transcript: Option<(String, i64)> = None;
     let mut jump_target: Option<(String, u64)> = None;
     for hit in &page.hits {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             let media_color = match hit.media {
                 ArchiveMedia::Retained => palette.ok,
                 ArchiveMedia::Released | ArchiveMedia::Expired => palette.warn,
@@ -366,7 +377,8 @@ fn render_revision_diff_and_deps(model: &DesktopModel, ui: &mut Ui, palette: &De
                 CueDiffKind::Changed => ("CHANGED", palette.warn),
                 CueDiffKind::Unchanged => ("SAME", palette.text_muted),
             };
-            ui.group(|ui| {
+            crate::theme::surface(palette).show(ui, |ui| {
+                ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(format!("[{tag}]")).strong().color(color));
                     ui.label(format!("cue #{}", cue.ordinal));

@@ -12,9 +12,9 @@ pub enum ThemeMode {
     /// Follow the operating system's current Light or Dark appearance automatically.
     #[default]
     System,
-    /// Native desktop Light Mode (warm stone paper, deep walnut ink).
+    /// Native desktop Light Mode (graphite and violet).
     Light,
-    /// Native desktop Dark Mode (warm stone obsidian, copper accents).
+    /// Native desktop Dark Mode (graphite and violet).
     Dark,
     /// High-contrast Light palette targeting >= 7:1 text contrast.
     HighContrastLight,
@@ -111,30 +111,30 @@ pub struct DesktopPalette {
 }
 
 impl DesktopPalette {
-    /// Curated warm-neutral Light Mode palette (all text >= 4.5:1 WCAG AA; copper + royal-blue + leaf-green).
+    /// Curated graphite and violet Light Mode palette (all text >= 4.5:1 WCAG AA; graphite and violet).
     #[must_use]
     pub const fn light() -> Self {
         Self {
             is_dark: false,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(247, 244, 239),
-            panel_bg: Color32::from_rgb(253, 251, 248),
-            card_bg: Color32::from_rgb(238, 233, 226),
-            border: Color32::from_rgb(194, 186, 175),
-            text_primary: Color32::from_rgb(28, 25, 23),
-            text_muted: Color32::from_rgb(88, 82, 76),
-            accent: Color32::from_rgb(166, 68, 12),
+            canvas_bg: Color32::from_rgb(243, 243, 248),
+            panel_bg: Color32::from_rgb(255, 255, 255),
+            card_bg: Color32::from_rgb(236, 236, 245),
+            border: Color32::from_rgb(199, 199, 214),
+            text_primary: Color32::from_rgb(25, 25, 37),
+            text_muted: Color32::from_rgb(83, 83, 105),
+            accent: Color32::from_rgb(86, 52, 189),
             accent_text: Color32::from_rgb(255, 255, 255),
-            ok: Color32::from_rgb(22, 118, 42),
-            warn: Color32::from_rgb(146, 82, 0),
-            danger: Color32::from_rgb(180, 28, 28),
-            globe_ocean_day: Color32::from_rgb(234, 228, 219),
-            globe_ocean_night: Color32::from_rgb(184, 177, 169),
-            globe_graticule: Color32::from_rgb(198, 190, 180),
-            globe_coast_day: Color32::from_rgb(68, 56, 46),
-            globe_coast_night: Color32::from_rgb(40, 33, 28),
-            globe_pin: Color32::from_rgb(166, 68, 12),
-            globe_pin_selected: Color32::from_rgb(29, 78, 216),
+            ok: Color32::from_rgb(22, 103, 45),
+            warn: Color32::from_rgb(132, 72, 0),
+            danger: Color32::from_rgb(171, 32, 45),
+            globe_ocean_day: Color32::from_rgb(227, 222, 251),
+            globe_ocean_night: Color32::from_rgb(186, 184, 217),
+            globe_graticule: Color32::from_rgb(197, 191, 225),
+            globe_coast_day: Color32::from_rgb(72, 56, 119),
+            globe_coast_night: Color32::from_rgb(48, 39, 81),
+            globe_pin: Color32::from_rgb(155, 65, 18),
+            globe_pin_selected: Color32::from_rgb(86, 52, 189),
             dvr_sealed: Color32::from_rgb(22, 118, 42),
             dvr_hold: Color32::from_rgb(29, 78, 216),
             dvr_gap: Color32::from_rgb(180, 28, 28),
@@ -147,30 +147,30 @@ impl DesktopPalette {
         }
     }
 
-    /// Curated warm-stone Dark Mode palette (zero cyan/teal; copper + royal-blue + leaf-green).
+    /// Curated graphite and violet Dark Mode palette (zero cyan/teal; graphite and violet).
     #[must_use]
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(20, 18, 16),
-            panel_bg: Color32::from_rgb(28, 25, 22),
-            card_bg: Color32::from_rgb(39, 35, 31),
-            border: Color32::from_rgb(82, 74, 66),
-            text_primary: Color32::from_rgb(245, 240, 234),
-            text_muted: Color32::from_rgb(176, 166, 155),
-            accent: Color32::from_rgb(234, 134, 58),
-            accent_text: Color32::from_rgb(20, 14, 10),
-            ok: Color32::from_rgb(74, 212, 102),
-            warn: Color32::from_rgb(245, 182, 54),
-            danger: Color32::from_rgb(244, 98, 98),
-            globe_ocean_day: Color32::from_rgb(42, 37, 33),
-            globe_ocean_night: Color32::from_rgb(22, 19, 17),
-            globe_graticule: Color32::from_rgb(76, 68, 60),
-            globe_coast_day: Color32::from_rgb(224, 196, 156),
-            globe_coast_night: Color32::from_rgb(138, 120, 96),
-            globe_pin: Color32::from_rgb(245, 182, 54),
-            globe_pin_selected: Color32::from_rgb(96, 154, 255),
+            canvas_bg: Color32::from_rgb(16, 16, 21),
+            panel_bg: Color32::from_rgb(24, 24, 31),
+            card_bg: Color32::from_rgb(35, 35, 45),
+            border: Color32::from_rgb(59, 59, 73),
+            text_primary: Color32::from_rgb(246, 246, 251),
+            text_muted: Color32::from_rgb(178, 178, 197),
+            accent: Color32::from_rgb(187, 166, 255),
+            accent_text: Color32::from_rgb(26, 16, 54),
+            ok: Color32::from_rgb(114, 223, 150),
+            warn: Color32::from_rgb(255, 194, 114),
+            danger: Color32::from_rgb(255, 134, 142),
+            globe_ocean_day: Color32::from_rgb(57, 50, 101),
+            globe_ocean_night: Color32::from_rgb(27, 25, 51),
+            globe_graticule: Color32::from_rgb(84, 75, 129),
+            globe_coast_day: Color32::from_rgb(200, 188, 255),
+            globe_coast_night: Color32::from_rgb(146, 136, 193),
+            globe_pin: Color32::from_rgb(255, 192, 114),
+            globe_pin_selected: Color32::from_rgb(255, 255, 255),
             dvr_sealed: Color32::from_rgb(74, 212, 102),
             dvr_hold: Color32::from_rgb(96, 154, 255),
             dvr_gap: Color32::from_rgb(244, 98, 98),
@@ -272,8 +272,22 @@ impl DesktopPalette {
         visuals.hyperlink_color = self.accent;
         visuals.warn_fg_color = self.warn;
         visuals.error_fg_color = self.danger;
-        visuals.selection.bg_fill = self.accent;
-        visuals.selection.stroke = Stroke::new(1.5, self.accent_text);
+        visuals.selection.bg_fill = if self.high_contrast {
+            self.card_bg
+        } else {
+            self.panel_bg.lerp_to_gamma(self.accent, 0.17)
+        };
+        visuals.widgets.inactive.weak_bg_fill = self.card_bg;
+        visuals.widgets.hovered.weak_bg_fill = visuals.selection.bg_fill;
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.noninteractive,
+        ] {
+            widget.corner_radius = 7.into();
+        }
+        visuals.selection.stroke = Stroke::new(1.5, self.accent);
         visuals.widgets.noninteractive.bg_fill = self.card_bg;
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border);
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_primary);
@@ -291,17 +305,119 @@ impl DesktopPalette {
     }
 }
 
+/// Register light and dark pairs independently of OS appearance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Accent {
+    pub name: &'static str,
+    pub light: Color32,
+    pub dark: Color32,
+}
+
+pub const ACCENTS: &[Accent] = &[
+    Accent {
+        name: "Violet",
+        light: DesktopPalette::light().accent,
+        dark: DesktopPalette::dark().accent,
+    },
+    Accent {
+        name: "Copper",
+        light: Color32::from_rgb(148, 58, 8),
+        dark: Color32::from_rgb(255, 167, 99),
+    },
+    Accent {
+        name: "Rose",
+        light: Color32::from_rgb(157, 24, 78),
+        dark: Color32::from_rgb(255, 150, 192),
+    },
+];
+
+impl Default for Accent {
+    fn default() -> Self {
+        ACCENTS[0]
+    }
+}
+
+impl std::str::FromStr for Accent {
+    type Err = &'static str;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        if let Some(accent) = ACCENTS.iter().find(|a| a.name.eq_ignore_ascii_case(value)) {
+            return Ok(*accent);
+        }
+        let (light, dark) = value
+            .split_once(',')
+            .ok_or("use an accent name or light,dark RGB pair")?;
+        Ok(Self {
+            name: "Custom",
+            light: parse_color(light, DesktopPalette::light())?,
+            dark: parse_color(dark, DesktopPalette::dark())?,
+        })
+    }
+}
+
+fn parse_color(value: &str, palette: DesktopPalette) -> Result<Color32, &'static str> {
+    let hex = value.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected six hexadecimal RGB digits");
+    }
+    let color = Color32::from_hex(&format!("#{hex}")).map_err(|_| "invalid RGB value")?;
+    if [
+        palette.canvas_bg,
+        palette.panel_bg,
+        palette.card_bg,
+        palette.accent_text,
+    ]
+    .iter()
+    .any(|&surface| contrast_ratio(color, surface) < 4.5)
+    {
+        return Err("accent must have 4.5:1 contrast against its surfaces and button text");
+    }
+    Ok(color)
+}
+
+impl Accent {
+    #[must_use]
+    pub fn apply(self, mut palette: DesktopPalette) -> DesktopPalette {
+        if !palette.high_contrast {
+            palette.accent = if palette.is_dark {
+                self.dark
+            } else {
+                self.light
+            };
+        }
+        palette
+    }
+}
+
 /// Apply the chosen [`ThemeMode`] to `egui::Context` and return its resolved [`DesktopPalette`].
 #[must_use]
 pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> DesktopPalette {
+    apply_accent(ctx, mode, Accent::default())
+}
+
+pub(crate) fn apply_accent(ctx: &egui::Context, mode: ThemeMode, accent: Accent) -> DesktopPalette {
     let preference = match mode {
         ThemeMode::System => ThemePreference::System,
         ThemeMode::Light | ThemeMode::HighContrastLight => ThemePreference::Light,
         ThemeMode::Dark | ThemeMode::HighContrastDark => ThemePreference::Dark,
     };
     ctx.set_theme(preference);
-    let palette = mode.resolve_palette(ctx.system_theme());
-    ctx.set_visuals(palette.to_visuals());
+    let palette = accent.apply(mode.resolve_palette(ctx.system_theme()));
+    ctx.global_style_mut(|style| {
+        style.visuals = palette.to_visuals();
+        style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.interact_size.y = 28.0;
+        style.spacing.text_edit_width = 210.0;
+        for (kind, size) in [
+            (egui::TextStyle::Heading, 21.0),
+            (egui::TextStyle::Body, 14.0),
+            (egui::TextStyle::Button, 14.0),
+        ] {
+            style
+                .text_styles
+                .insert(kind, egui::FontId::proportional(size));
+        }
+    });
     palette
 }
 
@@ -351,6 +467,18 @@ pub(crate) fn f64_to_f32(value: f64) -> f32 {
     f32::from_bits(sign | (biased << 23) | mantissa)
 }
 
+pub(crate) fn surface(palette: &DesktopPalette) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(palette.panel_bg)
+        .corner_radius(12)
+        .inner_margin(16)
+        .stroke(Stroke::new(1.0, palette.border))
+}
+pub(crate) fn primary(label: &str, palette: &DesktopPalette) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).color(palette.accent_text))
+        .fill(palette.accent)
+        .min_size(egui::vec2(112.0, 34.0))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,6 +529,53 @@ mod tests {
                     visuals.widgets.active.bg_fill
                 ) >= 15.0
             );
+        }
+    }
+
+    #[test]
+    fn custom_accents_validate_both_modes() {
+        assert_eq!("cOPPer".parse::<Accent>(), Ok(ACCENTS[1]));
+        let Ok(accent) = "5634bd,#bba6ff".parse::<Accent>() else {
+            panic!("valid pair rejected")
+        };
+        assert_eq!(accent.light, ACCENTS[0].light);
+        assert_eq!(accent.dark, ACCENTS[0].dark);
+        for value in [
+            "other",
+            "ffffff,000000",
+            "101010,121212",
+            "123,ffffff",
+            "unknown,123456",
+            "abcdef00,123456",
+        ] {
+            assert!(value.parse::<Accent>().is_err());
+        }
+    }
+
+    #[test]
+    fn accent_families_preserve_text_contrast() {
+        for accent in ACCENTS {
+            for base in [
+                DesktopPalette::light(),
+                DesktopPalette::dark(),
+                DesktopPalette::high_contrast_light(),
+                DesktopPalette::high_contrast_dark(),
+            ] {
+                let p = accent.apply(base);
+                assert_allowed_hue(accent.name, p.accent);
+                if p.high_contrast {
+                    assert_eq!(p.accent, base.accent);
+                }
+                for surface in [p.panel_bg, p.card_bg, p.canvas_bg, p.accent_text] {
+                    assert!(
+                        contrast_ratio(p.accent, surface)
+                            >= if p.high_contrast { 7.0 } else { 4.5 },
+                        "{}",
+                        accent.name
+                    );
+                }
+                assert!(contrast_ratio(p.text_primary, p.to_visuals().selection.bg_fill) >= 7.0);
+            }
         }
     }
 

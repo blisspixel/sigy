@@ -200,14 +200,20 @@ pub fn show_globe(
     pins: &[MapStationPin],
     palette: &DesktopPalette,
 ) -> Option<String> {
-    let desired = Vec2::new(ui.available_width().max(260.0), 340.0);
+    let desired = Vec2::new(
+        ui.available_width(),
+        (ui.available_height() - 174.0).clamp(220.0, 820.0),
+    );
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     if response.dragged() {
         let delta = response.drag_delta();
         camera.pan(-f64::from(delta.x) * 0.45, f64::from(delta.y) * 0.45);
     }
 
-    let viewport = GlobeViewport::new(rect);
+    let viewport = GlobeViewport::new(Rect::from_min_max(
+        rect.min,
+        rect.max - egui::vec2(0.0, 24.0),
+    ));
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8.0, palette.canvas_bg);
     painter.rect_stroke(
@@ -231,11 +237,24 @@ pub fn show_globe(
     for pin in &projected {
         paint_station_pin(&painter, pin, palette);
     }
+    if let Some(pointer) = response.hover_pos()
+        && let Some(id) = hit_test_pin(&projected, pointer, 12.0)
+        && let Some(pin) = projected.iter().find(|pin| pin.id == id)
+    {
+        response.clone().on_hover_text(&pin.name);
+    }
+
+    if !camera.flat_map
+        && rect.width() > 640.0
+        && let Some(pin) = projected.iter().find(|p| p.selected)
+    {
+        paint_callout(&painter, viewport, pin, palette);
+    }
     painter.text(
-        pos2(rect.min.x + 8.0, rect.max.y - 10.0),
+        pos2(rect.min.x + 16.0, rect.max.y - 16.0),
         egui::Align2::LEFT_CENTER,
         pin_shape_legend(),
-        egui::FontId::monospace(10.0),
+        egui::FontId::proportional(12.0),
         palette.text_muted,
     );
 
@@ -247,14 +266,59 @@ pub fn show_globe(
     None
 }
 
+fn paint_callout(
+    painter: &egui::Painter,
+    viewport: GlobeViewport,
+    pin: &ProjectedPin,
+    palette: &DesktopPalette,
+) {
+    let galley = painter.layout(
+        pin.name.clone(),
+        egui::FontId::proportional(15.0),
+        palette.text_primary,
+        150.0,
+    );
+    if galley.size().y > 48.0 {
+        return;
+    }
+    let size = galley.size() + egui::vec2(26.0, 16.0);
+    let start = pin.pos + egui::vec2(14.0, 0.0);
+    let end = pos2(
+        viewport.rect.right() - size.x - 22.0,
+        viewport.center.y - viewport.radius * 0.38,
+    );
+    if end.x < start.x + 48.0 {
+        return;
+    }
+    let label = Rect::from_min_size(end - egui::vec2(0.0, size.y / 2.0), size);
+    painter.add(Shape::line(
+        vec![start, pos2(end.x - 25.0, end.y), end],
+        Stroke::new(1.2, palette.accent),
+    ));
+    painter.rect_filled(label, 9.0, palette.card_bg);
+    painter.rect_stroke(
+        label,
+        9.0,
+        Stroke::new(1.0, palette.accent),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(
+        label.min + egui::vec2(13.0, 8.0),
+        galley,
+        palette.text_primary,
+    );
+}
+
 /// Text legend explaining non-color pin shapes on the desktop map (#83).
 #[must_use]
 pub const fn pin_shape_legend() -> &'static str {
-    "o Station   * Favorite   <> Selected"
+    "Dot   Station      Star   Favorite      Diamond   Selected"
 }
 
 fn paint_station_pin(painter: &egui::Painter, pin: &ProjectedPin, palette: &DesktopPalette) {
     if pin.selected {
+        painter.circle_filled(pin.pos, 15.0, palette.accent.gamma_multiply(0.3));
+        painter.circle_stroke(pin.pos, 14.0, Stroke::new(1.5, palette.accent));
         let r = 6.5_f32;
         let diamond = vec![
             pos2(pin.pos.x, pin.pos.y - r),
@@ -304,8 +368,55 @@ fn paint_station_pin(painter: &egui::Painter, pin: &ProjectedPin, palette: &Desk
         ));
         painter.circle_filled(pin.pos, 2.2, palette.accent);
     } else {
-        painter.circle_filled(pin.pos, 3.8, palette.globe_pin);
+        painter.circle_stroke(pin.pos, 5.0, Stroke::new(2.0, palette.globe_ocean_night));
+        painter.circle_filled(pin.pos, 4.5, palette.globe_pin);
     }
+}
+
+// A shared polar mesh keeps the terminator smooth at any display scale.
+fn paint_sphere(
+    painter: &egui::Painter,
+    viewport: GlobeViewport,
+    ortho: Orthographic,
+    solar: Option<SolarPosition>,
+    palette: &DesktopPalette,
+) {
+    const STEPS: u16 = 96;
+    const RINGS: u16 = 32;
+    let mut mesh = egui::Mesh::default();
+    for ring in 0..=RINGS {
+        let radius = f64::from(ring) / f64::from(RINGS);
+        for step in 0..STEPS {
+            let angle = std::f64::consts::TAU * f64::from(step) / f64::from(STEPS);
+            let (x, y) = (radius * angle.cos(), radius * angle.sin());
+            let daylight = solar
+                .and_then(|sun| {
+                    ortho
+                        .inverse(sigy_core::geo::MapPoint {
+                            x: x * 0.99999,
+                            y: y * 0.99999,
+                        })
+                        .map(|coord| ((99.0 - sun.zenith_deg(coord)) / 18.0).clamp(0.0, 1.0))
+                })
+                .unwrap_or(1.0);
+            let ocean = palette
+                .globe_ocean_night
+                .lerp_to_gamma(palette.globe_ocean_day, crate::theme::f64_to_f32(daylight));
+            let color = ocean.lerp_to_gamma(
+                palette.globe_coast_day,
+                crate::theme::f64_to_f32(0.22 * radius.powi(12)),
+            );
+            mesh.colored_vertex(viewport.ortho_pos(x, y), color);
+            if ring > 0 {
+                let a = u32::from((ring - 1) * STEPS + step);
+                let b = u32::from((ring - 1) * STEPS + (step + 1) % STEPS);
+                let stride = u32::from(STEPS);
+                mesh.add_triangle(a, b, b + stride);
+                mesh.add_triangle(a, b + stride, a + stride);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 fn paint_orthographic_globe(
@@ -316,33 +427,8 @@ fn paint_orthographic_globe(
     palette: &DesktopPalette,
 ) {
     let ortho = camera.orthographic();
-    painter.circle_filled(viewport.center, viewport.radius, palette.globe_ocean_day);
 
-    // Subtle geometric night shading via inverse-projected sphere samples.
-    if let Some(sun) = solar {
-        let step = 7_i16;
-        let step_f = f32::from(step);
-        let grid_count = 36_i16;
-        let cell_radius = (viewport.radius * 2.0 / f32::from(grid_count)).max(step_f * 0.65);
-        for gx in -18_i16..=18_i16 {
-            for gy in -18_i16..=18_i16 {
-                let nx = f64::from(gx) / 18.0;
-                let ny = f64::from(gy) / 18.0;
-                if nx * nx + ny * ny > 0.985 {
-                    continue;
-                }
-                if let Some(coord) = ortho.inverse(sigy_core::geo::MapPoint { x: nx, y: ny })
-                    && sun.daylight(coord) == Daylight::Night
-                {
-                    painter.circle_filled(
-                        viewport.ortho_pos(nx, ny),
-                        cell_radius,
-                        palette.globe_ocean_night,
-                    );
-                }
-            }
-        }
-    }
+    paint_sphere(painter, viewport, ortho, solar, palette);
 
     // Graticule lines every 30 degrees.
     let grat_stroke = Stroke::new(0.75, palette.globe_graticule);

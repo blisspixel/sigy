@@ -222,14 +222,40 @@ pub fn show_timeline(
         paint_segment(&painter, seg_rect, span.kind, palette);
     }
 
-    painter.text(
-        pos2(rect.min.x + 8.0, rect.max.y - 9.0),
-        egui::Align2::LEFT_CENTER,
-        "[S] Sealed  [H] Held (striped)  [GAP] Gap (X)  [OPEN] Open tail (dashed)",
-        egui::FontId::monospace(10.0),
-        palette.text_muted,
-    );
-
+    for step in 0..=4_u8 {
+        let fraction = f32::from(step) / 4.0;
+        let x = track.left() + track.width() * fraction;
+        let time = scene.total_us / 4 * u64::from(step);
+        if scene
+            .spans
+            .iter()
+            .any(|span| matches!(span.kind, TimelineSpanKind::OpenTail) && time >= span.start_us)
+        {
+            continue;
+        }
+        let align = match step {
+            0 => egui::Align2::LEFT_CENTER,
+            4 => egui::Align2::RIGHT_CENTER,
+            _ => egui::Align2::CENTER_CENTER,
+        };
+        painter.text(
+            pos2(x, rect.bottom() - 11.0),
+            align,
+            format!("{:.1}s", micros_to_secs(time)),
+            egui::FontId::monospace(11.0),
+            palette.text_muted,
+        );
+    }
+    if let Some(pointer) = response.hover_pos() {
+        let fraction = (pointer.x - track.left()) / track.width();
+        if let Some(span) = scene
+            .spans
+            .iter()
+            .find(|s| fraction >= s.start_frac && fraction < s.end_frac)
+        {
+            response.clone().on_hover_text(&span.label);
+        }
+    }
     if let Some((start_f, end_f)) = scene.range_frac {
         let rx0 = track.min.x + start_f * track.width();
         let rx1 = (track.min.x + end_f * track.width()).max(rx0 + 2.0);
@@ -246,7 +272,7 @@ pub fn show_timeline(
     if let Some(head_f) = scene.playhead_frac {
         let x = track.min.x + head_f * track.width();
         painter.line_segment(
-            [pos2(x, rect.min.y + 4.0), pos2(x, rect.max.y - 4.0)],
+            [pos2(x, rect.min.y + 4.0), pos2(x, track.bottom() + 2.0)],
             Stroke::new(2.5, palette.dvr_playhead),
         );
     }
@@ -318,7 +344,7 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
         );
         let track = Rect::from_min_size(pos2(bar_left, y), Vec2::new(bar_width, 12.0));
         painter.rect_filled(track, 3.0, palette.meter_track);
-        for tick in [0.65_f32, 0.95_f32] {
+        for tick in [0.25_f32, 0.5, 0.65, 0.75, 0.95] {
             let tx = track.min.x + bar_width * tick;
             painter.line_segment(
                 [pos2(tx, track.min.y), pos2(tx, track.max.y)],
@@ -343,6 +369,13 @@ pub fn show_pcm_meter(ui: &mut egui::Ui, frame: MeterFrame, palette: &DesktopPal
                     Vec2::new((bar_width * rms_frac).max(2.0), track.height()),
                 );
                 painter.rect_filled(fill, 3.0, fill_color);
+            }
+            for step in 1..40_u8 {
+                let x = track.left() + track.width() * f32::from(step) / 40.0;
+                painter.line_segment(
+                    [pos2(x, track.top()), pos2(x, track.bottom())],
+                    Stroke::new(1.0, palette.canvas_bg),
+                );
             }
             if peak_frac > 0.0 {
                 let px = track.min.x + bar_width * peak_frac;

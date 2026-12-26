@@ -16,19 +16,49 @@ pub fn render_home_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &De
     ScrollArea::vertical()
         .id_salt("home_workspace_scroll")
         .show(ui, |ui| {
-            ui.heading("Welcome to Sigy");
-            ui.label(
-                RichText::new(
-                    "Local-first radio listening, DVR recording, and evidence workstation. Nothing contacts remote servers or spends money unless you confirm it.",
-                )
-                .color(palette.text_muted),
-            );
-            ui.add_space(10.0);
-
+            render_actions(model, ui, palette);
             render_onboarding_checklist(model, ui, palette);
             ui.add_space(10.0);
             render_since_last_visit_card(model, ui, palette);
         });
+}
+
+fn render_actions(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
+    ui.add_space(12.0);
+    ui.label(RichText::new("What would you like to do?").size(28.0));
+    ui.label(
+        RichText::new("Browse offline. Confirm before fetching stations, listening or recording.")
+            .color(palette.text_muted),
+    );
+    ui.add_space(10.0);
+    ui.columns(3, |columns| {
+        for (column, (title, subtitle, tab)) in columns.iter_mut().zip([
+            (
+                "Explore stations",
+                "Browse the globe or find a city",
+                WorkspaceTab::WorldDesk,
+            ),
+            (
+                "Play a recording",
+                "Review audio and gaps",
+                WorkspaceTab::RadioDvr,
+            ),
+            (
+                "Read a transcript",
+                "Search and compare passages",
+                WorkspaceTab::Reader,
+            ),
+        ]) {
+            crate::theme::surface(palette).show(column, |ui| {
+                ui.set_width(ui.available_width());
+                if ui.add(crate::theme::primary(title, palette)).clicked() {
+                    model.select_tab(tab);
+                }
+                ui.label(subtitle);
+            });
+        }
+    });
+    ui.add_space(12.0);
 }
 
 fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -39,27 +69,21 @@ fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &
         .and(model.station_page.as_ref())
         .map_or(0, |page| page.entries.len());
 
-    ui.group(|ui| {
-        ui.label(
-            RichText::new("Getting Started Checklist")
-                .strong()
-                .size(14.0),
-        );
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new("Local setup").strong().size(18.0));
         ui.add_space(4.0);
 
         // Step 1: Private local library (delegated cleanly to `sigy library init`).
         ui.horizontal_wrapped(|ui| {
             let library_ready = model.library_presence.is_present();
             let (badge, color) = if library_ready {
-                ("[READY]", palette.ok)
+                ("Ready", palette.ok)
             } else {
-                ("[NEEDED]", palette.warn)
+                ("Set up", palette.warn)
             };
             ui.label(RichText::new(badge).strong().color(color));
-            ui.label(format!(
-                "1. Private local library at {}",
-                model.data_dir_display
-            ));
+            ui.label(format!("Library {}", model.data_dir_display));
             if !library_ready && ui.button("Initialize Library...").clicked() {
                 model.request_confirmation(PendingAction::InitLibrary);
             }
@@ -68,17 +92,9 @@ fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &
         // Step 2: Shared background service (`sigy service start`).
         ui.horizontal_wrapped(|ui| {
             let (badge, color, desc) = if connected {
-                (
-                    "[CONNECTED]",
-                    palette.ok,
-                    "2. Shared local sigy-service is running.",
-                )
+                ("Connected", palette.ok, "Local service is running.")
             } else {
-                (
-                    "[OFFLINE]",
-                    palette.warn,
-                    "2. Local background service is not running yet.",
-                )
+                ("Offline", palette.warn, "Waiting for the local service.")
             };
             ui.label(RichText::new(badge).strong().color(color));
             ui.label(desc);
@@ -93,14 +109,12 @@ fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &
         // Step 3: Directory station cache.
         ui.horizontal_wrapped(|ui| {
             let (badge, color) = if cached_count > 0 {
-                ("[READY]", palette.ok)
+                ("Ready", palette.ok)
             } else {
-                ("[EMPTY]", palette.warn)
+                ("Empty", palette.warn)
             };
             ui.label(RichText::new(badge).strong().color(color));
-            ui.label(format!(
-                "3. Station directory cache ({cached_count} station(s) in current view)"
-            ));
+            ui.label(format!("Stations in this view: {cached_count}"));
             if connected && ui.button("Fetch Directory Page...").clicked() {
                 model.request_confirmation(PendingAction::RefreshDirectory);
             }
@@ -116,7 +130,7 @@ fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &
                     "Last directory fetch {}: {} ({} accepted, {} skipped)",
                     refresh.id, refresh.state, refresh.accepted, refresh.skipped
                 ))
-                .size(11.5)
+                .size(12.5)
                 .color(palette.text_muted),
             );
         }
@@ -125,15 +139,18 @@ fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &
 
 fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     let unseen = model.unseen_changes_count();
-    ui.group(|ui| {
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Since Your Last Visit").strong().size(14.0));
-            let (badge, color) = if unseen > 0 {
+            ui.label(RichText::new("Recent activity").strong().size(18.0));
+            let (badge, color) = if model.recent_changes.is_none() {
+                ("Awaiting data".to_owned(), palette.text_muted)
+            } else if unseen > 0 {
                 (format!("{unseen} unseen"), palette.accent)
             } else {
                 ("Up to date".to_owned(), palette.ok)
             };
-            ui.label(RichText::new(format!("[{badge}]")).strong().color(color));
+            ui.label(RichText::new(badge).strong().color(color));
             if ui.small_button("Reload Changes").clicked() {
                 model.pending_commands.push(DesktopCommand::RefreshChanges);
             }
@@ -144,18 +161,18 @@ fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: 
 
         let Some(page) = &model.recent_changes else {
             ui.label(
-                RichText::new(
-                    "Connect to sigy-service to load identity-only publication activity across restarts.",
-                )
-                .color(palette.text_muted),
+                RichText::new("Connect to the local service to see recent activity.")
+                    .color(palette.text_muted),
             );
             return;
         };
 
         if page.entries.is_empty() {
             ui.label(
-                RichText::new("No durable publications recorded in this library epoch yet.")
-                    .color(palette.text_muted),
+                RichText::new(
+                    "Your recordings and analysis will appear here as they are published.",
+                )
+                .color(palette.text_muted),
             );
             return;
         }
@@ -177,7 +194,7 @@ fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: 
                 page.log_epoch,
                 page.entries.len()
             ))
-            .size(11.5)
+            .size(12.5)
             .color(palette.text_muted),
         );
         ui.add_space(4.0);
@@ -197,7 +214,7 @@ fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: 
                     entry.origin.as_str()
                 ))
                 .monospace()
-                .size(11.5),
+                .size(12.5),
             );
         }
     });

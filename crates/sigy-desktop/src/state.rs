@@ -492,6 +492,8 @@ pub struct DesktopModel {
     pub tab_selection: TabSelection,
     pub library_presence: LibraryPresence,
     pub theme_mode: ThemeMode,
+    pub accent: crate::theme::Accent,
+    pub custom_accent: Option<crate::theme::Accent>,
     pub connection: ConnectionState,
     pub utc_unix_seconds: i64,
     pub recent_changes: Option<ChangesPage>,
@@ -570,6 +572,8 @@ impl DesktopModel {
             tab_selection: TabSelection::Auto,
             library_presence,
             theme_mode,
+            accent: crate::theme::Accent::default(),
+            custom_accent: None,
             connection: ConnectionState::Connecting,
             utc_unix_seconds: current_unix_seconds(),
             recent_changes: None,
@@ -1522,6 +1526,18 @@ impl DesktopModel {
         self.last_error = Some(message);
     }
 
+    /// Reset every directory filter in one local search, preserving the camera.
+    pub fn clear_station_filters(&mut self) {
+        self.name_query.clear();
+        self.language_query.clear();
+        self.tag_query.clear();
+        self.country_query.clear();
+        self.place_query.clear();
+        self.favorites_only = false;
+        self.healthy_only = false;
+        self.refresh_offline_countries();
+        self.select_country(None);
+    }
     fn start_station_request(&mut self) -> u64 {
         if self.station_cursor_checkpoint.is_none() {
             self.station_cursor_checkpoint = Some((
@@ -1748,6 +1764,33 @@ mod tests {
         assert!(filter.near.is_some());
         assert!(filter.validate().is_ok());
         assert_ne!(model.take_commands().len(), 0);
+    }
+
+    #[test]
+    fn clearing_filters_requests_one_unfiltered_first_page() {
+        let mut model = DesktopModel::new("reset".into(), "/tmp/reset".into(), ThemeMode::System);
+        model.name_query = "Radio".into();
+        model.language_query = "en".into();
+        model.tag_query = "talk".into();
+        model.favorites_only = true;
+        model.healthy_only = true;
+        model.select_country(model.country_matches.first().cloned());
+        model.select_place(model.place_matches.first().cloned());
+        let _ = model.take_commands();
+        model.clear_station_filters();
+        assert_eq!(
+            model.build_station_filter(),
+            DesktopModel::new("new".into(), "/tmp/reset".into(), ThemeMode::System)
+                .build_station_filter()
+        );
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::SearchStations {
+                favorites_only: false,
+                after: None,
+                ..
+            }]
+        ));
     }
 
     #[test]

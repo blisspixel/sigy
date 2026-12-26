@@ -1,4 +1,4 @@
-//! Watch Topics, Coverage Windows, Literal Matches, Findings, Briefings, and Manual Claims UI.
+//! Watch Topics, Coverage Windows, Literal Matches, Findings, Briefings, and Manual claims UI.
 //!
 //! Coverage is presented before matches and citations. Manual claims display their
 //! explicit examined timeline and gaps before sightings and assign zero invented scores.
@@ -12,36 +12,44 @@ use crate::{
     timeline::micros_to_secs,
 };
 
-/// Render the Watch Topics & Manual Claims workstation tab.
+/// Render the Watch Topics & Manual claims workstation tab.
 pub fn render_watch_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     Panel::left("watch_lists")
         .default_size(270.0)
+        .min_size(260.0)
+        .max_size(400.0)
+        .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             render_watch_sidebar(model, ui, palette);
         });
 
-    CentralPanel::default().show(ui, |ui| {
-        ScrollArea::vertical()
-            .id_salt("watch_center_scroll")
-            .show(ui, |ui| {
-                render_monitor_detail(model, ui, palette);
-                ui.add_space(10.0);
-                render_claim_detail(model, ui, palette);
-            });
-    });
+    CentralPanel::default()
+        .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+            left: 14,
+            ..Default::default()
+        }))
+        .show(ui, |ui| {
+            ScrollArea::vertical()
+                .id_salt("watch_center_scroll")
+                .show(ui, |ui| {
+                    render_monitor_detail(model, ui, palette);
+                    ui.add_space(10.0);
+                    render_claim_detail(model, ui, palette);
+                });
+        });
 }
 
 fn render_watch_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ScrollArea::vertical()
         .id_salt("watch_sidebar_scroll")
         .show(ui, |ui| {
-            ui.heading("Watch Monitors");
+            ui.heading("Topic monitors");
             if ui.button("Reload Monitors & Claims").clicked() {
                 model
                     .pending_commands
                     .push(DesktopCommand::RefreshMonitorsAndClaims);
             }
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Window:");
                 for hours in [6_u32, 24, 72, 168] {
                     if ui
@@ -59,7 +67,7 @@ fn render_watch_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
             if model.watch.monitor_ids.is_empty() {
                 ui.label(
                     RichText::new("No watch monitors stored yet.")
-                        .size(11.5)
+                        .size(12.5)
                         .color(palette.text_muted),
                 );
             } else {
@@ -74,11 +82,11 @@ fn render_watch_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
 
             ui.add_space(12.0);
             ui.separator();
-            ui.heading("Manual Claims");
+            ui.heading("Manual claims");
             if model.watch.claim_ids.is_empty() {
                 ui.label(
                     RichText::new("No manual claims stored yet.")
-                        .size(11.5)
+                        .size(12.5)
                         .color(palette.text_muted),
                 );
             } else {
@@ -97,7 +105,7 @@ fn render_watch_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
 }
 
 fn render_monitor_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Watch Topic Inspector");
+    ui.heading("Coverage and findings");
     let Some(monitor) = model.watch.monitor.clone() else {
         ui.label(
             RichText::new("Select a watch monitor on the left to inspect coverage, matches, findings, and briefings.")
@@ -106,7 +114,8 @@ fn render_monitor_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskto
         return;
     };
 
-    ui.group(|ui| {
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         let state = if monitor.paused { "PAUSED" } else { "ACTIVE" };
         ui.label(
             RichText::new(format!(
@@ -138,7 +147,8 @@ fn render_monitor_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskto
 
     if let Some(cov) = &model.watch.coverage {
         ui.add_space(4.0);
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(RichText::new("Stage Coverage (no stage implies another)").strong());
             for src in &cov.sources {
                 ui.label(format!(
@@ -185,7 +195,8 @@ fn render_monitor_matches(
         .strong(),
     );
     for m in &matches.matches {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -233,7 +244,8 @@ fn render_finding_and_briefing(
     });
 
     if let Some(finding) = model.watch.finding.clone() {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -261,7 +273,8 @@ fn render_finding_and_briefing(
     }
 
     if let Some(briefing) = &model.watch.briefing {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(format!(
                     "Briefing {}/{} (gen {}, v{}, classification: {}, repetition groups: {})",
@@ -287,7 +300,7 @@ fn render_finding_and_briefing(
 
 fn render_claim_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.separator();
-    ui.heading("Manual Claim Inspector (Zero Automated Scores)");
+    ui.heading("Claim timeline / no automated scores");
     let Some(claim) = model.watch.claim.clone() else {
         ui.label(
             RichText::new("Select a manual claim on the left to inspect its examined timeline, sightings, and basis review.")
@@ -301,7 +314,8 @@ fn render_claim_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopP
         "current" => palette.ok,
         _ => palette.text_muted,
     };
-    ui.group(|ui| {
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.label(
             RichText::new(format!(
                 "Claim {} (rev {}) | status: {} ({})",
@@ -336,7 +350,8 @@ fn render_claim_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopP
 
     let mut jump_target: Option<(String, u64)> = None;
     for sighting in &claim.sightings {
-        ui.group(|ui| {
+        crate::theme::surface(palette).show(ui, |ui| {
+            ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(

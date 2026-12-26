@@ -20,6 +20,9 @@ struct Args {
     /// Initial appearance mode: system, light, dark, hc-light, or hc-dark.
     #[arg(long, default_value = "system")]
     theme: String,
+    /// Violet, Copper, Rose or a contrast-checked light,dark RGB pair (5634bd,bba6ff).
+    #[arg(long, default_value = "Violet")]
+    accent: sigy_desktop::theme::Accent,
 }
 
 fn parse_launch_config(args: Args) -> Result<(PathBuf, ThemeMode), String> {
@@ -41,14 +44,18 @@ fn build_native_options() -> NativeOptions {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (data_dir, theme_mode) = parse_launch_config(Args::parse())?;
+    let args = Args::parse();
+    let accent = args.accent;
+    let (data_dir, theme_mode) = parse_launch_config(args)?;
     let options = build_native_options();
 
     eframe::run_native(
         "Sigy Desktop Workstation",
         options,
         Box::new(move |cc| {
-            let app = DesktopApp::new(data_dir, theme_mode, Some(cc.egui_ctx.clone()))?;
+            let mut app = DesktopApp::new(data_dir, theme_mode, Some(cc.egui_ctx.clone()))?;
+            app.model_mut().accent = accent;
+            app.model_mut().custom_accent = (accent.name == "Custom").then_some(accent);
             Ok(Box::new(app))
         }),
     )?;
@@ -79,6 +86,7 @@ mod tests {
         let bad = Args {
             data_dir: Some(PathBuf::from("/tmp/sigy-demo")),
             theme: "neon-invalid".into(),
+            accent: sigy_desktop::theme::Accent::default(),
         };
         assert!(parse_launch_config(bad).is_err());
 
