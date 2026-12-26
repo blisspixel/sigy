@@ -9,6 +9,7 @@ pub mod bridge;
 pub mod display;
 pub mod globe;
 pub mod home_ui;
+pub mod preferences;
 pub mod reader_ui;
 pub mod state;
 pub mod system_ui;
@@ -29,6 +30,7 @@ use crate::{bridge::DesktopBridge, state::DesktopModel, theme::ThemeMode};
 pub struct DesktopApp {
     model: DesktopModel,
     bridge: DesktopBridge,
+    pub appearance_path: Option<PathBuf>,
 }
 
 impl DesktopApp {
@@ -46,7 +48,11 @@ impl DesktopApp {
         let mut model = DesktopModel::new(bridge.client_id().to_owned(), display, theme_mode);
         model.queue_refresh_all();
         dispatch_pending(&mut model, &bridge);
-        Ok(Self { model, bridge })
+        Ok(Self {
+            model,
+            bridge,
+            appearance_path: None,
+        })
     }
 
     /// Read-only access to the sans-IO model (used by headless tests).
@@ -83,7 +89,24 @@ impl eframe::App for DesktopApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.pump();
+        let before = self.model.appearance();
         ui::render_ui(&mut self.model, ui);
+        let explicit = self.model.save_appearance.take().is_some();
+        let after = self.model.appearance();
+        if explicit || before != after {
+            match self
+                .appearance_path
+                .as_deref()
+                .ok_or_else(|| std::io::Error::other("user state directory unavailable"))
+                .and_then(|path| preferences::Appearance::update(path, before, after, explicit))
+            {
+                Err(err) => {
+                    self.model.last_error = Some(format!("Could not save appearance: {err}"));
+                }
+                Ok(()) if explicit => self.model.status_banner = Some("Appearance saved.".into()),
+                Ok(()) => {}
+            }
+        }
         dispatch_pending(&mut self.model, &self.bridge);
     }
 

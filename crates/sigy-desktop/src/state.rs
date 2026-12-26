@@ -498,6 +498,7 @@ pub struct DesktopModel {
     pub library_presence: LibraryPresence,
     pub theme_mode: ThemeMode,
     pub accent: crate::theme::Accent,
+    pub(crate) save_appearance: Option<crate::preferences::Appearance>,
     pub custom_accent: Option<crate::theme::Accent>,
     pub connection: ConnectionState,
     pub utc_unix_seconds: i64,
@@ -558,6 +559,12 @@ pub struct DesktopModel {
 }
 
 impl DesktopModel {
+    pub(crate) const fn appearance(&self) -> crate::preferences::Appearance {
+        crate::preferences::Appearance {
+            mode: self.theme_mode,
+            accent: self.accent,
+        }
+    }
     /// Initialize workstation state with offline country/place references and host service unit.
     #[must_use]
     pub fn new(client_id: String, data_dir_display: String, theme_mode: ThemeMode) -> Self {
@@ -579,6 +586,7 @@ impl DesktopModel {
             library_presence,
             theme_mode,
             accent: crate::theme::Accent::default(),
+            save_appearance: None,
             custom_accent: None,
             connection: ConnectionState::Connecting,
             utc_unix_seconds: current_unix_seconds(),

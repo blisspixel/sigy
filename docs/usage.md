@@ -141,6 +141,8 @@ sigy-desktop --theme system --accent 5634bd,bba6ff
 sigy-desktop --theme light --accent copper
 ```
 
+The desktop remembers appearance changes in `desktop-appearance` in Sigy’s user state directory, separate from the library. Only the mode and accent pair are stored. Missing or invalid files fall back to System and Graphite. A launch flag temporarily overrides that setting. Changing the other setting in the window leaves the override temporary. Choose **Theme** then **Save current appearance** to remember both, including a custom pair supplied at launch. System saves the preference to follow future OS changes. A fixed high contrast mode preserves your regular colors for when you switch back.
+
 ### Color combinations
 
 The desktop adapts three combinations from [Sanzo Wada’s color studies](https://en.seigensha.com/books/978-4-86152-772-2/) for screen contrast. The hues and brightness vary with the appearance mode. The previews show the same seven synthetic stations.

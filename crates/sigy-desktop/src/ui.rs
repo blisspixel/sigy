@@ -521,6 +521,15 @@ fn appearance_menu(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalet
                     });
                 }
             }
+            ui.separator();
+            if ui
+                .button("Save current appearance")
+                .on_hover_text("Remember both settings, including launch overrides")
+                .clicked()
+            {
+                model.save_appearance = Some(model.appearance());
+                ui.close();
+            }
         },
     );
 }

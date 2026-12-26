@@ -24,16 +24,19 @@ struct Args {
     data_dir: Option<PathBuf>,
 
     /// Initial appearance mode: system, light, dark, hc-light, or hc-dark.
-    #[arg(long, default_value = "system")]
-    theme: String,
+    #[arg(long)]
+    theme: Option<String>,
     /// Graphite, Carmine, Sienna, Grove, Violet, Copper, Rose or a contrast-checked light,dark RGB pair (5634bd,bba6ff).
-    #[arg(long, default_value = sigy_desktop::theme::GRAPHITE.name)]
-    accent: sigy_desktop::theme::Accent,
+    #[arg(long)]
+    accent: Option<sigy_desktop::theme::Accent>,
 }
 
-fn parse_launch_config(args: Args) -> Result<(PathBuf, ThemeMode), String> {
+fn parse_launch_config(args: Args, saved: ThemeMode) -> Result<(PathBuf, ThemeMode), String> {
     let data_dir = resolve_data_dir(args.data_dir)?;
-    let theme_mode = ThemeMode::parse_flag(&args.theme).ok_or_else(|| {
+    let Some(theme) = args.theme else {
+        return Ok((data_dir, saved));
+    };
+    let theme_mode = ThemeMode::parse_flag(&theme).ok_or_else(|| {
         "invalid --theme (use system, light, dark, hc-light, or hc-dark)".to_owned()
     })?;
     Ok((data_dir, theme_mode))
@@ -55,8 +58,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return sigy_desktop::display::run_demo(build_native_options());
     }
     let display = args.display;
-    let accent = args.accent;
-    let (data_dir, theme_mode) = parse_launch_config(args)?;
+    let path = sigy_desktop::preferences::Appearance::path();
+    let saved = path
+        .as_deref()
+        .map_or_default(sigy_desktop::preferences::Appearance::load);
+    let accent = args.accent.unwrap_or(saved.accent);
+    let (data_dir, theme_mode) = parse_launch_config(args, saved.mode)?;
     let options = build_native_options();
 
     eframe::run_native(
@@ -64,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options,
         Box::new(move |cc| {
             let mut app = DesktopApp::new(data_dir, theme_mode, Some(cc.egui_ctx.clone()))?;
+            app.appearance_path = path;
             if display {
                 app.model_mut().display.toggle(&cc.egui_ctx);
             }
@@ -91,7 +99,7 @@ mod tests {
         assert!(parsed.is_ok());
         if let Ok(args) = parsed {
             assert_eq!(
-                parse_launch_config(args),
+                parse_launch_config(args, ThemeMode::Light),
                 Ok((PathBuf::from("/tmp/sigy-demo"), ThemeMode::HighContrastDark))
             );
         }
@@ -100,10 +108,10 @@ mod tests {
             display: false,
             demo: false,
             data_dir: Some(PathBuf::from("/tmp/sigy-demo")),
-            theme: "neon-invalid".into(),
-            accent: sigy_desktop::theme::Accent::default(),
+            theme: Some("neon-invalid".into()),
+            accent: None,
         };
-        assert!(parse_launch_config(bad).is_err());
+        assert!(parse_launch_config(bad, ThemeMode::Dark).is_err());
 
         let options = build_native_options();
         assert_eq!(
