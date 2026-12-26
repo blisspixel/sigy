@@ -1,6 +1,6 @@
 # Sigy
 
-Sigy is a local-first, multilingual signals discovery and analysis platform in Rust (Python is excluded per [Decision 0001](docs/decisions/0001-rust-foundation.md)). Read [README.md](README.md), [INTENT.md](INTENT.md), [ROADMAP.md](ROADMAP.md), [the planning index](docs/planning/README.md), and [active work](docs/development/progress.md) before consequential changes. Resume from the roadmap build order and active work, not conversation history. Active implementation continues toward the first complete release (roadmap stage 7); no roadmap stage is exited and there is no supported release. Distinguish confirmed intent, proposed design, implemented behavior, tested behavior, released behavior, and operationally validated behavior.
+Sigy is a local-first, multilingual signals discovery and analysis platform in Rust (Python is excluded per [Decision 0001](docs/decisions/0001-rust-foundation.md)). Read [README.md](README.md), [INTENT.md](INTENT.md), [ROADMAP.md](ROADMAP.md), [the planning index](docs/planning/README.md), and [active work](docs/development/current.md) before consequential changes. Resume from the roadmap build order and active work, not conversation history. Active implementation continues toward the first complete release (roadmap stage 7); no roadmap stage is exited and there is no supported release. Distinguish confirmed intent, proposed design, implemented behavior, tested behavior, released behavior, and operationally validated behavior.
 
 ## Layout and seams
 

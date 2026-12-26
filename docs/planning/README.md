@@ -2,7 +2,7 @@
 
 Last updated: 2026-12-15
 
-Status: research-backed product contract. Implementation has begun with a [Rust foundation decision](../decisions/0001-rust-foundation.md); [active work](../development/progress.md) records verified behavior and remaining qualification.
+Status: research-backed product contract. Implementation has begun with a [Rust foundation decision](../decisions/0001-rust-foundation.md); [active work](../development/current.md) records verified behavior and remaining qualification.
 
 ## Read in this order
 
