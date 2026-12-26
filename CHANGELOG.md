@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261226.3 (2026-12-26)
+
+Source-only development checkpoint. No binaries, models or stage exit.
+
+- Radio DVR remembers a selected time, distinguishes removed audio and previews up to 5, 15 or 30 seconds in one retained segment.
+- Reader can play the original recording behind a transcript or translation cue after confirmation. It shares the desktop audio player with Radio DVR and World Desk.
+
 ## 0.1.0-dev.20261226.2 (2026-12-26)
 
 Source-only development checkpoint. No binaries, models or stage exit.

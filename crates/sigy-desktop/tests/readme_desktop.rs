@@ -209,6 +209,35 @@ async fn seed_synthetic_stations(lib_path: &Path, port: u16) -> TestResult {
     Ok(())
 }
 
+#[path = "support/dvr.rs"]
+mod dvr;
+
+fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::DesktopModel> {
+    matches!(file, "desktop-home.png" | "desktop-dvr.png").then(|| {
+        let mut model =
+            sigy_desktop::state::DesktopModel::new("preview".into(), "Local library".into(), mode);
+        model.connection = ConnectionState::Disconnected("Library not created".into());
+        model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
+        if file == "desktop-dvr.png" {
+            let mut rec = dvr::sample_recording();
+            rec.id = "North Coast 04".into();
+            rec.source_revision = "Harbour Radio v1".into();
+            model.tab = WorkspaceTab::RadioDvr;
+            model.connection = ConnectionState::Connected {
+                event_cursor: 1,
+                event_epoch: None,
+                service_pid: None,
+                uptime_seconds: None,
+            };
+            model.select_recording(Some(rec.id.clone()));
+            model.recordings.push(rec);
+            model.preview_seconds = 5;
+            model.select_offset(2_500_000);
+        }
+        model
+    })
+}
+
 fn run_capture() -> TestResult<String> {
     let harness = LocalHarness::start()?;
     let capture = std::env::var("SIGY_DESKTOP_CAPTURE");
@@ -220,10 +249,11 @@ fn run_capture() -> TestResult<String> {
         Ok("grove") => (ThemeMode::Dark, "desktop-grove.png"),
         Ok("home") => (ThemeMode::Dark, "desktop-home.png"),
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
+        Ok("dvr") => (ThemeMode::Dark, "desktop-dvr.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }
@@ -260,16 +290,7 @@ fn run_capture() -> TestResult<String> {
                 app.model_mut().display = sigy_desktop::display::Display::simulation();
             }
             Ok(Box::new(ScreenshotApp {
-                preview: (file == "desktop-home.png").then(|| {
-                    let mut model = sigy_desktop::state::DesktopModel::new(
-                        "preview".into(),
-                        "Local library".into(),
-                        mode,
-                    );
-                    model.connection = ConnectionState::Disconnected("Library not created".into());
-                    model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
-                    model
-                }),
+                preview: preview_model(file, mode),
                 orbit: file == "desktop-orbit.png",
                 inner: app,
                 started_at: Instant::now(),

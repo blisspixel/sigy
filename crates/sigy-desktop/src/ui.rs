@@ -52,7 +52,7 @@ pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
         Panel::bottom("active_session").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
-                    RichText::new(format!("Station player   /   {station}")).color(palette.accent),
+                    RichText::new(format!("Audio player   /   {station}")).color(palette.accent),
                 )
                 .on_hover_text(&id);
                 if ui.button("Stop session...").clicked() {
@@ -1046,7 +1046,7 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
         .default_size(300.0).min_size(260.0).max_size(400.0).frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             ui.heading("Recordings");
-            if ui.button("Reload Recordings").clicked() {
+            if ui.button("Refresh").clicked() {
                 model
                     .pending_commands
                     .push(crate::state::DesktopCommand::RefreshRecordings);
@@ -1080,16 +1080,9 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
                 }
                 for (id, state, segs, gaps) in ids {
                     let selected = model.selected_recording_id.as_deref() == Some(id.as_str());
-                    let label = format!("{id}\n{state}   /   {segs} segments   /   {gaps} gaps");
+                    let label = format!("{id}\n{state}    /    Segments  {segs}    /    Gaps  {gaps}");
                     if ui.selectable_label(selected, label).clicked() {
-                        model.selected_recording_id = Some(id.clone());
-                        model.active_session_id = model
-                            .playback_sessions
-                            .iter()
-                            .find(|session| session.recording_id == id && session.state != "closed")
-                            .map(|session| session.id.clone());
-                        model.range_start_us = None;
-                        model.range_end_us = None;
+                        model.select_recording(Some(id));
                     }
                 }
             });
@@ -1110,98 +1103,186 @@ fn render_radio_dvr(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPale
 }
 
 fn render_dvr_center(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Playback");
+    use crate::timeline::{TimelineSpanKind as Kind, timestamp};
     let Some(recording) = model.selected_recording().cloned() else {
-        ui.label(
-            RichText::new("Select a recording to inspect segments, gaps, and playback.")
-                .color(palette.text_muted),
-        );
+        ui.heading("Radio DVR");
+        ui.label("Select a recording to review its audio.");
         return;
     };
-
-    let active_play = model.active_playback().cloned();
-    let range = model.range_start_us.zip(model.range_end_us);
-    let scene = TimelineScene::from_recording(&recording, active_play.as_ref(), range);
-
+    let active = model.active_playback().cloned();
     ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("RADIO DVR").color(palette.accent).strong());
         ui.label(format!(
-            "Recording {} | state: {} | source: {} | retention: {:?} | {} sealed segments, {} gaps, {} holds",
-            recording.id,
-            recording.state,
-            recording.source_revision,
-            recording.retention,
-            recording.intervals.len(),
-            recording.gaps.len(),
-            recording.holds.len()
+            "{}   /   {:?} retention",
+            recording.state, recording.retention
         ));
+        if recording.state == "running"
+            && ui
+                .button(RichText::new("Stop recording...").color(palette.warn))
+                .clicked()
+        {
+            model.request_confirmation(PendingAction::StopRecording {
+                recording_id: recording.id.clone(),
+            });
+        }
+    });
+    ui.label(RichText::new(&recording.id).size(24.0).strong());
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!("Source   {}", recording.source_revision))
+                .color(palette.text_muted),
+        );
         if ui.small_button("Copy ID").clicked() {
             ui.ctx().copy_text(recording.id.clone());
-            model.status_banner = Some(format!("Copied recording ID {}.", recording.id));
+            model.status_banner = Some("Recording ID copied.".into());
         }
     });
-    ui.add_space(6.0);
-
-    if let Some(seek_us) = show_timeline(ui, &scene, palette) {
-        if active_play.is_some() {
-            model.seek_active_playback(seek_us);
-        } else {
-            model.status_banner = Some(format!(
-                "Selected {:.1}s on timeline; click Attach to open an isolated playback session.",
-                micros_to_secs(seek_us)
-            ));
-        }
-    }
-
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new("Legend:").strong());
-        ui.label(RichText::new("Sealed").color(palette.dvr_sealed));
-        ui.label(RichText::new("Held").color(palette.dvr_hold));
-        ui.label(RichText::new("Gap (unreadable)").color(palette.dvr_gap));
-        ui.label(RichText::new("Open Tail (not readable)").color(palette.dvr_open_tail));
-    });
-
-    ui.separator();
-    crate::theme::surface(palette).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        render_dvr_transport(
-            model,
-            ui,
-            palette,
-            &recording.id,
-            &recording.state,
-            active_play.is_some(),
-        );
-
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(if model.meter.active {
-                format!(
-                    "Audio levels   /   ({} Hz, {} ch, peak {}/1000, clipped {})",
-                    model.meter.sample_rate_hz,
-                    model.meter.channels,
-                    model.meter.peak_milli,
-                    model.meter.clipped_samples
-                )
-            } else {
-                "Audio levels   /   Idle".into()
-            })
-            .strong(),
-        );
+    ui.add_space(16.0);
+    render_preview(model, ui, palette, &recording);
+    if model.meter.active {
         show_pcm_meter(ui, model.meter, palette);
+    }
+    ui.add_space(12.0);
+    ui.collapsing("Playhead controls",|ui|{
+        ui.label("Manage independent review positions. These controls do not start or pause speaker audio.");
+        render_dvr_transport(model,ui,active.is_some());
+        render_dvr_sessions(model,ui,palette);
     });
-    render_dvr_sessions(model, ui, palette);
+    ui.add_space(14.0);
+    ui.label(RichText::new("Recording history").size(18.0).strong());
+    let mut spans = TimelineScene::from_recording(&recording, None, None).spans;
+    spans.sort_by_key(|s| s.start_us);
+
+    for span in spans {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            let available = matches!(span.kind, Kind::Sealed | Kind::Held);
+            if ui
+                .add_enabled(
+                    available,
+                    egui::Button::new(RichText::new(timestamp(span.start_us)).monospace()),
+                )
+                .clicked()
+            {
+                model.select_offset(span.start_us);
+            }
+            let (name, color) = match span.kind {
+                Kind::Sealed => ("Sealed audio".into(), palette.dvr_sealed),
+                Kind::Held => ("Held audio".into(), palette.dvr_hold),
+                Kind::Gap(cause) => (format!("Gap   /   {cause:?}"), palette.dvr_gap),
+                Kind::OpenTail => ("Recording in progress".into(), palette.dvr_open_tail),
+                Kind::Released => ("Audio removed".into(), palette.text_muted),
+            };
+            let (dot, _) = ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, color);
+            ui.label(name).on_hover_text(span.label);
+            if span.kind != Kind::OpenTail {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{:.2} s",
+                            micros_to_secs(span.end_us.saturating_sub(span.start_us))
+                        ))
+                        .color(palette.text_muted)
+                        .monospace(),
+                    );
+                });
+            }
+        });
+    }
 }
 
-fn render_dvr_transport(
+fn render_preview(
     model: &mut DesktopModel,
     ui: &mut Ui,
     palette: &DesktopPalette,
-    recording_id: &str,
-    recording_state: &str,
-    has_session: bool,
+    recording: &sigy_service::storage::dvr::Recording,
 ) {
+    use crate::timeline::{preview_end, timestamp};
+    if model.range_start_us.is_none() {
+        model.range_start_us = recording
+            .intervals
+            .iter()
+            .map(|i| i.decoded_start_us)
+            .filter(|&t| preview_end(recording, t, 1).is_some())
+            .min();
+    }
+    crate::theme::surface(palette).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Audio preview").size(18.0).strong());
+            ui.add_space(12.0);
+            for secs in [5, 15, 30] {
+                ui.selectable_value(&mut model.preview_seconds, secs, format!("{secs} s"));
+            }
+        });
+        ui.add_space(8.0);
+        let range = model.range_start_us.and_then(|start| {
+            preview_end(recording, start, model.preview_seconds).map(|end| (start, end))
+        });
+        let scene = TimelineScene::from_recording(recording, model.active_playback(), range);
+        if let Some(time) = show_timeline(ui, &scene, palette) {
+            model.select_offset(time);
+        }
+        ui.horizontal_wrapped(|ui| {
+            for (color, name) in [
+                (palette.dvr_sealed, "Sealed"),
+                (palette.dvr_hold, "Held"),
+                (palette.dvr_gap, "Gap"),
+                (palette.text_muted, "Removed"),
+                (palette.dvr_open_tail, "Open tail"),
+            ] {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, color);
+                ui.label(name);
+                ui.add_space(5.0);
+            }
+        });
+        ui.add_space(14.0);
+        if let Some((start_us, end_us)) = range {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .add_enabled(
+                        model.active_listen.is_none(),
+                        crate::theme::primary("Play excerpt...", palette),
+                    )
+                    .clicked()
+                {
+                    model.request_confirmation(PendingAction::PlayExcerpt {
+                        recording_id: recording.id.clone(),
+                        start_us,
+                        end_us,
+                    });
+                }
+                ui.label(
+                    RichText::new(format!(
+                        "{}  to  {}",
+                        timestamp(start_us),
+                        timestamp(end_us)
+                    ))
+                    .monospace()
+                    .size(16.0),
+                );
+            });
+            let hint = if model.active_listen.is_some() {
+                "Stop the current player to preview this selection."
+            } else if end_us - start_us < model.preview_seconds.saturating_mul(1_000_000) {
+                "Preview ends at the segment boundary. Choose a different start on the timeline."
+            } else {
+                "Choose a start on the timeline or select a segment below."
+            };
+            ui.label(RichText::new(hint).color(palette.text_muted));
+        } else {
+            ui.label("No audio at this position. Choose a sealed or held segment when available.");
+        }
+    });
+}
+fn render_dvr_transport(model: &mut DesktopModel, ui: &mut Ui, has_session: bool) {
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Attach Session").clicked() {
+        if ui
+            .add_enabled(!has_session, egui::Button::new("Attach at selection"))
+            .clicked()
+        {
             model.attach_selected_recording();
         }
         if ui
@@ -1234,21 +1315,12 @@ fn render_dvr_transport(
         {
             model.detach_active_playback();
         }
-        if recording_state == "running"
-            && ui
-                .button(RichText::new("Stop Recording...").color(palette.warn))
-                .clicked()
-        {
-            model.request_confirmation(PendingAction::StopRecording {
-                recording_id: recording_id.to_owned(),
-            });
-        }
     });
 }
 
 fn render_dvr_sessions(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.add_space(8.0);
-    ui.label(RichText::new("My Isolated Desktop Playback Sessions").strong());
+    ui.label(RichText::new("Review positions").strong());
     if model.playback_sessions.is_empty() {
         ui.label(
             RichText::new("No active playback sessions owned by this desktop client.")
@@ -1292,6 +1364,10 @@ mod tests {
             "/tmp/sigy-headless".into(),
             ThemeMode::Light,
         );
+        model
+            .recordings
+            .push(crate::timeline::fixture::sample_recording());
+        model.select_recording(Some("rec-1".into()));
         seed_reader_fixture(&mut model);
         seed_reader_diff_fixture(&mut model);
         seed_watch_fixture(&mut model);

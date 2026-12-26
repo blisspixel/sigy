@@ -11,10 +11,52 @@ use sigy_service::storage::dvr::{GapCause, Recording};
 
 use crate::theme::{DesktopPalette, f64_to_f32};
 
+fn available(r: &Recording, i: &sigy_service::storage::dvr::RecordingInterval) -> bool {
+    !i.released
+        && matches!(r.storage_state.as_str(), "reserved" | "retained")
+        && r.open_object_key.as_ref() != Some(&i.object_key)
+}
+
+/// End of a preview within one retained interval. Never skip over missing audio.
+#[must_use]
+pub fn preview_end(recording: &Recording, start: u64, seconds: u64) -> Option<u64> {
+    let interval = recording
+        .intervals
+        .iter()
+        .find(|i| i.decoded_start_us <= start && start < i.decoded_end_us)?;
+    if !available(recording, interval) {
+        return None;
+    }
+    let mut end = interval
+        .decoded_end_us
+        .min(start.saturating_add(seconds.saturating_mul(1_000_000)));
+    for gap in &recording.gaps {
+        if gap.end_us > start {
+            end = end.min(gap.start_us);
+        }
+    }
+    (start < end).then_some(end)
+}
+
+pub(crate) fn exact_timestamp(us: u64) -> String {
+    format!("{}{:03}", timestamp(us), us % 1000)
+}
+
+#[must_use]
+pub fn timestamp(us: u64) -> String {
+    format!(
+        "{:02}:{:02}.{:03}",
+        us / 60_000_000,
+        us / 1_000_000 % 60,
+        us / 1000 % 1000
+    )
+}
+
 /// Semantic span classification along a recording timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineSpanKind {
     Sealed,
+    Released,
     Held,
     Gap(GapCause),
     OpenTail,
@@ -77,7 +119,9 @@ impl TimelineScene {
                 hold.start_us < interval.decoded_end_us && hold.end_us > interval.decoded_start_us
             });
             spans.push(TimelineSpan {
-                kind: if held {
+                kind: if !available(recording, interval) {
+                    TimelineSpanKind::Released
+                } else if held {
                     TimelineSpanKind::Held
                 } else {
                     TimelineSpanKind::Sealed
@@ -91,7 +135,13 @@ impl TimelineScene {
                     interval.ordinal,
                     micros_to_secs(interval.decoded_start_us),
                     micros_to_secs(interval.decoded_end_us),
-                    if held { " [held]" } else { "" }
+                    if !available(recording, interval) {
+                        " [audio removed]"
+                    } else if held {
+                        " [held]"
+                    } else {
+                        ""
+                    }
                 ),
             });
         }
@@ -149,6 +199,15 @@ impl TimelineScene {
         let scaled = u64::from(quantize_millionths(clamped));
         let target_us = u64::try_from(u128::from(self.total_us) * u128::from(scaled) / 1_000_000)
             .unwrap_or(self.total_us);
+        if self.spans.iter().any(|s| {
+            matches!(
+                s.kind,
+                TimelineSpanKind::Gap(_) | TimelineSpanKind::Released
+            ) && s.start_us <= target_us
+                && target_us < s.end_us
+        }) {
+            return None;
+        }
         for span in &self.spans {
             match span.kind {
                 TimelineSpanKind::Sealed | TimelineSpanKind::Held => {
@@ -156,7 +215,9 @@ impl TimelineScene {
                         return Some(target_us);
                     }
                 }
-                TimelineSpanKind::Gap(_) | TimelineSpanKind::OpenTail => {}
+                TimelineSpanKind::Released
+                | TimelineSpanKind::Gap(_)
+                | TimelineSpanKind::OpenTail => {}
             }
         }
         None
@@ -167,6 +228,7 @@ impl TimelineScene {
 #[must_use]
 pub const fn span_badge(kind: TimelineSpanKind) -> &'static str {
     match kind {
+        TimelineSpanKind::Released => "[REMOVED]",
         TimelineSpanKind::Sealed => "[S]",
         TimelineSpanKind::Held => "[H]",
         TimelineSpanKind::Gap(_) => "[GAP]",
@@ -261,6 +323,7 @@ pub fn show_timeline(
         let rx1 = (track.min.x + end_f * track.width()).max(rx0 + 2.0);
         let range_rect =
             Rect::from_min_max(pos2(rx0, track.min.y - 4.0), pos2(rx1, track.max.y + 4.0));
+        painter.rect_filled(range_rect, 2.0, palette.accent.gamma_multiply(0.10));
         painter.rect_stroke(
             range_rect,
             2.0,
@@ -395,84 +458,43 @@ fn paint_segment(
     palette: &DesktopPalette,
 ) {
     let fill = match kind {
+        TimelineSpanKind::Released => palette.border,
         TimelineSpanKind::Sealed => palette.dvr_sealed,
         TimelineSpanKind::Held => palette.dvr_hold,
         TimelineSpanKind::Gap(_) => palette.dvr_gap,
         TimelineSpanKind::OpenTail => palette.dvr_open_tail,
     };
-    painter.rect_filled(seg_rect, 2.0, fill);
-    let step = 8.0_f32;
-    let mut x = seg_rect.min.x;
-    match kind {
-        TimelineSpanKind::Sealed => {}
-        TimelineSpanKind::Held => {
-            let stripe = Stroke::new(1.2, palette.canvas_bg);
-            while x < seg_rect.max.x {
-                let end_x = (x + 6.0).min(seg_rect.max.x);
-                painter.line_segment(
-                    [
-                        pos2(x, seg_rect.max.y - 1.0),
-                        pos2(end_x, seg_rect.min.y + 1.0),
-                    ],
-                    stripe,
-                );
-                x += step;
-            }
+    let name = match kind {
+        TimelineSpanKind::Released => "Removed",
+        TimelineSpanKind::Sealed => "Sealed",
+        TimelineSpanKind::Held => "Held",
+        TimelineSpanKind::Gap(_) => "Gap",
+        TimelineSpanKind::OpenTail => "Open",
+    };
+    let block = seg_rect.shrink2(egui::vec2(0.8, 0.0));
+    painter.rect_filled(
+        block,
+        3.0,
+        fill.gamma_multiply(if palette.high_contrast { 0.12 } else { 0.20 }),
+    );
+    let stripe = Stroke::new(2.0, fill);
+    let y = block.top() + 1.0;
+    if matches!(kind, TimelineSpanKind::Gap(_) | TimelineSpanKind::OpenTail) {
+        let mut x = block.left();
+        while x < block.right() {
+            painter.hline(x..=(x + 4.0).min(block.right()), y, stripe);
+            x += 8.0;
         }
-        TimelineSpanKind::Gap(_) => {
-            let cross = Stroke::new(1.2, palette.canvas_bg);
-            while x < seg_rect.max.x {
-                let end_x = (x + 6.0).min(seg_rect.max.x);
-                painter.line_segment(
-                    [
-                        pos2(x, seg_rect.min.y + 1.0),
-                        pos2(end_x, seg_rect.max.y - 1.0),
-                    ],
-                    cross,
-                );
-                painter.line_segment(
-                    [
-                        pos2(x, seg_rect.max.y - 1.0),
-                        pos2(end_x, seg_rect.min.y + 1.0),
-                    ],
-                    cross,
-                );
-                x += step;
-            }
-        }
-        TimelineSpanKind::OpenTail => {
-            let dash = Stroke::new(1.5, palette.canvas_bg);
-            while x < seg_rect.max.x {
-                let end_x = (x + 4.0).min(seg_rect.max.x);
-                painter.line_segment(
-                    [
-                        pos2(x, seg_rect.min.y + 1.0),
-                        pos2(end_x, seg_rect.min.y + 1.0),
-                    ],
-                    dash,
-                );
-                painter.line_segment(
-                    [
-                        pos2(x, seg_rect.max.y - 1.0),
-                        pos2(end_x, seg_rect.max.y - 1.0),
-                    ],
-                    dash,
-                );
-                x += step;
-            }
-        }
+    } else {
+        painter.hline(block.x_range(), y, stripe);
     }
-    if seg_rect.width() >= 28.0 {
-        let label_color = match kind {
-            TimelineSpanKind::OpenTail | TimelineSpanKind::Gap(_) => palette.canvas_bg,
-            TimelineSpanKind::Sealed | TimelineSpanKind::Held => palette.text_primary,
-        };
+    if block.width() >= 58.0 {
         painter.text(
-            seg_rect.center(),
+            block.center(),
             egui::Align2::CENTER_CENTER,
-            span_badge(kind),
-            egui::FontId::monospace(10.0),
-            label_color,
+            name,
+            egui::FontId::proportional(12.0),
+            palette.text_primary,
         );
     }
 }
@@ -511,77 +533,38 @@ pub fn micros_to_secs(micros: u64) -> f64 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use sigy_service::storage::dvr::{
-        RecordingGap, RecordingHold, RecordingInterval, RecordingProfile, Retention,
-    };
+#[path = "../tests/support/dvr.rs"]
+pub(crate) mod fixture;
 
-    fn sample_recording() -> Recording {
-        Recording {
-            id: "rec-1".into(),
-            source_revision: "src:v1".into(),
-            state: "running".into(),
-            object_key: "a".repeat(32),
-            duration_seconds: 120,
-            maximum_bytes: 1024 * 1024,
-            retention: Retention::Temporary,
-            storage_state: "retained".into(),
-            charged_bytes: 4096,
-            media_bytes: Some(2048),
-            sha256: Some("b".repeat(64)),
-            format: Some("wav".into()),
-            decoded_microseconds: Some(20_000_000),
-            end_reason: None,
-            processing_receipt: None,
-            failure_detail: None,
-            profile: RecordingProfile::Radio,
-            escrow_bytes: 0,
-            open_ceiling: 1024 * 1024,
-            open_object_key: Some("c".repeat(32)),
-            lease_renewals: 1,
-            intervals: vec![
-                RecordingInterval {
-                    ordinal: 0,
-                    decoded_start_us: 0,
-                    decoded_end_us: 10_000_000,
-                    byte_start: 0,
-                    byte_end: 1000,
-                    object_key: "d".repeat(32),
-                    sha256: "e".repeat(64),
-                    format: "wav".into(),
-                    released: false,
-                    ceiling_bytes: 1024 * 1024,
-                },
-                RecordingInterval {
-                    ordinal: 1,
-                    decoded_start_us: 15_000_000,
-                    decoded_end_us: 25_000_000,
-                    byte_start: 1000,
-                    byte_end: 2000,
-                    object_key: "f".repeat(32),
-                    sha256: "1".repeat(64),
-                    format: "wav".into(),
-                    released: false,
-                    ceiling_bytes: 1024 * 1024,
-                },
-            ],
-            gaps: vec![RecordingGap {
-                ordinal: 0,
-                cause: GapCause::Disconnect,
-                start_us: 10_000_000,
-                end_us: 15_000_000,
-            }],
-            holds: vec![RecordingHold {
-                ordinal: 0,
-                start_us: 15_000_000,
-                end_us: 25_000_000,
-                segments: vec![1],
-                gaps: Vec::new(),
-            }],
-        }
+#[cfg(test)]
+mod tests {
+    use super::fixture::sample_recording;
+
+    #[test]
+    fn excerpts_stay_inside_available_audio() {
+        let mut rec = sample_recording();
+        assert_eq!(timestamp(61_012_345), "01:01.012");
+        assert_eq!(preview_end(&rec, 1, 5), Some(5_000_001));
+        assert_eq!(preview_end(&rec, 1, 15), Some(10_000_000));
+        assert_eq!(preview_end(&rec, 10_000_000, 5), None);
+        assert_eq!(preview_end(&rec, 15_000_000, u64::MAX), Some(25_000_000));
+        assert_eq!(preview_end(&rec, 25_000_000, 15), None);
+        rec.intervals[1].released = true;
+        let scene = TimelineScene::from_recording(&rec, None, None);
+        assert_eq!(scene.spans[1].kind, TimelineSpanKind::Released);
+        assert_eq!(scene.seek_target_at(0.60), None);
+        assert_eq!(preview_end(&rec, 15_000_000, 5), None);
+        rec.gaps[0].start_us = 2;
+        assert_eq!(preview_end(&rec, 1, 15), Some(2));
+        assert_eq!(preview_end(&rec, 2, 15), None);
+        rec.open_object_key = Some(rec.intervals[0].object_key.clone());
+        assert_eq!(preview_end(&rec, 1, 15), None);
+        rec.open_object_key = None;
+        rec.storage_state = "deleted".into();
+        assert_eq!(preview_end(&rec, 1, 5), None);
     }
 
+    use super::*;
     #[test]
     fn timeline_seeks_inside_sealed_and_held_segments_and_refuses_gaps_and_open_tail() {
         let recording = sample_recording();

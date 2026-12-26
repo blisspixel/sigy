@@ -84,6 +84,11 @@ pub enum PendingAction {
         station_id: String,
         station_name: String,
     },
+    PlayExcerpt {
+        recording_id: String,
+        start_us: u64,
+        end_us: u64,
+    },
     StopListen {
         listen_id: String,
     },
@@ -117,8 +122,17 @@ impl PendingAction {
                     "Open a network stream for {station_name} and play on the system audio device."
                 )
             }
+            Self::PlayExcerpt {
+                recording_id,
+                start_us,
+                end_us,
+            } => format!(
+                "Play local audio from {recording_id} on the system device from {} to {}?",
+                crate::timeline::exact_timestamp(*start_us),
+                crate::timeline::exact_timestamp(*end_us)
+            ),
             Self::StopListen { listen_id } => {
-                format!("Stop active live listen session {listen_id}. Recordings stay untouched.")
+                format!("Stop active audio session {listen_id}. Recordings stay untouched.")
             }
             Self::StartRecording {
                 station_name,
@@ -241,6 +255,12 @@ pub enum DesktopCommand {
     StartLocalService,
     RefreshDirectory {
         request: RefreshRequest,
+    },
+    PlayExcerpt {
+        listen_id: String,
+        recording_id: String,
+        start_us: u64,
+        end_us: u64,
     },
     StartStationListen {
         station_id: String,
@@ -539,7 +559,7 @@ pub struct DesktopModel {
     pub active_session_id: Option<String>,
     pub pending_seek_us: Option<(String, u64)>,
     pub range_start_us: Option<u64>,
-    pub range_end_us: Option<u64>,
+    pub preview_seconds: u64,
     pub meter: MeterFrame,
     pub next_session_seq: u32,
 
@@ -623,7 +643,7 @@ impl DesktopModel {
             active_session_id: None,
             pending_seek_us: None,
             range_start_us: None,
-            range_end_us: None,
+            preview_seconds: 15,
             meter: MeterFrame::silent(0),
             next_session_seq: 1,
             reader: ReaderState::new(),
@@ -744,6 +764,29 @@ impl DesktopModel {
                         listen_id,
                         station_id,
                     });
+            }
+            PendingAction::PlayExcerpt {
+                recording_id,
+                start_us,
+                end_us,
+            } => {
+                if self.active_listen.is_some() || start_us >= end_us {
+                    return;
+                }
+                let listen_id = format!("{}-clip-{seq}", self.client_id);
+                self.active_listen = Some((
+                    listen_id.clone(),
+                    format!(
+                        "{recording_id}   /   {}",
+                        crate::timeline::timestamp(start_us)
+                    ),
+                ));
+                self.pending_commands.push(DesktopCommand::PlayExcerpt {
+                    listen_id,
+                    recording_id,
+                    start_us,
+                    end_us,
+                });
             }
             PendingAction::StopListen { listen_id } => {
                 self.pending_commands
@@ -916,7 +959,10 @@ impl DesktopModel {
 
     /// Record that the background queue did not accept `command`.
     pub fn note_unsent_command(&mut self, command: &DesktopCommand) {
-        if matches!(command, DesktopCommand::StartStationListen { .. }) {
+        if matches!(
+            command,
+            DesktopCommand::PlayExcerpt { .. } | DesktopCommand::StartStationListen { .. }
+        ) {
             self.active_listen = None;
         }
         match command {
@@ -1108,7 +1154,8 @@ impl DesktopModel {
     /// sighting into the Radio DVR workstation at the exact cited `start_us`.
     pub fn jump_to_dvr_citation(&mut self, recording_id: &str, start_us: u64) {
         self.tab = WorkspaceTab::RadioDvr;
-        self.selected_recording_id = Some(recording_id.to_owned());
+        self.select_recording(Some(recording_id.to_owned()));
+        self.range_start_us = Some(start_us);
         if let Some(existing) = self
             .playback_sessions
             .iter()
@@ -1125,7 +1172,6 @@ impl DesktopModel {
                 crate::timeline::micros_to_secs(start_us)
             ));
         } else {
-            self.pending_seek_us = Some((recording_id.to_owned(), start_us));
             self.attach_selected_recording();
             self.status_banner = Some(format!(
                 "Attaching desktop playback on {recording_id} to jump to {:.1}s.",
@@ -1238,6 +1284,7 @@ impl DesktopModel {
         let seq = self.next_session_seq;
         self.next_session_seq = self.next_session_seq.saturating_add(1);
         let session_id = format!("{}-s{seq}", self.client_id);
+        self.pending_seek_us = self.range_start_us.map(|start| (session_id.clone(), start));
         self.pending_commands.push(DesktopCommand::PlaybackAttach {
             session_id,
             recording_id,
@@ -1611,6 +1658,27 @@ impl DesktopModel {
         generation == self.station_load_generation
     }
 
+    pub fn select_recording(&mut self, id: Option<String>) {
+        self.active_session_id = self
+            .playback_sessions
+            .iter()
+            .find(|s| Some(&s.recording_id) == id.as_ref() && s.state != "closed")
+            .map(|s| s.id.clone());
+        self.selected_recording_id = id;
+        self.range_start_us = None;
+        self.pending_seek_us = None;
+    }
+
+    pub fn select_offset(&mut self, start: u64) {
+        self.range_start_us = Some(start);
+        if let Some((_, time)) = &mut self.pending_seek_us {
+            *time = start;
+        }
+        if self.active_playback().is_some() {
+            self.seek_active_playback(start);
+        }
+    }
+
     fn apply_recordings_loaded(&mut self, page: RecordingPage) {
         self.recordings = page.entries;
         if self
@@ -1621,7 +1689,7 @@ impl DesktopModel {
             self.selected_recording_id = None;
         }
         if self.selected_recording_id.is_none() {
-            self.selected_recording_id = self.recordings.first().map(|rec| rec.id.clone());
+            self.select_recording(self.recordings.first().map(|rec| rec.id.clone()));
         }
     }
 
@@ -1638,9 +1706,16 @@ impl DesktopModel {
             } else {
                 self.playback_sessions.push(view.clone());
             }
-            self.active_session_id = Some(view.id.clone());
-            if let Some((target_rec, seek_us)) = self.pending_seek_us.clone()
-                && target_rec == view.recording_id
+            if self
+                .selected_recording_id
+                .as_ref()
+                .is_none_or(|id| id == &view.recording_id)
+            {
+                self.active_session_id = Some(view.id.clone());
+            }
+            if let Some((target_session, seek_us)) = self.pending_seek_us.clone()
+                && target_session == view.id
+                && self.selected_recording_id.as_ref() == Some(&view.recording_id)
             {
                 self.pending_seek_us = None;
                 self.pending_commands.push(DesktopCommand::PlaybackSeek {
@@ -2178,6 +2253,47 @@ mod tests {
         model.note_unsent_command(&rejected[0]);
         assert!(!model.stations_loading());
         assert!(model.last_error.is_some());
+    }
+
+    #[test]
+    fn preview_selection_and_confirmation_are_independent_of_playhead() {
+        let mut model = DesktopModel::new("desktop".into(), "test".into(), ThemeMode::Light);
+        model.select_recording(Some("rec".into()));
+        model.select_offset(345);
+        assert_eq!(model.range_start_us, Some(345));
+        assert_eq!(model.take_commands(), Vec::<DesktopCommand>::new());
+        model.attach_selected_recording();
+        assert_eq!(model.pending_seek_us, Some(("desktop-s1".into(), 345)));
+        model.select_offset(789);
+        assert_eq!(model.pending_seek_us, Some(("desktop-s1".into(), 789)));
+        model.select_recording(Some("other".into()));
+        assert_eq!(model.pending_seek_us, None);
+        assert_eq!(model.range_start_us, None);
+        assert!(matches!(
+            model.take_commands().as_slice(),
+            [DesktopCommand::PlaybackAttach { .. }]
+        ));
+        let action = PendingAction::PlayExcerpt {
+            recording_id: "rec".into(),
+            start_us: 123,
+            end_us: 456,
+        };
+        assert!(
+            action
+                .summary("test")
+                .contains("00:00.000123 to 00:00.000456")
+        );
+        model.request_confirmation(action.clone());
+        model.cancel_confirmation();
+        assert_eq!(model.take_commands(), Vec::<DesktopCommand>::new());
+        model.request_confirmation(action.clone());
+        model.confirm_pending_action();
+        assert!(
+            matches!(model.take_commands().as_slice(),[DesktopCommand::PlayExcerpt{recording_id,start_us:123,end_us:456,..}] if recording_id=="rec")
+        );
+        model.request_confirmation(action);
+        model.confirm_pending_action();
+        assert_eq!(model.take_commands(), Vec::<DesktopCommand>::new());
     }
 
     #[test]

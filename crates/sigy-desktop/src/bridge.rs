@@ -134,48 +134,96 @@ struct LivePlayer {
     cancel: Option<tokio::process::ChildStdin>,
 }
 
+fn append_excerpt(
+    command: &mut tokio::process::Command,
+    recordings: &[sigy_service::storage::dvr::Recording],
+    id: &str,
+    start: u64,
+    end: u64,
+) -> std::result::Result<(), String> {
+    if !recordings.iter().any(|r| {
+        r.id == id
+            && start < end
+            && crate::timeline::preview_end(r, start, u64::MAX).is_some_and(|limit| end <= limit)
+    }) {
+        return Err(
+            "This excerpt is unavailable. Select audio within one retained segment in Radio DVR."
+                .into(),
+        );
+    }
+    command.args([
+        "file",
+        id,
+        "--seek-us",
+        &start.to_string(),
+        "--end-us",
+        &end.to_string(),
+    ]);
+    Ok(())
+}
+
 impl LivePlayer {
     async fn start(
         client: &SigyClient,
-        station: &str,
+        request: &DesktopCommand,
         id: &str,
-        revision: &str,
         busy: bool,
     ) -> std::result::Result<Self, String> {
         if busy {
-            return Err("Stop the current station before playing another.".into());
+            return Err("Stop the current audio before starting another player.".into());
         }
         let path = std::env::current_exe()
             .map_err(|e| e.to_string())?
             .with_file_name(if cfg!(windows) { "sigy.exe" } else { "sigy" });
         if !path.is_file() {
-            return Err("Install sigy beside sigy-desktop for live playback.".into());
+            return Err("Install sigy beside sigy-desktop for audio playback.".into());
         }
-        client
-            .register_station_source(station, revision, RedirectPolicy::Deny)
-            .await
-            .map_err(|e| e.to_string())?;
         let mut command = tokio::process::Command::new(path);
         #[cfg(windows)]
         command.creation_flags(0x0800_0000);
-        let mut child = command
+        command
             .arg("--data-dir")
             .arg(client.data_dir())
-            .args([
-                "listen",
-                "source",
-                id,
-                "--revision",
-                revision,
-                "--destination",
-                "system",
-                "--cancel-on-stdin",
-            ])
+            .arg("listen");
+        match request {
+            DesktopCommand::StartStationListen {
+                station_id,
+                source_revision,
+                ..
+            } => {
+                client
+                    .register_station_source(station_id, source_revision, RedirectPolicy::Deny)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                command.args(["source", id, "--revision", source_revision]);
+            }
+            DesktopCommand::PlayExcerpt {
+                recording_id,
+                start_us,
+                end_us,
+                ..
+            } => {
+                let page = client
+                    .show_recording(recording_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                append_excerpt(
+                    &mut command,
+                    &page.entries,
+                    recording_id,
+                    *start_us,
+                    *end_us,
+                )?;
+            }
+            _ => return Err("Invalid playback request.".into()),
+        }
+        let mut child = command
+            .args(["--destination", "system", "--cancel-on-stdin"])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|e| format!("Could not launch the station player: {e}"))?;
+            .map_err(|e| format!("Could not launch the audio player: {e}"))?;
         Ok(Self {
             id: id.into(),
             cancel: child.stdin.take(),
@@ -187,10 +235,10 @@ impl LivePlayer {
         let error = match self.child.wait().await {
             Ok(status) if status.success() || self.cancel.is_none() => None,
             Ok(_) => Some(
-                "Station playback failed. Check the stream, decoder and audio device in System."
+                "Playback failed. Check audio availability, FFmpeg and the system output device."
                     .into(),
             ),
-            Err(err) => Some(format!("Station player error: {err}")),
+            Err(err) => Some(format!("Audio player error: {err}")),
         };
         BackendEvent::ListenEnded {
             id: self.id.clone(),
@@ -302,27 +350,16 @@ async fn execute_command(
         | DesktopCommand::RefreshChanges => {
             execute_lifecycle_and_refresh_command(client, command, event_tx, notify).await;
         }
-        DesktopCommand::StartStationListen {
-            station_id,
-            listen_id,
-            source_revision,
-        } => {
-            match LivePlayer::start(
-                client,
-                &station_id,
-                &listen_id,
-                &source_revision,
-                player.is_some(),
-            )
-            .await
-            {
+        ref request @ (DesktopCommand::StartStationListen { ref listen_id, .. }
+        | DesktopCommand::PlayExcerpt { ref listen_id, .. }) => {
+            match LivePlayer::start(client, request, listen_id, player.is_some()).await {
                 Ok(active) => *player = Some(active),
                 Err(message) => {
                     emit(
                         event_tx,
                         notify,
                         BackendEvent::ListenEnded {
-                            id: listen_id,
+                            id: listen_id.clone(),
                             error: Some(message),
                         },
                     )
@@ -1222,6 +1259,36 @@ fn invoke_sibling_sigy(data_dir: &Path, args: &[&str]) -> std::result::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpt_arguments_require_the_same_retained_recording() -> std::result::Result<(), String> {
+        let mut cmd = tokio::process::Command::new("sigy");
+        let mut entries = [crate::timeline::fixture::sample_recording()];
+        for (id, start, end) in [
+            ("other", 0, 5),
+            ("rec-1", 5, 5),
+            ("rec-1", 4, 2),
+            ("rec-1", 0, 10_000_001),
+            ("rec-1", 12_000_000, 15_000_000),
+        ] {
+            assert!(append_excerpt(&mut cmd, &entries, id, start, end).is_err());
+        }
+        entries[0].intervals[0].released = true;
+        assert!(append_excerpt(&mut cmd, &entries, "rec-1", 0, 1).is_err());
+        append_excerpt(&mut cmd, &entries, "rec-1", 15_000_123, 25_000_000)?;
+        assert_eq!(
+            cmd.as_std().get_args().collect::<Vec<_>>(),
+            [
+                "file",
+                "rec-1",
+                "--seek-us",
+                "15000123",
+                "--end-us",
+                "25000000"
+            ]
+        );
+        Ok(())
+    }
 
     #[test]
     fn child_waiting_for_pipe_close() -> std::io::Result<()> {

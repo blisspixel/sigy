@@ -211,20 +211,37 @@ fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
     }
 
     ui.add_space(4.0);
-    let jump_target = render_cue_rows(&transcript, translation.as_ref(), ui, palette);
-    if let Some((rec_id, start_us)) = jump_target {
-        model.jump_to_dvr_citation(&rec_id, start_us);
+    render_cue_rows(model, &transcript, translation.as_ref(), ui, palette);
+}
+
+fn cue_actions(model: &mut DesktopModel, ui: &mut Ui, id: &str, start_us: u64, end_us: u64) {
+    if ui
+        .add_enabled(
+            model.active_listen.is_none() && start_us < end_us,
+            egui::Button::new("Play original...").small(),
+        )
+        .on_disabled_hover_text("Requires a positive duration and an idle player.")
+        .clicked()
+    {
+        model.request_confirmation(crate::state::PendingAction::PlayExcerpt {
+            recording_id: id.into(),
+            start_us,
+            end_us,
+        });
+    }
+    if ui.small_button("Jump to DVR").clicked() {
+        model.jump_to_dvr_citation(id, start_us);
     }
 }
 
 fn render_cue_rows(
+    model: &mut DesktopModel,
     transcript: &sigy_client::TranscriptCuePage,
     translation: Option<&sigy_client::TranslationPage>,
     ui: &mut Ui,
     palette: &DesktopPalette,
-) -> Option<(String, u64)> {
+) {
     let recording_id = &transcript.transcript.recording_id;
-    let mut jump_target: Option<(String, u64)> = None;
     if let Some(tr) = translation {
         for pair in &tr.pairs {
             crate::theme::surface(palette).show(ui, |ui| {
@@ -240,9 +257,7 @@ fn render_cue_rows(
                         .monospace()
                         .color(palette.text_muted),
                     );
-                    if ui.small_button("Jump to DVR").clicked() {
-                        jump_target = Some((recording_id.clone(), pair.start_us));
-                    }
+                    cue_actions(model, ui, recording_id, pair.start_us, pair.end_us);
                 });
                 ui.columns(2, |cols| {
                     cols[0].label(RichText::new("Original").strong().size(12.0));
@@ -279,15 +294,12 @@ fn render_cue_rows(
                         .monospace()
                         .color(palette.text_muted),
                     );
-                    if ui.small_button("Jump to DVR").clicked() {
-                        jump_target = Some((recording_id.clone(), cue.start_us));
-                    }
+                    cue_actions(model, ui, recording_id, cue.start_us, cue.end_us);
                 });
                 ui.label(&cue.script);
             });
         }
     }
-    jump_target
 }
 
 fn render_archive_results(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
