@@ -533,8 +533,9 @@ pub fn micros_to_secs(micros: u64) -> f64 {
 }
 
 #[cfg(test)]
-#[path = "../tests/support/dvr.rs"]
-pub(crate) mod fixture;
+pub(crate) mod fixture {
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/support/dvr.rs"));
+}
 
 #[cfg(test)]
 mod tests {
