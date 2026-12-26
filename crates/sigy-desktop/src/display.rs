@@ -36,6 +36,7 @@ pub struct Display {
     hold: bool,
     restore_fullscreen: Option<bool>,
     elapsed: f64,
+    last_frame: Option<f64>,
     events: VecDeque<(i64, ServiceEventKind)>,
 }
 
@@ -57,6 +58,7 @@ impl Display {
 
     /// Switch the wall on or restore the window state that preceded it.
     pub fn toggle(&mut self, ctx: &egui::Context) {
+        self.last_frame = None;
         let fullscreen = if let Some(previous) = self.restore_fullscreen.take() {
             self.demo = false;
             previous
@@ -92,19 +94,60 @@ impl Display {
         self.events.clear();
     }
 
-    fn controls(&mut self, ctx: &egui::Context) {
+    fn advance(&mut self, now: f64) {
+        if let Some(last) = self.last_frame.replace(now)
+            && !self.hold
+        {
+            self.elapsed += (now - last).max(0.0);
+        }
+    }
+
+    fn step(&mut self, count: usize, forward: bool) {
+        if count == 0 {
+            return;
+        }
+        let current = selection(self.elapsed, count).0;
+        let next = if forward {
+            (current + 1) % count
+        } else if current == 0 {
+            count - 1
+        } else {
+            current - 1
+        };
+        self.elapsed = f64::from(u32::try_from(next).unwrap_or(0)) * 8.0;
+    }
+
+    fn controls(&mut self, ctx: &egui::Context, count: usize) {
         ctx.input(|i| {
+            self.advance(i.time);
             if i.key_pressed(egui::Key::Space) {
                 self.hold = !self.hold;
             }
             if i.key_pressed(egui::Key::M) {
                 self.globe = !self.globe;
             }
-            if !self.hold {
-                self.elapsed += f64::from(i.stable_dt.min(0.2));
+            if i.key_pressed(egui::Key::ArrowLeft) {
+                self.step(count, false);
+            }
+            if i.key_pressed(egui::Key::ArrowRight) {
+                self.step(count, true);
             }
         });
-        ctx.request_repaint_after(Duration::from_millis(if self.hold { 1000 } else { 66 }));
+        ctx.request_repaint_after(Duration::from_millis(if self.hold || count == 0 {
+            1000
+        } else {
+            33
+        }));
+    }
+
+    /// Set the initial time and projection for deterministic native captures.
+    #[must_use]
+    pub fn simulation_frame(elapsed: Duration, globe: bool) -> Self {
+        Self {
+            elapsed: elapsed.as_secs_f64(),
+            globe,
+            ..Self::simulation()
+        }
     }
 }
 
@@ -236,7 +279,7 @@ fn header(p: &Painter, r: Rect, model: &DesktopModel, s: f32) {
     p.hline(r.x_range(), r.bottom(), (1.0, AMBER.gamma_multiply(0.42)));
 }
 
-fn chart(painter: &Painter, viewport: GlobeViewport, solar: Option<SolarPosition>) {
+fn chart(painter: &Painter, viewport: GlobeViewport, solar: Option<SolarPosition>, minute: i64) {
     let top_left = viewport.flat_pos(-1.0, 1.0);
     let bottom_right = viewport.flat_pos(1.0, -1.0);
     let bounds = Rect::from_min_max(top_left, bottom_right);
@@ -269,8 +312,42 @@ fn chart(painter: &Painter, viewport: GlobeViewport, solar: Option<SolarPosition
         painter.line_segment([c, c + vec2(d.x.signum() * 18.0, 0.0)], (2.0, AMBER));
         painter.line_segment([c, c + vec2(0.0, d.y.signum() * 18.0)], (2.0, AMBER));
     }
-    let mut mesh = egui::Mesh::default();
     let scale = painter.ctx().pixels_per_point();
+    let key = egui::Id::unique("wall_land");
+    let geometry = (bounds, minute, scale.to_bits());
+    let cached = painter.ctx().data(|data| data.get_temp::<LandCache>(key));
+    let mesh = if let Some(cache) = cached.filter(|cache| cache.geometry == geometry) {
+        cache.mesh
+    } else {
+        let mesh = std::sync::Arc::new(land_mesh(viewport, bounds, scale, solar));
+        painter.ctx().data_mut(|data| {
+            data.insert_temp(
+                key,
+                LandCache {
+                    geometry,
+                    mesh: mesh.clone(),
+                },
+            )
+        });
+        mesh
+    };
+    painter.add(egui::Shape::Mesh(mesh));
+    outlines(painter, viewport, 0.53);
+}
+
+#[derive(Clone)]
+struct LandCache {
+    geometry: (Rect, i64, u32),
+    mesh: std::sync::Arc<egui::Mesh>,
+}
+
+fn land_mesh(
+    viewport: GlobeViewport,
+    bounds: Rect,
+    scale: f32,
+    solar: Option<SolarPosition>,
+) -> egui::Mesh {
+    let mut mesh = egui::Mesh::default();
     let size = ((bounds.width() / 360.0).min(bounds.height() / 180.0) * 0.62 * scale)
         .round()
         .max(1.0)
@@ -290,7 +367,10 @@ fn chart(painter: &Painter, viewport: GlobeViewport, solar: Option<SolarPosition
             tone,
         );
     }
-    painter.add(egui::Shape::mesh(mesh));
+    mesh
+}
+
+fn outlines(painter: &Painter, viewport: GlobeViewport, alpha: f32) {
     for coast in globe::coastlines() {
         for edge in coast.windows(2) {
             if (edge[0].lon() - edge[1].lon()).abs() > 180.0 {
@@ -302,7 +382,7 @@ fn chart(painter: &Painter, viewport: GlobeViewport, solar: Option<SolarPosition
             };
             painter.line_segment(
                 [projected(edge[0]), projected(edge[1])],
-                (0.85, AMBER.gamma_multiply(0.53)),
+                (0.85, AMBER.gamma_multiply(alpha)),
             );
         }
     }
@@ -516,6 +596,122 @@ fn event_column(model: &DesktopModel, index: usize, label: &impl Fn(f32, f32, &s
     }
 }
 
+fn locator(
+    painter: &Painter,
+    bounds: Rect,
+    camera: GlobeCamera,
+    pins: &[MapStationPin],
+    scale: f32,
+) {
+    let viewport = GlobeViewport::new(bounds);
+    painter.rect_stroke(
+        bounds,
+        3.0,
+        (1.0, AMBER.gamma_multiply(0.44)),
+        egui::StrokeKind::Inside,
+    );
+    // The overview shows the entire page including stations behind the horizon.
+    outlines(painter, viewport, 0.55);
+    let center = viewport.flat_pos(camera.center_lon / 180.0, camera.center_lat / 90.0);
+    painter.hline(bounds.x_range(), center.y, (1.0, ICE.gamma_multiply(0.45)));
+    painter.vline(center.x, bounds.y_range(), (1.0, ICE.gamma_multiply(0.45)));
+    for pin in pins {
+        let pos = viewport.flat_pos(pin.lon / 180.0, pin.lat / 90.0);
+        painter.circle_filled(pos, 2.5 * scale, if pin.selected { ICE } else { AMBER });
+        if pin.selected {
+            painter.circle_stroke(pos, 6.0 * scale, (1.0, ICE));
+        }
+    }
+    painter.circle_stroke(center, 4.0 * scale, (1.0, WHITE));
+}
+
+fn orbital_instruments(
+    painter: &Painter,
+    view: GlobeViewport,
+    camera: GlobeCamera,
+    pins: &[MapStationPin],
+    index: usize,
+    scale: f32,
+) {
+    let width = 225.0 * scale;
+    if view.center.x - view.radius - view.rect.left() < width + 50.0 * scale || pins.is_empty() {
+        return;
+    }
+    let offset = vec2(8.0 * scale, -108.0 * scale);
+    let left = view.rect.left_center() + offset;
+    let right = view.rect.right_center() + offset - vec2(width + 16.0 * scale, 0.0);
+    let font = FontId::monospace(14.0 * scale);
+    painter.text(
+        left,
+        Align2::LEFT_TOP,
+        "01   /   LOCATOR",
+        font.clone(),
+        AMBER,
+    );
+    let bounds = Rect::from_min_size(left + vec2(0.0, 32.0 * scale), vec2(width, width * 0.52));
+    locator(painter, bounds, camera, pins, scale);
+    painter.text(
+        bounds.left_bottom() + vec2(0.0, 17.0 * scale),
+        Align2::LEFT_TOP,
+        format!(
+            "VIEW   {:+06.2}   {:+07.2}",
+            camera.center_lat, camera.center_lon
+        ),
+        font.clone(),
+        MUTED,
+    );
+    painter.text(
+        right,
+        Align2::LEFT_TOP,
+        "02   /   SEQUENCE",
+        font.clone(),
+        AMBER,
+    );
+    let axis = right + vec2(6.0 * scale, 46.0 * scale);
+    let count = pins.len().min(5);
+    for row in 0..count {
+        let pos = axis
+            + vec2(
+                0.0,
+                f32::from(u8::try_from(row).unwrap_or(0)) * 35.0 * scale,
+            );
+        if row + 1 < count {
+            painter.vline(
+                pos.x,
+                pos.y..=pos.y + 35.0 * scale,
+                (1.0, AMBER.gamma_multiply(0.55)),
+            );
+        }
+        let pin = &pins[(index + row) % pins.len()];
+        let color = if row == 0 {
+            ICE
+        } else if row == 1 {
+            WHITE
+        } else {
+            MUTED
+        };
+        painter.circle_filled(pos, 4.0 * scale, color);
+        if row == 0 {
+            painter.circle_stroke(pos, 8.0 * scale, (1.0, color));
+        }
+        let name = pin
+            .name
+            .chars()
+            .filter(|ch| !ch.is_control())
+            .take(18)
+            .collect::<String>();
+        painter
+            .with_clip_rect(Rect::from_min_size(right, vec2(width, 235.0 * scale)))
+            .text(
+                pos + vec2(20.0 * scale, 0.0),
+                Align2::LEFT_CENTER,
+                name,
+                FontId::monospace(17.0 * scale),
+                color,
+            );
+    }
+}
+
 fn draw_world(
     painter: &Painter,
     viewport: GlobeViewport,
@@ -533,7 +729,12 @@ fn draw_world(
         ..Default::default()
     };
     if camera.flat_map {
-        chart(painter, viewport, solar);
+        chart(
+            painter,
+            viewport,
+            solar,
+            model.utc_unix_seconds.div_euclid(60),
+        );
     } else {
         if let Some(pin) = pins.get(index) {
             let (previous, pin, t) = if model.display.demo {
@@ -572,6 +773,7 @@ fn draw_world(
             );
         }
         globe::paint_orthographic_globe(painter, viewport, camera, solar, &palette);
+        orbital_instruments(painter, viewport, camera, pins, index, s);
     }
     let projected = globe::project_pins(viewport, camera, pins);
     if model.display.demo {
@@ -586,7 +788,7 @@ pub(crate) fn show(model: &mut DesktopModel, ui: &mut Ui) {
         model.display.toggle(&ctx);
         return;
     }
-    model.display.controls(&ctx);
+
     let area = ui.max_rect();
     let scale = (area.width() / 1200.0)
         .min(area.height() / 700.0)
@@ -599,6 +801,7 @@ pub(crate) fn show(model: &mut DesktopModel, ui: &mut Ui) {
     } else {
         model.map_pins()
     };
+    model.display.controls(&ctx, pins.len());
     let (index, phase) = selection(model.display.elapsed, pins.len());
     for (i, pin) in pins.iter_mut().enumerate() {
         pin.selected = i == index;
@@ -651,10 +854,10 @@ pub(crate) fn show(model: &mut DesktopModel, ui: &mut Ui) {
         index,
         scale,
     );
-    controls(ui, model, content, scale);
+    controls(ui, model, content, scale, pins.len());
 }
 
-fn controls(ui: &Ui, model: &mut DesktopModel, r: Rect, s: f32) {
+fn controls(ui: &Ui, model: &mut DesktopModel, r: Rect, s: f32, count: usize) {
     let ctx = ui.ctx().clone();
     let p = ui.painter();
     let mut x = r.left();
@@ -676,6 +879,8 @@ fn controls(ui: &Ui, model: &mut DesktopModel, r: Rect, s: f32) {
                 "SPACE   Hold"
             },
         ),
+        (3, "Left   Prev"),
+        (4, "Right   Next"),
     ] {
         let bounds = Rect::from_min_size(pos2(x, r.bottom() - 34.0 * s), vec2(149.0 * s, 34.0 * s));
         let response = ui.interact(bounds, ui.scope_id().with(id), egui::Sense::click());
@@ -690,7 +895,8 @@ fn controls(ui: &Ui, model: &mut DesktopModel, r: Rect, s: f32) {
             match id {
                 0 => model.display.toggle(&ctx),
                 1 => model.display.globe = !model.display.globe,
-                _ => model.display.hold = !model.display.hold,
+                2 => model.display.hold = !model.display.hold,
+                _ => model.display.step(count, id == 4),
             }
         }
         x += bounds.width();
@@ -711,6 +917,25 @@ fn controls(ui: &Ui, model: &mut DesktopModel, r: Rect, s: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn timing_uses_elapsed_seconds_independent_of_redraws() {
+        let mut tour = Display::simulation();
+        for time in [1.0, 1.016, 1.3, 1.3, 5.0] {
+            tour.advance(time);
+        }
+        assert_eq!(selection(tour.elapsed, 12).0, 11);
+        tour.hold = true;
+        tour.advance(500.0);
+        tour.step(12, true);
+        assert_eq!(selection(tour.elapsed, 12).0, 0);
+        tour.step(12, false);
+        tour.hold = false;
+        tour.advance(501.0);
+        assert_eq!(selection(tour.elapsed, 12), (11, 0.125));
+        tour.step(0, true);
+        assert_eq!(selection(tour.elapsed, 12).0, 11);
+    }
+
     #[test]
     fn display_renders_both_projections_without_dispatch() {
         let mut model = DesktopModel::new("test".into(), "example".into(), ThemeMode::System);

@@ -270,6 +270,7 @@ fn run_capture() -> TestResult<String> {
                     model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
                     model
                 }),
+                orbit: file == "desktop-orbit.png",
                 inner: app,
                 started_at: Instant::now(),
                 ready_frames: 0,
@@ -304,6 +305,7 @@ fn run_capture() -> TestResult<String> {
 
 struct ScreenshotApp {
     preview: Option<sigy_desktop::state::DesktopModel>,
+    orbit: bool,
     inner: DesktopApp,
     started_at: Instant,
     ready_frames: u32,
@@ -325,6 +327,12 @@ impl eframe::App for ScreenshotApp {
                     .as_ref()
                     .is_some_and(|p| p.entries.len() >= 7);
             if connected && loaded {
+                if model.display.enabled() {
+                    model.display = sigy_desktop::display::Display::simulation_frame(
+                        Duration::from_secs(84),
+                        self.orbit,
+                    );
+                }
                 model.tab = WorkspaceTab::WorldDesk;
                 model.utc_unix_seconds = FIXED_CLOCK_UTC_S;
                 model.camera.flat_map = false;

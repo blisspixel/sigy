@@ -36,7 +36,7 @@ Offline production render at 100 by 32 cells. The service is connected, one synt
 
 ![Sigy native desktop workstation showing the World Listening Desk globe, station search and the selected station](docs/images/desktop-dark.png)
 
-[Open the full-screen world display](docs/usage.md#world-display) with `F10`. Try `sigy-desktop --demo` for the standalone, synthetic relay simulation shown below.
+[Open the full-screen world display](docs/usage.md#world-display) with `F10`. Try `sigy-desktop --demo` for the standalone, synthetic relay simulation shown below. Press `M` for the [orbital view](docs/images/desktop-orbit.png), Space to hold and the arrow keys to step through the route.
 
 ![World display in simulation mode with an animated relay route and event history](docs/images/desktop-display.png)
 

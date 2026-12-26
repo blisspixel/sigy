@@ -6,7 +6,7 @@
 
 Source-only development checkpoint. No binaries, models or stage exit.
 
-- F10 opens a full-screen map and station tour with service events. A separate `--demo` simulation animates fictional routes offline.
+- F10 opens a full-screen map and station tour with service events. The globe adds a locator, a stop sequence and arrow-key navigation. A separate `--demo` simulation animates fictional routes offline.
 - Remember local appearance choices across launches. Command-line overrides stay temporary unless explicitly saved.
 - System appearance defaults to Graphite. Choose Carmine, Sienna or Grove for alternate map and interface palettes.
 - Home now guides local setup. The workspace rail, mapped station list and keyboard browsing keep selection separate from playback.
