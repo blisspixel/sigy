@@ -582,3 +582,385 @@ async fn remote_mtls_client_matches_local_ipc_snapshot_and_worker_queries() -> T
     timeout(Duration::from_secs(5), task).await???;
     Ok(())
 }
+
+// Keep these journeys on the public SDK, including tags and lookup errors.
+#[tokio::test]
+async fn news_directory_keeps_identity_across_clients_and_rejects_missing_evidence() -> TestResult {
+    let temp = tempfile::tempdir()?;
+    let service = RunningService::start(temp.path()).await?;
+    let writer = SigyClient::for_role(temp.path(), ClientRole::Cli)?;
+    let reader = SigyClient::for_role(temp.path(), ClientRole::Desktop)?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let outlet = "local-wire";
+    let source = local_wire(outlet, origin);
+    let coverage = source.coverage.clone();
+    assert_eq!(reader.news_list_sources().await?.sources.len(), 0);
+    writer.news_add_source(source).await?;
+    let registered = reader
+        .news_show_source(outlet)
+        .await?
+        .selected_source
+        .ok_or("missing source")?;
+    assert_eq!(registered.coverage, coverage);
+    assert_eq!(registered.id, outlet);
+    assert_eq!(reader.news_list_sources().await?.sources.len(), 1);
+    assert_eq!(
+        reader.news_list_items(Some(outlet), 10).await?.items.len(),
+        0
+    );
+    assert!(
+        timeout(Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+
+    let server = tokio::spawn(serve_news(listener));
+    writer.news_refresh(outlet, false).await?;
+    timeout(Duration::from_secs(10), server).await???;
+    let item = timeout(Duration::from_secs(10), async {
+        loop {
+            if let Some(item) = reader.news_list_items(Some(outlet), 10).await?.items.pop() {
+                return Ok::<_, Error>(item);
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await??;
+    assert_eq!(item.source_id, outlet);
+    assert!(item.latest);
+    assert_eq!(item.title.as_deref(), Some("Paris transit bulletin"));
+    let revision = Some(item.revision);
+    let selected = reader.news_show_item(outlet, &item.id, revision).await?;
+    assert_eq!(selected.selected_item.as_ref(), Some(&item));
+    assert_eq!(
+        reader.news_match_passages("transit", 10).await?.items.len(),
+        1
+    );
+    writer.news_geotag_item(outlet, &item.id, revision).await?;
+    let places = reader
+        .news_list_geo_inferences(outlet, &item.id, revision)
+        .await?;
+    assert!(
+        places
+            .geo_inferences
+            .iter()
+            .any(|p| p.country_code == "FR" && p.item_revision == item.revision)
+    );
+    let report = reader
+        .news_corroborate("transit", None, Some("FR"), 24)
+        .await?
+        .corroboration
+        .ok_or("missing comparison")?;
+    assert_eq!(report.country_filter.as_deref(), Some("FR"));
+    assert_eq!(report.station_count, 0);
+    assert!(
+        writer
+            .news_translate_item(outlet, &item.id, revision, "absent", "fr")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        reader
+            .news_list_translations(outlet, &item.id, revision)
+            .await?
+            .translations
+            .len(),
+        0
+    );
+    verify_missing_finding(&writer, &reader, &item).await?;
+    service.stop().await
+}
+
+fn local_wire(outlet: &str, origin: String) -> sigy_client::NewsSourceSpec {
+    use sigy_client::{NewsCoverageArea, NewsGeoOrigin, NewsMode, NewsSourceSpec};
+    let coverage = NewsCoverageArea {
+        country_code: "FR".into(),
+        city: Some("Paris".into()),
+        lat_e5: Some(4_885_660),
+        lon_e5: Some(235_220),
+        radius_km: Some(20),
+        geo_origin: NewsGeoOrigin::SourceDeclared,
+    };
+    NewsSourceSpec {
+        id: outlet.into(),
+        name: "Local wire".into(),
+        mode: NewsMode::Feed,
+        feed_url: Some(format!("{origin}/feed.xml")),
+        origin,
+        language_hint: Some("en".into()),
+        network: NetworkScope::PinnedAddress {
+            address: [127, 0, 0, 1].into(),
+        },
+        redirects: RedirectPolicy::SameOrigin,
+        poll_floor_ms: sigy_service::news::DEFAULT_POLL_FLOOR_MS,
+        coverage,
+        scrape: None,
+    }
+}
+
+async fn serve_news(listener: tokio::net::TcpListener) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (path, mime, body) in [
+        ("/robots.txt", "text/plain", "User-agent: *\nAllow: /\n"),
+        (
+            "/feed.xml",
+            "application/rss+xml",
+            r#"<rss version="2.0"><channel>
+        <title>Local wire</title><item><guid>update-1</guid>
+        <title>Paris transit bulletin</title>
+        <description>Paris transit service resumes in France.</description>
+        </item></channel></rss>"#,
+        ),
+    ] {
+        let (mut stream, _) = listener.accept().await?;
+        let mut header = Vec::new();
+        while !header.ends_with(b"\r\n\r\n") && header.len() < 8192 {
+            header.push(stream.read_u8().await?);
+        }
+        assert!(header.starts_with(format!("GET {path} ").as_bytes()));
+        stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
+        stream.shutdown().await?;
+    }
+    Ok(())
+}
+
+async fn verify_missing_finding(
+    writer: &SigyClient,
+    reader: &SigyClient,
+    item: &sigy_client::NewsItemView,
+) -> TestResult {
+    let spec = sigy_client::NewsFindingSpec {
+        monitor_id: "missing".into(),
+        finding_id: "unsupported".into(),
+        source_id: item.source_id.clone(),
+        item_id: item.id.clone(),
+        item_revision: item.revision,
+        translation_target: None,
+        translation_revision: None,
+        matched_term: "transit".into(),
+    };
+    assert!(writer.news_publish_finding(spec).await.is_err());
+    assert!(
+        reader
+            .news_show_finding("missing", "unsupported")
+            .await
+            .is_err()
+    );
+    assert_eq!(reader.news_list_findings(None, 20).await?.findings.len(), 0);
+    assert!(!reader.anomaly_status().await?.status.enabled);
+    assert!(
+        writer
+            .anomaly_evaluate(vec!["transit".into()])
+            .await
+            .is_err()
+    );
+    assert!(writer.anomaly_set_enabled(true).await?.status.enabled);
+    assert!(reader.anomaly_status().await?.status.enabled);
+    assert!(
+        writer
+            .anomaly_evaluate_place("Paris", vec!["transit".into()], 1)
+            .await
+            .is_err()
+    );
+    let evaluation = writer
+        .anomaly_evaluate_place("Paris", vec!["transit".into()], 5)
+        .await?;
+    assert_eq!(evaluation.signals.len(), 0);
+    assert!(!writer.anomaly_set_enabled(false).await?.status.enabled);
+    Ok(())
+}
+
+#[tokio::test]
+async fn receive_only_views_preserve_unknown_airtime_and_calibration() -> TestResult {
+    use sigy_client::{MusicAirplayWindowSpec, MusicObservationInput, MusicProvenance};
+    let temp = tempfile::tempdir()?;
+    let service = RunningService::start(temp.path()).await?;
+    let client = SigyClient::for_role(temp.path(), ClientRole::Desktop)?;
+    let observation = MusicObservationInput {
+        id: "play-1".into(),
+        recording_id: None,
+        source_revision: None,
+        start_ms: 10_000,
+        duration_seconds: 120,
+        title: "夜の駅".into(),
+        artist: "東京".into(),
+        script_language: Some("ja".into()),
+        fingerprint_sha256: None,
+        provenance: MusicProvenance::Manual,
+        category: None,
+        confidence_milli: None,
+    };
+    let first = client.music_record_observation(observation.clone()).await?;
+    let replay = client.music_record_observation(observation).await?;
+    assert_eq!(first.observations, replay.observations);
+    let saved = client.music_list_observations(None, 10).await?.observations;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].title, "夜の駅");
+    assert_eq!(saved[0].confidence_milli, None);
+    let spec = MusicAirplayWindowSpec {
+        week_start_ms: 0,
+        week_end_ms: 604_800_000,
+        total_sampled_seconds: 600,
+        observed_music_seconds: 120,
+        unknown_airtime_seconds: 300,
+        panel_source_count: 1,
+        stable_panel: true,
+    };
+    let report = client
+        .music_weekly_report(spec)
+        .await?
+        .weekly_report
+        .ok_or("missing weekly report")?;
+    assert_eq!(report.raw_observation_count, 1);
+    assert_eq!(report.unknown_share_bps, 5000);
+    assert_eq!(report.rankings[0].share_of_sampled_bps, 2000);
+    verify_signal_views(&client).await?;
+    service.stop().await
+}
+
+async fn verify_signal_views(client: &SigyClient) -> TestResult {
+    use sigy_client::{
+        CalibrationState, NumericSampleFormat, ReceiveMode, RfiVerdict, SignalArtifactKind,
+        SignalArtifactSpec, SignalCadenceSample,
+    };
+    let calibration = CalibrationState::UncalibratedRelative;
+    let artifact = SignalArtifactSpec {
+        id: "local-sample".into(),
+        receive_mode: ReceiveMode::ReceiveOnly,
+        kind: SignalArtifactKind::IqSamples,
+        sample_format: NumericSampleFormat::Cf32Le,
+        sample_rate_hz: None,
+        center_freq_hz: Some(1_420_405_752),
+        bandwidth_hz: None,
+        duration_ms: 5000,
+        dropped_samples: 0,
+        calibration: calibration.clone(),
+        provenance_source: "synthetic fixture".into(),
+        license: "CC0".into(),
+        payload_sha256: "a".repeat(64),
+        byte_len: 8192,
+        epochs: Vec::new(),
+    };
+    assert_ne!(client.signal_list_bands().await?.band_profiles.len(), 0);
+    let saved = client.signal_register_artifact(artifact).await?.artifacts;
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0].receive_only);
+    assert!(!saved[0].metadata_complete);
+    assert_eq!(client.signal_list_artifacts(10).await?.artifacts, saved);
+    assert_eq!(
+        client.signal_show_artifact("local-sample").await?.artifacts,
+        saved
+    );
+    let frame = client
+        .signal_inspect_lora_frame("4004030201000700aabbccdd")
+        .await?
+        .lora_frame
+        .ok_or("missing frame")?;
+    assert_eq!(frame.fcnt, Some(7));
+    let image = client
+        .signal_render_waterfall(
+            1_420_000_000,
+            1_420_500_000,
+            calibration,
+            vec![vec![1, 2], vec![3, 4]],
+        )
+        .await?
+        .waterfall
+        .ok_or("missing waterfall")?;
+    assert_eq!(image.units_label, "relative_counts");
+    assert_eq!(image.rows.len(), 2);
+    let on = SignalCadenceSample {
+        label: "on".into(),
+        center_freq_hz: 982_002_000,
+        drift_hz_per_s_milli: -90,
+        relative_power_milli_db: -84_000,
+        noise_floor_milli_db: -100_000,
+        duration_ms: 1_800_000,
+    };
+    let off = SignalCadenceSample {
+        label: "off".into(),
+        relative_power_milli_db: -90_000,
+        ..on.clone()
+    };
+    let check = client
+        .signal_rfi_check(on, off)
+        .await?
+        .rfi_check
+        .ok_or("missing comparison")?;
+    assert_eq!(check.verdict, RfiVerdict::LikelyTerrestrialRfi);
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_catalog_reads_and_missing_capture_targets_leave_no_sessions() -> TestResult {
+    use sigy_client::{CryptoOperation, RefreshRequest, Retention, WorkbenchOperation};
+    let temp = tempfile::tempdir()?;
+    let service = RunningService::start(temp.path()).await?;
+    let client = SigyClient::for_role(temp.path(), ClientRole::Desktop)?;
+    let lessons = client.workbench_lessons().await?;
+    assert_ne!(lessons.lessons.len(), 0);
+    assert_eq!(
+        client
+            .workbench_request(WorkbenchOperation::ListLessons {})
+            .await?
+            .lessons,
+        lessons.lessons
+    );
+    let profiles = client.crypto_profiles().await?;
+    assert_ne!(profiles.profiles.len(), 0);
+    assert_eq!(profiles.keys.len(), 0);
+    assert_eq!(
+        client
+            .crypto_request(CryptoOperation::ListProfiles {})
+            .await?
+            .profiles,
+        profiles.profiles
+    );
+    assert!(client.set_budget("invalid scope", "-1").await.is_err());
+    let station = "00000000-0000-0000-0000-000000000001";
+    assert!(
+        client
+            .register_station_source(station, "missing:v1", RedirectPolicy::default())
+            .await
+            .is_err()
+    );
+    let invalid = RefreshRequest {
+        filter: StationFilter::default(),
+        limit: 0,
+        offset: 0,
+        mirror: Some("http://127.0.0.1:1".into()),
+        network: NetworkScope::PinnedAddress {
+            address: [127, 0, 0, 1].into(),
+        },
+    };
+    assert!(client.refresh_directory("invalid", invalid).await.is_err());
+    assert!(client.refresh_directory_status("invalid").await.is_err());
+    assert!(
+        client
+            .start_listen("listen-missing", "missing:v1")
+            .await
+            .is_err()
+    );
+    assert!(client.listen_status("listen-missing").await.is_err());
+    assert!(client.stop_listen("listen-missing").await.is_err());
+    assert!(
+        client
+            .start_recording(
+                "missing-recording",
+                "missing:v1",
+                60,
+                1000,
+                Retention::Temporary,
+                false
+            )
+            .await
+            .is_err()
+    );
+    assert!(client.stop_recording("missing-recording").await.is_err());
+    assert!(client.list_recordings(None, 10).await?.entries.is_empty());
+    assert_eq!(client.playback_list_all().await?.len(), 0);
+    assert_eq!(client.read_changes(None, 10, false).await?.entries.len(), 0);
+    client.stop_service().await?;
+    service.stop().await
+}
