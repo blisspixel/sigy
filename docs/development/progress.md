@@ -1,8 +1,14 @@
 # Implementation progress
 
-Updated: 2026-12-23. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
+Updated: 2026-12-26. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
+
+## 2026-12-26 Desktop preview and news discovery
+
+[Desktop controls](../usage.md#native-desktop-sigy-desktop) cover all seven workspaces, the local station browser and appearance settings (#100). The [image fixture](interface-images.md) uses a disposable service. Its two native captures demonstrate one Windows display configuration. The headless scaling matrix exercises rendering and shortcuts. Physical Mac and Linux displays, device playback and screen reader export remain unqualified.
+
+News discovery (#13) now visits configured listings before optional sitemap discovery, shares a bounded request count across attempted pages and reads one level of same-origin child sitemaps. Per-URL lastmod history and regional feed checks remain open. The [release handoff](current.md) tracks the independent release decisions.
 
 ## 2026-12-23 Wave 21 dependency currency (#55), desktop contrast fix, README screenshots, and v0.1.0-dev.20261223 checkpoint
 

@@ -2,6 +2,16 @@
 
 Updated: 2026-10-02. Status: authorized build goal and implementation plan. The service recognizes speech, stores recognizer block labels as unevaluated evidence, and translates recognized cues into English locally. Reference-scored calibration exists, but measured language detection, independent translation qualification, and paid provider dispatch remain open. [Chunked recognition](../decisions/0049-chunked-recognition.md) covers recordings longer than 60 seconds. A phrase at a window edge while audio remains waits for the next window. The 2026-09-24 decisions below are unchanged.
 
+## Proposed quote review experiment
+
+[Issue #104](https://github.com/blisspixel/sigy/issues/104) asks whether changing the context around a quote can help a listener prioritize replay. This experiment has no measured result yet. It does not change the published transcript, monitor matching or translation.
+
+1. Split authorized speech by recording before tuning. Include quiet gaps, overlapping turns, code switches, stable transcription errors and correctly recognized names near edges. Two listeners independently mark unsupported phrases and uncertain boundaries on the source timeline. Keep disagreements in a separate stratum.
+2. Freeze the candidate quotes and profile. For a quote spanning seconds 12 through 15, compare windows 10 through 17 and 10.5 through 17.5 with the same decoder settings. Store both offsets, recording revision, model identity and raw outputs. Map each cue back to recording time. Skip incomplete pairs at recording edges or across missing audio and report them separately.
+3. Compare only words inside the common quote interval. Record ambiguity where cue timing cannot isolate the words. A difference outside the interval is a negative control. Preserve a replay range even when the two passes agree. A stable error counts as a miss if the listener never reviews it.
+4. Freeze the ranking on the tuning split. On held-out recordings compare full review, seeded random windows and ranked replay at equal listening budgets. Merge overlapping replay intervals before counting minutes. Count a labeled span as reviewed only when the replay covers the full span. Report recall, missed spans, false alarms, extra inference time and listening minutes per recorded hour by language. Preserve both listener scores and recording-level uncertainty intervals.
+5. At matched recall require at least a tenfold reduction in review time against full review and an advantage over random review. Report unattainable recall explicitly. Reject a gain confined to synthetic silence. Agreement never verifies a quote.
+
 ## 2026-09-24 decisions
 
 - **Bounded native execution now.** The user chose to run pinned, hash-checked native recognizers under enforceable Windows Job Object bounds (process count, committed memory, CPU rate, kill-on-close, bounded output, wall deadline, verified empty job) without waiting for AppContainer network denial or job assignment at creation. Those remain release gates for recognition on user recordings, recorded as limitations until proven. [Decision0099](../decisions/0099-windows-creation-time-assignment.md), reviewed 2026-10-20, finds no stable safe creation-time interface, so the assignment gate remains. Never describe a Job Object as a network sandbox.

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261226 (2026-12-26)
+
+Source-only desktop preview. No stage has exited. No binaries or models are distributed.
+
+- Explore stations and local filters together, inspect map pins, and review playback and recording actions in the selected station panel.
+- Choose independent light and dark accents with `--accent`, or use the Theme menu. High contrast keeps its dedicated colors.
+- Open common tasks from Home, review time and segment details in Radio DVR and use the updated Reader, Watch, Tasks and System views.
+- Follow one level of same-origin sitemap indexes in news scrapes, enforce the shared request cap on unsuccessful attempts and try the conventional sitemap path when none is advertised.
+- Keep the existing native Rust stack, IPC v71 and catalog v67. No dependencies added.
+
 ## 0.1.0-dev.20261224 (2026-12-24)
 
 Source-only development checkpoint for Linux ARM64 qualification groundwork, Rust 1.101.0 currency, release workflow fixes, and a full workspace bug-hunt hardening pass. Catalog schema stays v67 and local IPC stays v71. No binaries or models are distributed. No roadmap stage has exited and there is no supported release.

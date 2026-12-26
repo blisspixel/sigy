@@ -441,6 +441,7 @@ struct ScrapeRunner<'a> {
     scrape: &'a NewsScrapePolicy,
     state: &'a mut CrawlState,
     article_urls: Vec<String>,
+    attempts: u32,
     pace_ms: u64,
 }
 
@@ -465,23 +466,14 @@ impl<'a> ScrapeRunner<'a> {
             ctx,
             robots,
             scrape,
-            state,
             article_urls: Vec::new(),
+            attempts: state.pages_fetched,
+            state,
             pace_ms,
         }
     }
 
     async fn run(&mut self) -> Result<()> {
-        for sitemap_url in self.robots.sitemaps() {
-            if !self.can_fetch_more() {
-                break;
-            }
-            if let Ok(parsed) = reqwest::Url::parse(sitemap_url)
-                && parsed.origin().ascii_serialization() == self.scrape.allowed_origin
-            {
-                self.collect_sitemap(&parsed).await?;
-            }
-        }
         for listing in &self.scrape.listing_urls {
             if !self.can_fetch_more() {
                 break;
@@ -492,6 +484,7 @@ impl<'a> ScrapeRunner<'a> {
                 self.collect_listing(&parsed).await?;
             }
         }
+        self.discover_sitemaps().await?;
         let targets = std::mem::take(&mut self.article_urls);
         for url in targets {
             if !self.can_fetch_more() {
@@ -506,6 +499,44 @@ impl<'a> ScrapeRunner<'a> {
         Ok(())
     }
 
+    // Follow at most one index level. All requests share the listing/article budget.
+    async fn discover_sitemaps(&mut self) -> Result<()> {
+        let mut seen = HashSet::new();
+        let fallback = format!("{}/sitemap.xml", self.scrape.allowed_origin);
+        let roots = if self.robots.sitemaps().is_empty() {
+            std::slice::from_ref(&fallback)
+        } else {
+            self.robots.sitemaps()
+        };
+        for root in roots {
+            if !self.has_discovery_budget() {
+                break;
+            }
+            let Some(url) = self.sitemap_url(root, &mut seen) else {
+                continue;
+            };
+            for child in self.collect_sitemap(&url).await? {
+                if !self.has_discovery_budget() {
+                    break;
+                }
+                if let Some(url) = self.sitemap_url(&child, &mut seen) {
+                    self.collect_sitemap(&url).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn sitemap_url(&self, raw: &str, seen: &mut HashSet<reqwest::Url>) -> Option<reqwest::Url> {
+        let mut url = reqwest::Url::parse(raw).ok()?;
+        url.set_fragment(None);
+        (self.is_same_allowed_origin(&url)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && seen.insert(url.clone()))
+        .then_some(url)
+    }
+
     fn bounded_redirects(&self) -> RedirectPolicy {
         match self.ctx.spec.redirects {
             RedirectPolicy::Public => RedirectPolicy::SameOrigin,
@@ -517,14 +548,23 @@ impl<'a> ScrapeRunner<'a> {
         url.origin().ascii_serialization() == self.scrape.allowed_origin
     }
 
-    fn can_fetch_more(&self) -> bool {
-        self.state.pages_fetched < self.scrape.max_pages && !self.state.rate_limited
+    // Preserve room for the articles already found on configured listings.
+    fn has_discovery_budget(&self) -> bool {
+        let remaining = self.scrape.max_pages.saturating_sub(self.attempts);
+        !self.state.rate_limited
+            && remaining > 1
+            && usize::try_from(remaining - 1).is_ok_and(|slots| slots >= self.article_urls.len())
     }
 
-    async fn pace(&self) {
-        if self.state.pages_fetched > 0 && self.pace_ms > 0 {
+    fn can_fetch_more(&self) -> bool {
+        self.attempts < self.scrape.max_pages && !self.state.rate_limited
+    }
+
+    async fn pace(&mut self) {
+        if self.attempts > 0 && self.pace_ms > 0 {
             tokio::time::sleep(Duration::from_millis(self.pace_ms)).await;
         }
+        self.attempts = self.attempts.saturating_add(1);
     }
 
     fn push_candidate_url(&mut self, url: String) {
@@ -544,13 +584,13 @@ impl<'a> ScrapeRunner<'a> {
         }
     }
 
-    async fn collect_sitemap(&mut self, url: &reqwest::Url) -> Result<()> {
+    async fn collect_sitemap(&mut self, url: &reqwest::Url) -> Result<Vec<String>> {
         if !self.is_same_allowed_origin(url) {
-            return Ok(());
+            return Ok(Vec::new());
         }
         if !self.robots.is_allowed(&path_with_query(Some(url))) {
             self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
-            return Ok(());
+            return Ok(Vec::new());
         }
         self.pace().await;
         let source = HttpSource::new(&self.ctx.spec.name, url.as_str(), self.ctx.spec.network)?
@@ -571,12 +611,14 @@ impl<'a> ScrapeRunner<'a> {
                 if robots_forbids_storage(x_robots_tag.as_deref(), None) {
                     self.state.robots_skipped_count =
                         self.state.robots_skipped_count.saturating_add(1);
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
                 if let Ok(text) = std::str::from_utf8(&bytes)
                     && let Ok(parsed) = parse_sitemap(text, Some(url))
-                    && parsed.kind == SitemapKind::Urlset
                 {
+                    if parsed.kind == SitemapKind::Index {
+                        return Ok(parsed.sub_sitemaps);
+                    }
                     for entry in parsed.urls {
                         self.push_candidate_url(entry.url);
                     }
@@ -591,11 +633,12 @@ impl<'a> ScrapeRunner<'a> {
                 self.state.failure = Some(format!("sitemap rate limited (HTTP {status})"));
             }
             ConditionalFetch::NotModified { .. } => {}
+            ConditionalFetch::HttpStatus { status: 404 } if self.robots.sitemaps().is_empty() => {}
             ConditionalFetch::HttpStatus { status } => {
                 self.state.failure = Some(format!("sitemap HTTP {status}"));
             }
         }
-        Ok(())
+        Ok(Vec::new())
     }
 
     async fn collect_listing(&mut self, url: &reqwest::Url) -> Result<()> {

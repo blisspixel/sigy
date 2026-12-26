@@ -496,6 +496,7 @@ async fn atom_scrape_rss_conditional_304_revision_syndication_and_isolated_anoma
             .and_then(|n| n.selected_source.as_ref())
             .ok_or("source missing")?;
         if id == "atom-partner" {
+            assert!(srv.hits().iter().any(|path| path == "/sitemap.xml"));
             assert_eq!(src.health.partial_count, 1);
             assert_eq!(src.health.unsupported_count, 1);
             assert_eq!(src.health.robots_skipped_count, 2);
@@ -1227,13 +1228,23 @@ async fn wait_source_condition(
     Err("timed out waiting for news source state".into())
 }
 
-#[tokio::test]
-async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestResult {
-    let srv = LoopbackNewsServer::start().await?;
-    let origin = format!("http://127.0.0.1:{}", srv.port);
-    srv.set("/robots.txt", "429 Too Many Requests", "text/plain", "");
+fn seed_index_routes(srv: &LoopbackNewsServer, origin: &str) {
     srv.set(
         "/sitemap.xml",
+        "200 OK",
+        "application/xml",
+        &format!(
+            r"<sitemapindex>
+        <sitemap><loc>{origin}/sitemap.xml</loc></sitemap>
+        <sitemap><loc>https://third-party.example/pwn</loc></sitemap>
+        <sitemap><loc>{origin}/private.xml</loc></sitemap>
+        <sitemap><loc>{origin}/child.xml</loc></sitemap>
+        <sitemap><loc>{origin}/child.xml#duplicate</loc></sitemap>
+        </sitemapindex>"
+        ),
+    );
+    srv.set(
+        "/child.xml",
         "200 OK",
         "application/xml",
         &format!(
@@ -1257,7 +1268,14 @@ async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestRes
         "text/html",
         "<html><head><title>Local</title></head><body><article><p>Local origin article body text.</p></article></body></html>",
     );
+}
 
+#[tokio::test]
+async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestResult {
+    let srv = LoopbackNewsServer::start().await?;
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    srv.set("/robots.txt", "429 Too Many Requests", "text/plain", "");
+    seed_index_routes(&srv, &origin);
     let root = tempfile::tempdir()?;
     let lib_dir = root.path().join("lib");
     let (shutdown, task) = start_service(&lib_dir).await?;
@@ -1312,7 +1330,9 @@ async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestRes
         "/robots.txt",
         "200 OK",
         "text/plain",
-        &format!("User-agent: *\nAllow: /\nSitemap: {origin}/sitemap.xml\n"),
+        &format!(
+            "User-agent: *\nAllow: /\nDisallow: /private.xml\nSitemap: {origin}/sitemap.xml\n"
+        ),
     );
     control::request(
         &lib_dir,
@@ -1328,6 +1348,15 @@ async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestRes
         wait_source_condition(&lib_dir, "safe-scrape", 20, |s| s.health.pages_fetched >= 3).await?;
     assert!(second.health.articles_extracted >= 1);
     let hits = srv.hits();
+    assert_eq!(
+        hits.iter().filter(|h| h.as_str() == "/child.xml").count(),
+        1
+    );
+    assert_eq!(
+        hits.iter().filter(|h| h.as_str() == "/sitemap.xml").count(),
+        1
+    );
+    assert!(!hits.iter().any(|h| h == "/private.xml"));
     assert!(hits.iter().any(|h| h == "/articles/local"));
     assert!(!hits.iter().any(|h| h.contains("pwn")));
 
