@@ -12,9 +12,9 @@ pub enum ThemeMode {
     /// Follow the operating system's current Light or Dark appearance automatically.
     #[default]
     System,
-    /// Native desktop Light Mode (graphite and violet).
+    /// Native desktop Light Mode (warm white and graphite).
     Light,
-    /// Native desktop Dark Mode (graphite and violet).
+    /// Native desktop Dark Mode (warm white and graphite).
     Dark,
     /// High-contrast Light palette targeting >= 7:1 text contrast.
     HighContrastLight,
@@ -111,30 +111,30 @@ pub struct DesktopPalette {
 }
 
 impl DesktopPalette {
-    /// Curated graphite and violet Light Mode palette (all text >= 4.5:1 WCAG AA; graphite and violet).
+    /// Curated warm white and graphite Light Mode palette (all text >= 4.5:1 WCAG AA; warm white and graphite).
     #[must_use]
     pub const fn light() -> Self {
         Self {
             is_dark: false,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(243, 243, 248),
+            canvas_bg: Color32::from_rgb(247, 246, 243),
             panel_bg: Color32::from_rgb(255, 255, 255),
-            card_bg: Color32::from_rgb(236, 236, 245),
-            border: Color32::from_rgb(199, 199, 214),
-            text_primary: Color32::from_rgb(25, 25, 37),
-            text_muted: Color32::from_rgb(83, 83, 105),
-            accent: Color32::from_rgb(86, 52, 189),
+            card_bg: Color32::from_rgb(239, 238, 235),
+            border: Color32::from_rgb(214, 212, 207),
+            text_primary: Color32::from_rgb(28, 28, 27),
+            text_muted: Color32::from_rgb(88, 87, 84),
+            accent: Color32::from_rgb(30, 30, 29),
             accent_text: Color32::from_rgb(255, 255, 255),
             ok: Color32::from_rgb(22, 103, 45),
             warn: Color32::from_rgb(132, 72, 0),
             danger: Color32::from_rgb(171, 32, 45),
-            globe_ocean_day: Color32::from_rgb(227, 222, 251),
-            globe_ocean_night: Color32::from_rgb(186, 184, 217),
-            globe_graticule: Color32::from_rgb(197, 191, 225),
-            globe_coast_day: Color32::from_rgb(72, 56, 119),
-            globe_coast_night: Color32::from_rgb(48, 39, 81),
+            globe_ocean_day: Color32::from_rgb(240, 239, 235),
+            globe_ocean_night: Color32::from_rgb(197, 196, 192),
+            globe_graticule: Color32::from_rgb(188, 187, 183),
+            globe_coast_day: Color32::from_rgb(73, 72, 68),
+            globe_coast_night: Color32::from_rgb(52, 51, 49),
             globe_pin: Color32::from_rgb(155, 65, 18),
-            globe_pin_selected: Color32::from_rgb(86, 52, 189),
+            globe_pin_selected: Color32::from_rgb(30, 30, 29),
             dvr_sealed: Color32::from_rgb(22, 118, 42),
             dvr_hold: Color32::from_rgb(29, 78, 216),
             dvr_gap: Color32::from_rgb(180, 28, 28),
@@ -147,30 +147,30 @@ impl DesktopPalette {
         }
     }
 
-    /// Curated graphite and violet Dark Mode palette (zero cyan/teal; graphite and violet).
+    /// Curated warm white and graphite Dark Mode palette (zero cyan/teal; warm white and graphite).
     #[must_use]
     pub const fn dark() -> Self {
         Self {
             is_dark: true,
             high_contrast: false,
-            canvas_bg: Color32::from_rgb(16, 16, 21),
-            panel_bg: Color32::from_rgb(24, 24, 31),
-            card_bg: Color32::from_rgb(35, 35, 45),
-            border: Color32::from_rgb(59, 59, 73),
-            text_primary: Color32::from_rgb(246, 246, 251),
-            text_muted: Color32::from_rgb(178, 178, 197),
-            accent: Color32::from_rgb(187, 166, 255),
-            accent_text: Color32::from_rgb(26, 16, 54),
+            canvas_bg: Color32::from_rgb(19, 19, 19),
+            panel_bg: Color32::from_rgb(27, 27, 27),
+            card_bg: Color32::from_rgb(39, 39, 39),
+            border: Color32::from_rgb(59, 59, 59),
+            text_primary: Color32::from_rgb(246, 246, 245),
+            text_muted: Color32::from_rgb(182, 182, 180),
+            accent: Color32::from_rgb(244, 244, 242),
+            accent_text: Color32::from_rgb(21, 21, 21),
             ok: Color32::from_rgb(114, 223, 150),
             warn: Color32::from_rgb(255, 194, 114),
             danger: Color32::from_rgb(255, 134, 142),
-            globe_ocean_day: Color32::from_rgb(57, 50, 101),
-            globe_ocean_night: Color32::from_rgb(27, 25, 51),
-            globe_graticule: Color32::from_rgb(84, 75, 129),
-            globe_coast_day: Color32::from_rgb(200, 188, 255),
-            globe_coast_night: Color32::from_rgb(146, 136, 193),
+            globe_ocean_day: Color32::from_rgb(61, 61, 60),
+            globe_ocean_night: Color32::from_rgb(26, 26, 26),
+            globe_graticule: Color32::from_rgb(80, 80, 79),
+            globe_coast_day: Color32::from_rgb(220, 220, 217),
+            globe_coast_night: Color32::from_rgb(160, 160, 156),
             globe_pin: Color32::from_rgb(255, 192, 114),
-            globe_pin_selected: Color32::from_rgb(255, 255, 255),
+            globe_pin_selected: Color32::from_rgb(244, 244, 242),
             dvr_sealed: Color32::from_rgb(74, 212, 102),
             dvr_hold: Color32::from_rgb(96, 154, 255),
             dvr_gap: Color32::from_rgb(244, 98, 98),
@@ -313,11 +313,17 @@ pub struct Accent {
     pub dark: Color32,
 }
 
+pub const GRAPHITE: Accent = Accent {
+    name: "Graphite",
+    light: DesktopPalette::light().accent,
+    dark: DesktopPalette::dark().accent,
+};
+
 pub const ACCENTS: &[Accent] = &[
     Accent {
         name: "Violet",
-        light: DesktopPalette::light().accent,
-        dark: DesktopPalette::dark().accent,
+        light: Color32::from_rgb(86, 52, 189),
+        dark: Color32::from_rgb(187, 166, 255),
     },
     Accent {
         name: "Copper",
@@ -329,11 +335,27 @@ pub const ACCENTS: &[Accent] = &[
         light: Color32::from_rgb(157, 24, 78),
         dark: Color32::from_rgb(255, 150, 192),
     },
+    GRAPHITE,
+    Accent {
+        name: "Carmine",
+        light: Color32::from_rgb(177, 16, 49),
+        dark: Color32::from_rgb(255, 140, 146),
+    },
+    Accent {
+        name: "Sienna",
+        light: Color32::from_rgb(131, 64, 14),
+        dark: Color32::from_rgb(247, 176, 103),
+    },
+    Accent {
+        name: "Grove",
+        light: Color32::from_rgb(47, 97, 48),
+        dark: Color32::from_rgb(160, 215, 144),
+    },
 ];
 
 impl Default for Accent {
     fn default() -> Self {
-        ACCENTS[0]
+        GRAPHITE
     }
 }
 
@@ -377,13 +399,61 @@ fn parse_color(value: &str, palette: DesktopPalette) -> Result<Color32, &'static
 impl Accent {
     #[must_use]
     pub fn apply(self, mut palette: DesktopPalette) -> DesktopPalette {
-        if !palette.high_contrast {
-            palette.accent = if palette.is_dark {
-                self.dark
-            } else {
-                self.light
-            };
+        if palette.high_contrast {
+            return palette;
         }
+        let dark = palette.is_dark;
+        palette.accent = if dark { self.dark } else { self.light };
+        palette.globe_pin_selected = palette.accent;
+        // Tonal adaptations of Wada I-122, I-269 and I-005. Separate map
+        // pigments keep the land, sea and stations distinct at either brightness.
+        let rgb = Color32::from_rgb;
+        let (paper, sea, land, pin) = match self.name {
+            "Carmine" => (
+                rgb(253, 191, 104),
+                rgb(37, 113, 73),
+                rgb(253, 191, 104),
+                rgb(204, 18, 54),
+            ),
+            "Sienna" => (
+                rgb(187, 113, 37),
+                rgb(128, 38, 38),
+                rgb(163, 106, 165),
+                rgb(187, 113, 37),
+            ),
+            "Grove" => (
+                rgb(67, 119, 66),
+                rgb(21, 65, 152),
+                rgb(67, 119, 66),
+                rgb(67, 119, 66),
+            ),
+            "Graphite" | "Custom" => return palette,
+            _ => (
+                palette.accent,
+                palette.accent,
+                palette.accent,
+                palette.globe_pin,
+            ),
+        };
+        palette.canvas_bg = palette.canvas_bg.lerp_to_gamma(paper, 0.045);
+        palette.panel_bg = palette.panel_bg.lerp_to_gamma(paper, 0.025);
+        palette.card_bg = palette.card_bg.lerp_to_gamma(paper, 0.045);
+        palette.globe_ocean_day = palette
+            .globe_ocean_day
+            .lerp_to_gamma(sea, if dark { 0.45 } else { 0.18 });
+        palette.globe_ocean_night = palette
+            .globe_ocean_night
+            .lerp_to_gamma(sea, if dark { 0.23 } else { 0.32 });
+        palette.globe_coast_day = palette
+            .globe_coast_day
+            .lerp_to_gamma(land, if dark { 0.55 } else { 0.23 });
+        palette.globe_coast_night = palette
+            .globe_coast_night
+            .lerp_to_gamma(land, if dark { 0.48 } else { 0.16 });
+        palette.globe_pin = pin.lerp_to_gamma(
+            if dark { Color32::WHITE } else { Color32::BLACK },
+            if dark { 0.44 } else { 0.22 },
+        );
         palette
     }
 }
@@ -529,6 +599,30 @@ mod tests {
                     visuals.widgets.active.bg_fill
                 ) >= 15.0
             );
+        }
+    }
+
+    #[test]
+    fn graphite_default_and_color_families_follow_appearance() {
+        assert_eq!(Accent::default(), GRAPHITE);
+        for base in [DesktopPalette::light(), DesktopPalette::dark()] {
+            assert_eq!(GRAPHITE.apply(base), base);
+            for name in ["Carmine", "Sienna", "Grove"] {
+                let Ok(family) = name.parse::<Accent>() else {
+                    panic!("missing family")
+                };
+                let p = family.apply(base);
+                assert_ne!(p.globe_ocean_day, base.globe_ocean_day);
+                assert_ne!(p.globe_coast_day, base.globe_coast_day);
+                for surface in [
+                    p.panel_bg,
+                    p.canvas_bg,
+                    p.card_bg,
+                    p.to_visuals().selection.bg_fill,
+                ] {
+                    assert!(contrast_ratio(p.text_muted, surface) >= 4.5, "{name}");
+                }
+            }
         }
     }
 

@@ -36,7 +36,13 @@ Offline production render at 100 by 32 cells. The service is connected, one synt
 
 ![Sigy native desktop workstation showing the World Listening Desk globe, station search and the selected station](docs/images/desktop-dark.png)
 
-[View in Light mode](docs/images/desktop-light.png). Both native captures show a 1280 by 820 point window connected to a live disposable local `sigy-service` over IPC v71, seeded with seven synthetic world stations and a fixed `2026-10-21 16:00 UTC` clock. This is not a live station, a coverage survey, or acoustic proof. See [native desktop](docs/usage.md#native-desktop-sigy-desktop) and [image provenance](docs/development/interface-images.md).
+[Open the full-screen world display](docs/usage.md#world-display) with `F10`. Try `sigy-desktop --demo` for the standalone, synthetic relay simulation shown below.
+
+![World display in simulation mode with an animated relay route and event history](docs/images/desktop-display.png)
+
+[Preview first launch](docs/images/desktop-home.png) with a synthetic offline library path.
+
+[View in Light mode](docs/images/desktop-light.png). Both World Desk captures show a 1280 by 820 point window connected to a live disposable local `sigy-service` over IPC v71, seeded with seven synthetic world stations and a fixed `2026-10-21 16:00 UTC` clock. This is not a live station, a coverage survey, or acoustic proof. See [native desktop](docs/usage.md#native-desktop-sigy-desktop) and [image provenance](docs/development/interface-images.md).
 
 ![Sigy's globe view over retained station metadata](docs/images/globe.png)
 

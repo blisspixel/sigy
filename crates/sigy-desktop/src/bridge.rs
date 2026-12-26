@@ -1,8 +1,7 @@
 //! Non-blocking Tokio + `SigyClient` bridge connecting the native desktop UI to `sigy-service`.
 //!
-//! Holds ZERO SQLite catalog or `Library` lock handles. All state reads, playback actions,
-//! cursor-based event streaming, and clean per-client disconnect go exclusively through
-//! `sigy-client` over IPC v63 so CLI, `sigy tui`, and `sigy-desktop` coexist cleanly on
+//! Uses the shared local service via `sigy-client`. A sibling `sigy listen source` process
+//! owns live device output. CLI, `sigy tui`, and `sigy-desktop` coexist on
 //! the same machine. Offline report bundle verification runs inside `spawn_blocking`
 //! without opening any catalog or contacting any network.
 
@@ -127,6 +126,79 @@ impl DesktopBridge {
     }
 }
 
+// Keep stdin outside Child: wait() closes any stdin it still owns. Dropping
+// this handle also cancels playback when the window or process exits.
+struct LivePlayer {
+    id: String,
+    child: tokio::process::Child,
+    cancel: Option<tokio::process::ChildStdin>,
+}
+
+impl LivePlayer {
+    async fn start(
+        client: &SigyClient,
+        station: &str,
+        id: &str,
+        revision: &str,
+        busy: bool,
+    ) -> std::result::Result<Self, String> {
+        if busy {
+            return Err("Stop the current station before playing another.".into());
+        }
+        let path = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name(if cfg!(windows) { "sigy.exe" } else { "sigy" });
+        if !path.is_file() {
+            return Err("Install sigy beside sigy-desktop for live playback.".into());
+        }
+        client
+            .register_station_source(station, revision, RedirectPolicy::Deny)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut command = tokio::process::Command::new(path);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+        let mut child = command
+            .arg("--data-dir")
+            .arg(client.data_dir())
+            .args([
+                "listen",
+                "source",
+                id,
+                "--revision",
+                revision,
+                "--destination",
+                "system",
+                "--cancel-on-stdin",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Could not launch the station player: {e}"))?;
+        Ok(Self {
+            id: id.into(),
+            cancel: child.stdin.take(),
+            child,
+        })
+    }
+
+    async fn finish(&mut self) -> BackendEvent {
+        let error = match self.child.wait().await {
+            Ok(status) if status.success() || self.cancel.is_none() => None,
+            Ok(_) => Some(
+                "Station playback failed. Check the stream, decoder and audio device in System."
+                    .into(),
+            ),
+            Err(err) => Some(format!("Station player error: {err}")),
+        };
+        BackendEvent::ListenEnded {
+            id: self.id.clone(),
+            error,
+        }
+    }
+}
+
 async fn run_command_loop(
     client: SigyClient,
     mut cmd_rx: mpsc::Receiver<DesktopCommand>,
@@ -135,15 +207,34 @@ async fn run_command_loop(
     mut shutdown: watch::Receiver<bool>,
     event_floor_tx: watch::Sender<Option<(u64, Option<u64>)>>,
 ) {
+    let mut player: Option<LivePlayer> = None;
     loop {
         let command = tokio::select! {
+            event = async {
+                match player.as_mut() {
+                    Some(active) => active.finish().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                player = None;
+                emit(&event_tx, &notify, event).await;
+                continue;
+            }
             _ = shutdown.changed() => break,
             cmd = cmd_rx.recv() => match cmd {
                 Some(cmd) => cmd,
                 None => break,
             }
         };
-        execute_command(&client, command, &event_tx, &notify, &event_floor_tx).await;
+        execute_command(
+            &client,
+            command,
+            &event_tx,
+            &notify,
+            &event_floor_tx,
+            &mut player,
+        )
+        .await;
     }
 }
 
@@ -153,6 +244,7 @@ async fn execute_command(
     event_tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
     event_floor_tx: &watch::Sender<Option<(u64, Option<u64>)>>,
+    player: &mut Option<LivePlayer>,
 ) {
     match command {
         DesktopCommand::RefreshAll {
@@ -210,10 +302,40 @@ async fn execute_command(
         | DesktopCommand::RefreshChanges => {
             execute_lifecycle_and_refresh_command(client, command, event_tx, notify).await;
         }
-        DesktopCommand::StartStationListen { .. }
-        | DesktopCommand::StopListen { .. }
-        | DesktopCommand::StartStationRecording { .. }
-        | DesktopCommand::StopRecording { .. } => {
+        DesktopCommand::StartStationListen {
+            station_id,
+            listen_id,
+            source_revision,
+        } => {
+            match LivePlayer::start(
+                client,
+                &station_id,
+                &listen_id,
+                &source_revision,
+                player.is_some(),
+            )
+            .await
+            {
+                Ok(active) => *player = Some(active),
+                Err(message) => {
+                    emit(
+                        event_tx,
+                        notify,
+                        BackendEvent::ListenEnded {
+                            id: listen_id,
+                            error: Some(message),
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+        DesktopCommand::StopListen { listen_id } => {
+            if let Some(active) = player.as_mut().filter(|p| p.id == listen_id) {
+                active.cancel.take();
+            }
+        }
+        DesktopCommand::StartStationRecording { .. } | DesktopCommand::StopRecording { .. } => {
             execute_media_action_command(client, command, event_tx, notify).await;
         }
     }
@@ -944,41 +1066,6 @@ async fn execute_media_action_command(
     notify: &Arc<dyn Fn() + Send + Sync>,
 ) {
     match command {
-        DesktopCommand::StartStationListen {
-            station_id,
-            listen_id,
-            source_revision,
-        } => {
-            if let Err(err) = client
-                .register_station_source(&station_id, &source_revision, RedirectPolicy::Deny)
-                .await
-            {
-                emit(event_tx, notify, BackendEvent::Error(err.to_string())).await;
-                return;
-            }
-            match client.start_listen(listen_id, source_revision).await {
-                Ok(view) => {
-                    emit(
-                        event_tx,
-                        notify,
-                        BackendEvent::ListenUpdated(Box::new(view)),
-                    )
-                    .await;
-                }
-                Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
-            }
-        }
-        DesktopCommand::StopListen { listen_id } => match client.stop_listen(listen_id).await {
-            Ok(view) => {
-                emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::ListenUpdated(Box::new(view)),
-                )
-                .await;
-            }
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
-        },
         DesktopCommand::StartStationRecording {
             station_id,
             recording_id,
@@ -1130,4 +1217,44 @@ fn invoke_sibling_sigy(data_dir: &Path, args: &[&str]) -> std::result::Result<()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| format!("sigy exited with status {status}"));
     Err(detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn child_waiting_for_pipe_close() -> std::io::Result<()> {
+        use std::io::Read;
+        if std::env::var_os("SIGY_TEST_PLAYER_PIPE").is_some() {
+            assert_eq!(std::io::stdin().read(&mut [0_u8])?, 0);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn waiting_does_not_close_player_but_stop_does() -> std::io::Result<()> {
+        let mut child = tokio::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", "bridge::tests::child_waiting_for_pipe_close"])
+            .env("SIGY_TEST_PLAYER_PIPE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut player = LivePlayer {
+            id: "live".into(),
+            cancel: child.stdin.take(),
+            child,
+        };
+        assert!(player.cancel.is_some());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), player.finish())
+                .await
+                .is_err()
+        );
+        player.cancel.take();
+        let ended = tokio::time::timeout(Duration::from_secs(15), player.finish()).await?;
+        assert!(matches!(ended,BackendEvent::ListenEnded{id,error:None} if id=="live"));
+        Ok(())
+    }
 }

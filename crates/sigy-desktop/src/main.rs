@@ -13,6 +13,12 @@ use sigy_desktop::{DesktopApp, resolve_data_dir, theme::ThemeMode};
     about = "Native macOS, Linux, and Windows workstation for Sigy over sigy-client (no web wrappers)."
 )]
 struct Args {
+    /// Open the world display in full screen.
+    #[arg(long)]
+    display: bool,
+    /// Open the standalone, synthetic wall simulation without a service connection.
+    #[arg(long)]
+    demo: bool,
     /// Library data directory hosting the shared local sigy-service IPC endpoint.
     #[arg(long, value_name = "PATH")]
     data_dir: Option<PathBuf>,
@@ -20,8 +26,8 @@ struct Args {
     /// Initial appearance mode: system, light, dark, hc-light, or hc-dark.
     #[arg(long, default_value = "system")]
     theme: String,
-    /// Violet, Copper, Rose or a contrast-checked light,dark RGB pair (5634bd,bba6ff).
-    #[arg(long, default_value = "Violet")]
+    /// Graphite, Carmine, Sienna, Grove, Violet, Copper, Rose or a contrast-checked light,dark RGB pair (5634bd,bba6ff).
+    #[arg(long, default_value = sigy_desktop::theme::GRAPHITE.name)]
     accent: sigy_desktop::theme::Accent,
 }
 
@@ -45,6 +51,10 @@ fn build_native_options() -> NativeOptions {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
+    if args.demo {
+        return sigy_desktop::display::run_demo(build_native_options());
+    }
+    let display = args.display;
     let accent = args.accent;
     let (data_dir, theme_mode) = parse_launch_config(args)?;
     let options = build_native_options();
@@ -54,6 +64,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         options,
         Box::new(move |cc| {
             let mut app = DesktopApp::new(data_dir, theme_mode, Some(cc.egui_ctx.clone()))?;
+            if display {
+                app.model_mut().display.toggle(&cc.egui_ctx);
+            }
             app.model_mut().accent = accent;
             app.model_mut().custom_accent = (accent.name == "Custom").then_some(accent);
             Ok(Box::new(app))
@@ -84,6 +97,8 @@ mod tests {
         }
 
         let bad = Args {
+            display: false,
+            demo: false,
             data_dir: Some(PathBuf::from("/tmp/sigy-demo")),
             theme: "neon-invalid".into(),
             accent: sigy_desktop::theme::Accent::default(),

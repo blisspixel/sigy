@@ -1,6 +1,6 @@
 //! Native desktop workstation UI layout over `egui` (`eframe 0.38`).
 //!
-//! Renders Top Navigation, World Listening Desk (interactive globe + offline 257-territory
+//! Renders workspace navigation, World Listening Desk (interactive globe + offline 257-territory
 //! country picker + 2,639-place `GeoNames` radius search + station inspector), Radio DVR
 //! Workstation (interactive multi-segment timeline + client-isolated playback transport +
 //! Operation 37 PCM meter), System & Doctor overview, and keyboard shortcuts.
@@ -23,36 +23,61 @@ use crate::{
 /// Render one complete frame of the Sigy native desktop workstation.
 pub fn render_ui(model: &mut DesktopModel, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
+    if !ctx.text_edit_focused()
+        && ctx.input(|i| i.key_pressed(Key::F10))
+        && model.pending_confirmation.is_none()
+    {
+        model.display.toggle(&ctx);
+        return;
+    }
+    if model.display.enabled() {
+        crate::display::show(model, ui);
+        return;
+    }
     handle_shortcuts(model, &ctx);
     let palette = apply_accent(&ctx, model.theme_mode, model.accent);
     ui.set_style(ctx.global_style());
 
-    Panel::top("sigy_top_bar")
-        .frame(
-            egui::Frame::NONE
-                .fill(palette.panel_bg)
-                .inner_margin(egui::Margin::symmetric(18, 12)),
-        )
+    let compact = ui.available_width() < 1120.0;
+    Panel::left("navigation")
+        .exact_size(if compact { 96.0 } else { 172.0 })
+        .frame(egui::Frame::NONE.fill(palette.panel_bg).inner_margin(10))
         .show(ui, |ui| {
-            render_top_bar(model, ui, &palette);
+            ScrollArea::vertical().id_salt("workspaces").show(ui, |ui| {
+                navigation(model, ui, &palette, compact);
+            });
         });
 
+    if let Some((id, station)) = model.active_listen.clone() {
+        Panel::bottom("active_session").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("Station player   /   {station}")).color(palette.accent),
+                )
+                .on_hover_text(&id);
+                if ui.button("Stop session...").clicked() {
+                    model.request_confirmation(PendingAction::StopListen { listen_id: id });
+                }
+            });
+        });
+    }
     if model.pending_confirmation.is_some() {
         Panel::top("sigy_confirm_bar").show(ui, |ui| {
             render_confirmation_bar(model, ui, &palette);
         });
     }
 
-    Panel::bottom("sigy_status_bar")
-        .frame(
-            egui::Frame::NONE
-                .fill(palette.panel_bg)
-                .inner_margin(egui::Margin::symmetric(18, 6)),
-        )
-        .show(ui, |ui| {
-            render_status_bar(model, ui, &palette);
-        });
-
+    if model.last_error.is_some() || model.status_banner.is_some() {
+        Panel::bottom("sigy_status_bar")
+            .frame(
+                egui::Frame::NONE
+                    .fill(palette.panel_bg)
+                    .inner_margin(egui::Margin::symmetric(18, 6)),
+            )
+            .show(ui, |ui| {
+                render_status_bar(model, ui, &palette);
+            });
+    }
     CentralPanel::default()
         .frame(egui::Frame::NONE.fill(palette.canvas_bg).inner_margin(12))
         .show(ui, |ui| match model.tab {
@@ -110,6 +135,8 @@ fn render_help_window(model: &mut DesktopModel, ctx: &egui::Context, palette: &D
                 ("0 - 6", "Switch workspaces (Home, World, DVR, Reader, Watch, Tasks, System)"),
                 ("T", "Cycle theme (System, Light, Dark, HC Light, HC Dark)"),
                 ("M", "Toggle orthographic globe vs flat day/night map (World Desk)"),
+                ("F10", "Enter or leave the wall display. Space holds the tour, M changes projection."),
+                ("J / K", "Select next or previous station on this page"),
                 ("Arrow keys", "Pan globe/map center (World Desk)"),
                 ("R", "Refresh workspace summary, stations, recordings, monitors, tasks, changes"),
                 ("F", "Favorite or unfavorite the selected cached station (World Desk)"),
@@ -191,6 +218,13 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             model.camera.pan(0.0, 10.0);
         } else if input.key_pressed(Key::ArrowDown) && model.tab == WorkspaceTab::WorldDesk {
             model.camera.pan(0.0, -10.0);
+        } else if (input.key_pressed(Key::J) || input.key_pressed(Key::K))
+            && model.tab == WorkspaceTab::WorldDesk
+            && !model.stations_loading()
+            && !model.show_help
+            && model.pending_confirmation.is_none()
+        {
+            model.step_station(input.key_pressed(Key::J));
         } else if input.key_pressed(Key::F) && model.tab == WorkspaceTab::WorldDesk {
             model.toggle_selected_favorite();
         } else if input.key_pressed(Key::PageDown)
@@ -228,9 +262,13 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
     }
 }
 
-fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.horizontal_wrapped(|ui| {
-        let (logo, _) = ui.allocate_exact_size(egui::vec2(30.0, 32.0), egui::Sense::hover());
+fn navigation(model: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette, compact: bool) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if !compact {
+            ui.add_space(9.0);
+        }
+        let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 34.0), egui::Sense::hover());
         for (x, h) in [
             (-10.0, 4.0),
             (-5.0, 9.0),
@@ -238,104 +276,253 @@ fn render_top_bar(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalett
             (5.0, 7.0),
             (10.0, 3.0),
         ] {
-            let c = logo.center() + egui::vec2(x, 0.0);
-            ui.painter().line_segment(
-                [c - egui::vec2(0.0, h), c + egui::vec2(0.0, h)],
-                egui::Stroke::new(3.0, palette.accent),
+            let c = r.center() + egui::vec2(x, 0.0);
+            ui.painter().vline(c.x, c.y - h..=c.y + h, (3.0, p.accent));
+        }
+        ui.label(
+            RichText::new("Sigy")
+                .size(if compact { 18.0 } else { 25.0 })
+                .strong(),
+        );
+    });
+    ui.add_space(16.0);
+    for (i, (tab, name)) in WorkspaceTab::ALL
+        .into_iter()
+        .zip([
+            "Home",
+            "World Desk",
+            "Radio DVR",
+            "Reader",
+            "Watch",
+            "Tasks",
+            "System",
+        ])
+        .enumerate()
+    {
+        if !compact && (i == 0 || i == 3) {
+            if i == 3 {
+                ui.add_space(14.0);
+            }
+            ui.label(
+                RichText::new(if i == 0 {
+                    "    LISTEN"
+                } else {
+                    "    WORKSPACE"
+                })
+                .size(11.5)
+                .color(p.text_muted),
             );
         }
-        ui.label(RichText::new("Sigy").size(23.0).strong());
-        ui.add_space(14.0);
-        for (index, (tab, title)) in WorkspaceTab::ALL
-            .into_iter()
-            .zip([
-                "Home",
-                "World Desk",
-                "Radio DVR",
-                "Reader",
-                "Watch",
-                "Tasks",
-                "System",
-            ])
-            .enumerate()
-        {
-            let active = model.tab == tab;
-            let response = ui
-                .selectable_label(
-                    active,
-                    RichText::new(title).color(if active {
-                        palette.text_primary
-                    } else {
-                        palette.text_muted
-                    }),
-                )
-                .on_hover_text(format!("{}  ({index})", tab.label()));
-            if active {
-                let r = response.rect.shrink2(egui::vec2(7.0, 0.0));
-                ui.painter().line_segment(
-                    [r.left_bottom(), r.right_bottom()],
-                    egui::Stroke::new(2.0, palette.accent),
-                );
+        let active = model.tab == tab;
+        let color = if active { p.accent } else { p.text_muted };
+        let mut label = egui::text::LayoutJob::default();
+        label.append(
+            name,
+            if compact { 0.0 } else { 31.0 },
+            egui::TextFormat::simple(
+                egui::FontId::proportional(if compact { 12.0 } else { 15.0 }),
+                if active { p.text_primary } else { p.text_muted },
+            ),
+        );
+        let response = ui
+            .add(
+                egui::Button::selectable(active, label)
+                    .min_size(egui::vec2(ui.available_width(), 40.0))
+                    .corner_radius(9),
+            )
+            .on_hover_text(format!("{}  ({i})", tab.label()));
+        if !compact {
+            draw_icon(
+                ui.painter(),
+                response.rect.left_center() + egui::vec2(20.0, 0.0),
+                tab,
+                color,
+            );
+        }
+        if response.clicked() {
+            switch_tab(model, ui.ctx(), tab);
+        }
+    }
+    navigation_tools(model, ui, p);
+}
+
+fn navigation_tools(model: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
+    ui.add_space((ui.available_height() - 199.0).max(10.0));
+    ui.separator();
+    ui.add_enabled_ui(model.pending_confirmation.is_none(), |ui| {
+        ui.menu_button("Display", |ui| {
+            if ui.button("World display    F10").clicked() {
+                model.display.toggle(ui.ctx());
+                ui.close();
             }
-            if response.clicked() {
-                switch_tab(model, ui.ctx(), tab);
+            if ui.button("Relay simulation").clicked() {
+                model.display.preview(ui.ctx());
+                ui.close();
             }
-        }
-        ui.add_space((ui.available_size_before_wrap().x - 282.0).max(0.0));
-        if ui
-            .button("Refresh")
-            .on_hover_text("Reload local data (R)")
-            .clicked()
-        {
-            model.queue_refresh_all();
-        }
-        if ui
-            .button("Help")
-            .on_hover_text("Keyboard shortcuts (F1)")
-            .clicked()
-        {
-            model.show_help = !model.show_help;
-        }
-        appearance_menu(model, ui, palette);
+        });
     });
+    appearance_menu(model, ui, p);
+    if ui
+        .add(
+            egui::Button::new("Refresh")
+                .frame_when_inactive(false)
+                .min_size(egui::vec2(ui.available_width(), 30.0)),
+        )
+        .on_hover_text("Reload local data (R)")
+        .clicked()
+    {
+        model.queue_refresh_all();
+    }
+    if ui
+        .add(
+            egui::Button::new("Help")
+                .frame_when_inactive(false)
+                .min_size(egui::vec2(ui.available_width(), 30.0)),
+        )
+        .on_hover_text("Keyboard shortcuts (F1)")
+        .clicked()
+    {
+        model.show_help = !model.show_help;
+    }
+    let (details, color) = connection_badge(&model.connection, p);
+    let label = match model.connection {
+        ConnectionState::Connected { .. } => "Connected",
+        ConnectionState::Disconnected(_) => "Offline",
+        _ => &details,
+    };
+    ui.label(RichText::new(label).size(12.0).color(color))
+        .on_hover_text(format!("{}  /  {}", model.client_id, details));
+}
+
+fn draw_icon(painter: &egui::Painter, c: egui::Pos2, tab: WorkspaceTab, color: egui::Color32) {
+    use egui::vec2;
+    let stroke = egui::Stroke::new(1.65, color);
+    let path = |points: &[(i8, i8)]| {
+        painter.add(egui::Shape::line(
+            points
+                .iter()
+                .map(|&(x, y)| c + vec2(f32::from(x), f32::from(y)))
+                .collect(),
+            stroke,
+        ));
+    };
+    match tab {
+        WorkspaceTab::Home => path(&[
+            (-9, 0),
+            (0, -8),
+            (9, 0),
+            (7, 0),
+            (7, 8),
+            (2, 8),
+            (2, 2),
+            (-2, 2),
+            (-2, 8),
+            (-7, 8),
+            (-7, 0),
+            (-9, 0),
+        ]),
+        WorkspaceTab::WorldDesk => {
+            painter.circle_stroke(c, 9.0, stroke);
+            painter.add(egui::Shape::ellipse_stroke(c, vec2(4.0, 9.0), stroke));
+            path(&[(-9, 0), (9, 0)]);
+        }
+        WorkspaceTab::RadioDvr => {
+            painter.circle_stroke(c, 9.0, stroke);
+            painter.circle_filled(c, 4.0, color);
+        }
+        WorkspaceTab::Reader => {
+            path(&[(-7, -8), (7, -8), (7, 8), (-7, 8), (-7, -8)]);
+            for y in [-4, 0, 4] {
+                path(&[(-4, y), (4, y)]);
+            }
+        }
+        WorkspaceTab::Watch => {
+            path(&[
+                (-10, 0),
+                (-6, 0),
+                (-3, -7),
+                (1, 7),
+                (5, -3),
+                (7, 0),
+                (10, 0),
+            ]);
+        }
+        WorkspaceTab::Tasks => {
+            for y in [-4, 4] {
+                path(&[(-9, y), (-7, y + 2), (-4, y - 2)]);
+                path(&[(0, y), (9, y)]);
+            }
+        }
+        WorkspaceTab::SystemStatus => {
+            for (x, y) in [(-3_i8, -5), (4, 0), (-3, 5)] {
+                path(&[(-9, y), (9, y)]);
+                painter.circle_filled(c + vec2(f32::from(x), f32::from(y)), 2.5, color);
+            }
+        }
+    }
 }
 
 fn appearance_menu(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.menu_button(format!("Theme  {}", model.theme_mode.label()), |ui| {
-        ui.label("Appearance");
-        for mode in [
-            ThemeMode::System,
-            ThemeMode::Light,
-            ThemeMode::Dark,
-            ThemeMode::HighContrastLight,
-            ThemeMode::HighContrastDark,
-        ] {
-            if ui
-                .selectable_value(&mut model.theme_mode, mode, mode.label())
-                .clicked()
-            {
-                ui.close();
-            }
-        }
-        ui.separator();
-        if palette.high_contrast {
-            ui.label("Fixed high contrast colors");
+    ui.menu_button(
+        if ui.available_width() < 105.0 {
+            "Theme".into()
         } else {
-            ui.label("Accent");
-            for accent in ACCENTS.iter().chain(model.custom_accent.iter()) {
+            format!("Theme  {}", model.theme_mode.label())
+        },
+        |ui| {
+            ui.label("Appearance");
+            for mode in [
+                ThemeMode::System,
+                ThemeMode::Light,
+                ThemeMode::Dark,
+                ThemeMode::HighContrastLight,
+                ThemeMode::HighContrastDark,
+            ] {
                 if ui
-                    .selectable_value(
-                        &mut model.accent,
-                        *accent,
-                        RichText::new(accent.name).color(accent.apply(*palette).accent),
-                    )
+                    .selectable_value(&mut model.theme_mode, mode, mode.label())
                     .clicked()
                 {
                     ui.close();
                 }
             }
-        }
-    });
+            ui.separator();
+            if palette.high_contrast {
+                ui.label("Fixed high contrast colors");
+            } else {
+                ui.label("Color palette");
+                let base = model.theme_mode.resolve_palette(ui.ctx().system_theme());
+                for accent in ACCENTS[3..]
+                    .iter()
+                    .chain(&ACCENTS[..3])
+                    .chain(model.custom_accent.iter())
+                {
+                    let sample = accent.apply(base);
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(51.0, 20.0), egui::Sense::hover());
+                        for (index, color) in [
+                            sample.accent,
+                            sample.globe_coast_day,
+                            sample.globe_ocean_day,
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        {
+                            let c = r.left_center() + egui::vec2([8.0, 25.0, 42.0][index], 0.0);
+                            ui.painter().circle_filled(c, 7.0, color);
+                            ui.painter().circle_stroke(c, 7.0, (0.75, palette.border));
+                        }
+                        if ui
+                            .selectable_value(&mut model.accent, *accent, accent.name)
+                            .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                }
+            }
+        },
+    );
 }
 
 fn connection_badge(state: &ConnectionState, palette: &DesktopPalette) -> (String, egui::Color32) {
@@ -353,44 +540,25 @@ fn connection_badge(state: &ConnectionState, palette: &DesktopPalette) -> (Strin
 
 fn render_status_bar(model: &DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
     ui.horizontal_wrapped(|ui| {
-        let (details, color) = connection_badge(&model.connection, palette);
-        let label = if matches!(model.connection, ConnectionState::Connected { .. }) {
-            "Connected"
-        } else {
-            &details
-        };
-        ui.label(RichText::new(label).size(12.0).color(color))
-            .on_hover_text(format!("{}  /  {}", model.client_id, details));
-        ui.separator();
         if let Some(error) = &model.last_error {
             ui.add(egui::Label::new(RichText::new(error).color(palette.danger)).truncate())
                 .on_hover_text(error);
         } else if let Some(banner) = &model.status_banner {
             ui.add(egui::Label::new(banner).truncate())
                 .on_hover_text(banner);
-        } else {
-            let keys = match model.tab {
-                WorkspaceTab::WorldDesk => {
-                    "M  Switch map     F  Favorite     PgUp / PgDn  Browse pages"
-                }
-                WorkspaceTab::RadioDvr => "Space  Pause     [ / ]  Seek 10 seconds",
-                _ => "0 to 6  Switch workspace     T  Change appearance",
-            };
-            ui.label(RichText::new(keys).size(12.0).color(palette.text_muted));
         }
     });
 }
 
 fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    Panel::left("world_directory")
+    Panel::right("world_directory")
         .default_size(322.0)
         .min_size(265.0)
         .max_size(390.0)
         .frame(crate::theme::surface(palette))
         .show(ui, |ui| {
             ScrollArea::vertical().id_salt("directory").show(ui, |ui| {
-                ui.heading("Stations");
-                ui.label(RichText::new("Search your offline directory").color(palette.text_muted));
+                ui.label(RichText::new("Stations").size(23.0).strong());
                 render_world_filters(model, ui);
                 ui.separator();
                 render_station_sidebar(model, ui, palette);
@@ -398,7 +566,9 @@ fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
         });
     CentralPanel::default()
         .frame(egui::Frame::NONE.inner_margin(egui::Margin {
-            left: 14,
+            left: 12,
+            right: 12,
+            top: 9,
             ..Default::default()
         }))
         .show(ui, |ui| {
@@ -436,7 +606,9 @@ fn render_world_filters(model: &mut DesktopModel, ui: &mut Ui) {
         }
     });
     ui.horizontal_wrapped(|ui| {
-        if ui.button("Clear all").clicked() {
+        if (filtered || model.healthy_only || model.favorites_only || !model.name_query.is_empty())
+            && ui.button("Clear all").clicked()
+        {
             model.clear_station_filters();
         }
         if matches!(model.connection, ConnectionState::Connected { .. })
@@ -552,7 +724,7 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
         .map_or(0, |page| page.entries.len());
 
     ui.horizontal_wrapped(|ui| {
-        ui.heading("World Desk");
+        ui.label(RichText::new("World Desk").size(28.0).strong());
         ui.add_space(8.0);
         ui.selectable_value(&mut model.camera.flat_map, false, "Globe");
         ui.selectable_value(&mut model.camera.flat_map, true, "Map");
@@ -569,12 +741,13 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
             }
         });
     });
+    let utc = model.utc_unix_seconds.rem_euclid(86400);
     ui.label(
         RichText::new(format!(
-            "{} of {total} mapped   /   Approximate locations   /   {:.0} lon, {:.0} lat",
-            pins.len(),
-            model.camera.center_lon,
-            model.camera.center_lat
+            "{:02}:{:02} UTC     /     {} of {total} mapped     /     Approximate locations",
+            utc / 3600,
+            (utc / 60) % 60,
+            pins.len()
         ))
         .size(13.0)
         .color(palette.text_muted),
@@ -668,23 +841,26 @@ fn render_station_controls(
     ui: &mut Ui,
     palette: &DesktopPalette,
 ) {
-    let active_listen_id = model
-        .active_listen
-        .as_ref()
-        .filter(|view| view.state == "running")
-        .map(|view| view.id.clone());
     ui.horizontal_wrapped(|ui| {
-        if let Some(listen_id) = active_listen_id {
-            if ui
-                .button(RichText::new("Stop listening...").color(palette.warn))
-                .clicked()
-            {
-                model.request_confirmation(PendingAction::StopListen { listen_id });
-            }
-        } else if ui
-            .add(crate::theme::primary("Play station...", palette))
-            .clicked()
-        {
+        let play = ui
+            .add_enabled(
+                model.active_listen.is_none(),
+                crate::theme::primary("     Play station...", palette)
+                    .min_size(egui::vec2(142.0, 38.0))
+                    .corner_radius(10),
+            )
+            .on_hover_text("Play on the system audio device using the local Sigy player.");
+        let c = play.rect.left_center() + egui::vec2(21.0, 0.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + egui::vec2(-4.0, -6.0),
+                c + egui::vec2(6.0, 0.0),
+                c + egui::vec2(-4.0, 6.0),
+            ],
+            palette.accent_text,
+            egui::Stroke::NONE,
+        ));
+        if play.clicked() {
             model.request_confirmation(PendingAction::PlayStation {
                 station_id: station_id.to_owned(),
                 station_name: station_name.to_owned(),
@@ -692,7 +868,7 @@ fn render_station_controls(
         }
         ui.separator();
         ui.label(
-            RichText::new("Duration")
+            RichText::new("Record for")
                 .size(12.0)
                 .color(palette.text_muted),
         );
@@ -735,31 +911,43 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
         ui.label(RichText::new("Loading cached station directory...").color(palette.text_muted));
         return;
     };
-    ui.horizontal_wrapped(|ui| {
-        let has_prev = !model.station_cursor_history.is_empty();
-        let has_next = page.next_after.is_some();
-        if ui
-            .add_enabled(has_prev, egui::Button::new("Prev").small())
-            .clicked()
-        {
-            model.prev_station_page();
-        }
-        if ui
-            .add_enabled(has_next, egui::Button::new("Next").small())
-            .clicked()
-        {
-            model.next_station_page();
-        }
-        ui.label(
-            RichText::new(format!(
-                "Page {} ({} shown)",
-                model.station_cursor_history.len().saturating_add(1),
-                page.entries.len()
-            ))
-            .size(12.0)
-            .color(palette.text_muted),
-        );
-    });
+    station_pager(model, ui, palette, &page);
+    station_rows(model, ui, palette, &page);
+}
+
+fn station_pager(
+    model: &mut DesktopModel,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+    page: &sigy_client::OrderedStationPage,
+) {
+    if !model.station_cursor_history.is_empty() || page.next_after.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            let has_prev = !model.station_cursor_history.is_empty();
+            let has_next = page.next_after.is_some();
+            if ui
+                .add_enabled(has_prev, egui::Button::new("Prev").small())
+                .clicked()
+            {
+                model.prev_station_page();
+            }
+            if ui
+                .add_enabled(has_next, egui::Button::new("Next").small())
+                .clicked()
+            {
+                model.next_station_page();
+            }
+            ui.label(
+                RichText::new(format!(
+                    "Page {} ({} shown)",
+                    model.station_cursor_history.len().saturating_add(1),
+                    page.entries.len()
+                ))
+                .size(12.0)
+                .color(palette.text_muted),
+            );
+        });
+    }
     if let Some(missing) = page.missing_coordinates_count
         && missing > 0
     {
@@ -774,42 +962,66 @@ fn render_station_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
     if page.entries.is_empty() {
         ui.label("No stations in this view.");
     }
+}
+
+fn station_rows(
+    model: &mut DesktopModel,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+    page: &sigy_client::OrderedStationPage,
+) {
     for station in &page.entries {
         let selected = model.selected_station_id.as_deref() == Some(station.id.as_str());
 
         let mut title = egui::text::LayoutJob::default();
         title.append(
             &station.name,
-            0.0,
-            egui::TextFormat::simple(egui::FontId::proportional(15.0), palette.text_primary),
+            47.0,
+            egui::TextFormat::simple(egui::FontId::proportional(16.0), palette.text_primary),
         );
-        let favorite = if page.favorite_ids.contains(&station.id) {
-            "    /    Favorite"
-        } else {
-            ""
-        };
+        let favorite = page.favorite_ids.contains(&station.id);
+        title.append("\n", 0.0, egui::TextFormat::default());
         title.append(
             &format!(
-                "\n{}    /    {}   {} kbps{favorite}",
-                station.country, station.codec, station.bitrate_kbps
+                "{}   {} kbps{}",
+                station.codec,
+                station.bitrate_kbps,
+                if favorite { "   /   Favorite" } else { "" }
             ),
-            0.0,
-            egui::TextFormat::simple(egui::FontId::proportional(12.0), palette.text_muted),
+            47.0,
+            egui::TextFormat::simple(egui::FontId::proportional(12.5), palette.text_muted),
         );
-        let button = egui::Button::selectable(selected, title)
-            .min_size(egui::vec2(ui.available_width(), 47.0))
-            .wrap();
-        let response = ui.add(button);
-        if selected {
-            let r = response.rect;
-            ui.painter().rect_filled(
-                egui::Rect::from_min_size(
-                    r.left_top() + egui::vec2(0.0, 7.0),
-                    egui::vec2(3.0, r.height() - 14.0),
-                ),
-                2.0,
-                palette.accent,
-            );
+        let response = ui.add(
+            egui::Button::selectable(selected, title)
+                .min_size(egui::vec2(ui.available_width(), 56.0))
+                .corner_radius(10)
+                .wrap(),
+        );
+        let center = response.rect.left_center() + egui::vec2(28.0, 0.0);
+        let color = if selected {
+            palette.accent
+        } else if favorite {
+            palette.warn
+        } else {
+            palette.text_muted
+        };
+        ui.painter().rect_filled(
+            egui::Rect::from_center_size(center, egui::vec2(35.0, 35.0)),
+            10.0,
+            color.gamma_multiply(0.13),
+        );
+        ui.painter().text(
+            center,
+            egui::Align2::CENTER_CENTER,
+            station.country.chars().take(2).collect::<String>(),
+            egui::FontId::proportional(13.5),
+            color,
+        );
+        if selected
+            && ui.input(|i| i.key_pressed(Key::J) || i.key_pressed(Key::K))
+            && !ui.ctx().text_edit_focused()
+        {
+            response.scroll_to_me(None);
         }
         if response.clicked() {
             model.selected_station_id = Some(station.id.clone());

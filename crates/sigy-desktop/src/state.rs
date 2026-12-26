@@ -11,13 +11,12 @@ use std::{
 
 use sigy_client::{
     ArchiveFields, ArchivePage, ArchiveQuery, ArchiveRevisions, BriefingPage, ChangesPage,
-    ClaimView, DiagnosticsPage, DoctorState, EventUpdate, FindingPage, ListenView, MeterFrame,
-    MonitorCoverage, MonitorMatches, MonitorView, OrderedStationPage, PROTOCOL_VERSION,
-    PlannerProfileView, PlaybackView, RecordingPage, RefreshRequest, RefreshStatus,
-    RenderedServiceUnit, Retention, RevisionComparison, RevisionDependencies, SchedulePage,
-    ServiceEventKind, ServicePlatform, ServiceUnitSpec, StationFilter, TaskEvidenceView,
-    TaskPlanView, TaskView, TranscriptCuePage, TranslationPage, VerifiedReportBundle,
-    WorkspaceSummary,
+    ClaimView, DiagnosticsPage, DoctorState, EventUpdate, FindingPage, MeterFrame, MonitorCoverage,
+    MonitorMatches, MonitorView, OrderedStationPage, PROTOCOL_VERSION, PlannerProfileView,
+    PlaybackView, RecordingPage, RefreshRequest, RefreshStatus, RenderedServiceUnit, Retention,
+    RevisionComparison, RevisionDependencies, SchedulePage, ServiceEventKind, ServicePlatform,
+    ServiceUnitSpec, StationFilter, TaskEvidenceView, TaskPlanView, TaskView, TranscriptCuePage,
+    TranslationPage, VerifiedReportBundle, WorkspaceSummary,
 };
 use sigy_service::{
     discovery::{
@@ -114,7 +113,9 @@ impl PendingAction {
                 "Contact the public radio directory to fetch one bounded page of stations.".into()
             }
             Self::PlayStation { station_name, .. } => {
-                format!("Open an explicit network stream to listen to {station_name}.")
+                format!(
+                    "Open a network stream for {station_name} and play on the system audio device."
+                )
             }
             Self::StopListen { listen_id } => {
                 format!("Stop active live listen session {listen_id}. Recordings stay untouched.")
@@ -268,7 +269,10 @@ pub enum DesktopCommand {
 pub enum BackendEvent {
     WorkspaceLoaded(Box<WorkspaceSummary>),
     ChangesLoaded(Box<ChangesPage>),
-    ListenUpdated(Box<ListenView>),
+    ListenEnded {
+        id: String,
+        error: Option<String>,
+    },
     DirectoryRefreshed(Box<RefreshStatus>),
     LocalLifecycleCompleted {
         library_exists: bool,
@@ -486,6 +490,7 @@ impl LibraryPresence {
 /// Complete UI-independent workstation state driven by `render_ui` and `DesktopBridge`.
 #[derive(Debug, Clone)]
 pub struct DesktopModel {
+    pub display: crate::display::Display,
     pub client_id: String,
     pub data_dir_display: String,
     pub tab: WorkspaceTab,
@@ -498,7 +503,7 @@ pub struct DesktopModel {
     pub utc_unix_seconds: i64,
     pub recent_changes: Option<ChangesPage>,
     pub seen_changes_cursor: Option<String>,
-    pub active_listen: Option<ListenView>,
+    pub active_listen: Option<(String, String)>,
     pub last_refresh: Option<RefreshStatus>,
     pub pending_confirmation: Option<PendingAction>,
     pub record_duration_seconds: u64,
@@ -566,6 +571,7 @@ impl DesktopModel {
         };
         let system = SystemState::new(&data_dir_display);
         let mut model = Self {
+            display: crate::display::Display::default(),
             client_id,
             data_dir_display,
             tab: WorkspaceTab::Home,
@@ -617,9 +623,7 @@ impl DesktopModel {
             tasks: TasksState::default(),
             system,
             workspace: None,
-            status_banner: Some(
-                "Connecting to local sigy-service (zero direct catalog handles).".into(),
-            ),
+            status_banner: None,
             last_error: None,
             pending_commands: Vec::new(),
         };
@@ -717,11 +721,19 @@ impl DesktopModel {
                 self.pending_commands
                     .push(DesktopCommand::RefreshDirectory { request });
             }
-            PendingAction::PlayStation { station_id, .. } => {
+            PendingAction::PlayStation {
+                station_id,
+                station_name,
+            } => {
+                if self.active_listen.is_some() {
+                    return;
+                }
+                let listen_id = format!("{}-live-{seq}", self.client_id);
+                self.active_listen = Some((listen_id.clone(), station_name));
                 self.pending_commands
                     .push(DesktopCommand::StartStationListen {
                         source_revision: format!("station-{station_id}:v1"),
-                        listen_id: format!("{}-live-{seq}", self.client_id),
+                        listen_id,
                         station_id,
                     });
             }
@@ -896,6 +908,9 @@ impl DesktopModel {
 
     /// Record that the background queue did not accept `command`.
     pub fn note_unsent_command(&mut self, command: &DesktopCommand) {
+        if matches!(command, DesktopCommand::StartStationListen { .. }) {
+            self.active_listen = None;
+        }
         match command {
             DesktopCommand::RefreshAll { generation, .. }
             | DesktopCommand::SearchStations { generation, .. } => {
@@ -1280,15 +1295,17 @@ impl DesktopModel {
             BackendEvent::ChangesLoaded(page) => {
                 self.recent_changes = Some(*page);
             }
-            BackendEvent::ListenUpdated(view) => {
-                let status = view.state.clone();
-                self.active_listen =
-                    if matches!(status.as_str(), "completed" | "failed" | "stopped") {
-                        None
-                    } else {
-                        Some(*view)
-                    };
-                self.status_banner = Some(format!("Listen status: {status}."));
+            BackendEvent::ListenEnded { id, error } => {
+                if self
+                    .active_listen
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+                {
+                    self.active_listen = None;
+                    if let Some(message) = error {
+                        self.last_error = Some(message);
+                    }
+                }
             }
             BackendEvent::DirectoryRefreshed(status) => {
                 self.last_refresh = Some(*status);
@@ -1487,7 +1504,31 @@ impl DesktopModel {
         }
         self.workspace = Some(summary);
         self.last_error = None;
-        self.status_banner = Some("Connected to shared local sigy-service.".into());
+        self.status_banner = None;
+    }
+
+    /// Move within the visible directory page without opening a stream or fetching data.
+    pub(crate) fn step_station(&mut self, forward: bool) {
+        let Some(page) = &self.station_page else {
+            return;
+        };
+        let last = page.entries.len().saturating_sub(1);
+        let current = page
+            .entries
+            .iter()
+            .position(|station| Some(station.id.as_str()) == self.selected_station_id.as_deref());
+        let index = match (current, forward) {
+            (Some(index), true) => index.saturating_add(1).min(last),
+            (Some(index), false) => index.saturating_sub(1),
+            (None, true) => 0,
+            (None, false) => last,
+        };
+        if let Some(station) = page.entries.get(index) {
+            self.selected_station_id = Some(station.id.clone());
+            if let (Some(lon), Some(lat)) = (station.longitude, station.latitude) {
+                self.camera.focus(lon, lat);
+            }
+        }
     }
 
     fn apply_stations_loaded(&mut self, page: OrderedStationPage, generation: u64) {
@@ -1646,6 +1687,7 @@ impl DesktopModel {
                 let mut refresh_watch = false;
                 let mut refresh_tasks = false;
                 for event in events {
+                    self.display.receive(event.kind, self.utc_unix_seconds);
                     match event.kind {
                         ServiceEventKind::CaptureChanged | ServiceEventKind::SegmentSealed => {
                             refresh_recordings = true;
@@ -1695,6 +1737,7 @@ impl DesktopModel {
                 }
             }
             EventUpdate::ResyncRequired { .. } => {
+                self.display.clear_events();
                 self.connection = ConnectionState::Resyncing;
                 self.status_banner = Some(
                     "Event cursor gap or service restart detected; resyncing snapshot.".into(),
@@ -1994,6 +2037,47 @@ mod tests {
     }
 
     #[test]
+    fn live_player_is_window_owned_and_rejects_stale_completion() {
+        let mut model = DesktopModel::new("player".into(), "test".into(), ThemeMode::Dark);
+        let play = PendingAction::PlayStation {
+            station_id: "st".into(),
+            station_name: "Radio".into(),
+        };
+        model.request_confirmation(play.clone());
+        model.confirm_pending_action();
+        let Some((id, name)) = model.active_listen.clone() else {
+            panic!("missing player")
+        };
+        assert_eq!(name, "Radio");
+        let commands = model.take_commands();
+        model.select_tab(WorkspaceTab::Tasks);
+        model.request_confirmation(play);
+        model.confirm_pending_action();
+        assert_eq!(model.take_commands(), Vec::new());
+        model.apply_event(BackendEvent::ListenEnded {
+            id: "stale".into(),
+            error: Some("old".into()),
+        });
+        assert!(model.active_listen.is_some());
+        assert!(model.last_error.is_none());
+        model.request_confirmation(PendingAction::StopListen {
+            listen_id: id.clone(),
+        });
+        model.confirm_pending_action();
+        assert!(
+            matches!(model.take_commands().as_slice(),[DesktopCommand::StopListen{listen_id}] if *listen_id==id)
+        );
+        model.apply_event(BackendEvent::ListenEnded {
+            id,
+            error: Some("decoder".into()),
+        });
+        assert!(model.active_listen.is_none());
+        assert_eq!(model.last_error.as_deref(), Some("decoder"));
+        model.note_unsent_command(&commands[0]);
+        assert!(model.active_listen.is_none());
+    }
+
+    #[test]
     fn station_page_favorites_and_playback_controls_work() {
         let mut model = DesktopModel::new(
             "desktop-cov".into(),
@@ -2031,7 +2115,22 @@ mod tests {
                 comparison: "test".into(),
             },
         });
-        model.selected_station_id = Some("st-1".into());
+        if let Some(page) = &mut model.station_page {
+            let mut second = page.entries[0].clone();
+            second.id = "st-2".into();
+            page.entries.push(second);
+        }
+        model.step_station(false);
+        assert_eq!(model.selected_station_id.as_deref(), Some("st-2"));
+        model.step_station(false);
+        if let Some(page) = &mut model.station_page {
+            page.entries.pop();
+        }
+        model.step_station(false);
+        assert_eq!(model.selected_station_id.as_deref(), Some("st-1"));
+        assert_eq!(model.camera.center_lat, 45.5);
+        model.step_station(true);
+        assert_eq!(model.take_commands(), Vec::new());
         assert_eq!(model.map_pins().len(), 1);
         model.toggle_selected_favorite();
         model.next_station_page();

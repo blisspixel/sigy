@@ -216,13 +216,6 @@ pub fn show_globe(
     ));
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 8.0, palette.canvas_bg);
-    painter.rect_stroke(
-        rect,
-        8.0,
-        Stroke::new(1.0, palette.border),
-        egui::StrokeKind::Inside,
-    );
-
     let solar = UtcInstant::from_unix_seconds(utc_unix_seconds)
         .ok()
         .map(SolarPosition::at);
@@ -245,18 +238,47 @@ pub fn show_globe(
     }
 
     if !camera.flat_map
-        && rect.width() > 640.0
+        && rect.width() > 340.0
         && let Some(pin) = projected.iter().find(|p| p.selected)
+        && !projected.iter().any(|p| {
+            !p.selected
+                && (p.pos.x - pin.pos.x).abs() < 100.0
+                && (0.0..80.0).contains(&(pin.pos.y - p.pos.y))
+        })
     {
         paint_callout(&painter, viewport, pin, palette);
     }
-    painter.text(
-        pos2(rect.min.x + 16.0, rect.max.y - 16.0),
-        egui::Align2::LEFT_CENTER,
-        pin_shape_legend(),
-        egui::FontId::proportional(12.0),
-        palette.text_muted,
-    );
+    for (offset, name, selected, favorite) in [
+        (16.0, "Station", false, false),
+        (101.0, "Favorite", false, true),
+        (198.0, "Selected", true, false),
+    ] {
+        let pos = pos2(rect.min.x + offset, rect.max.y - 16.0);
+        paint_station_pin(
+            &painter,
+            &ProjectedPin {
+                id: String::new(),
+                name: String::new(),
+                pos,
+                selected,
+                favorite,
+            },
+            palette,
+        );
+        painter.text(
+            pos + egui::vec2(if selected { 20.0 } else { 12.0 }, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(13.0),
+            palette.text_muted,
+        );
+    }
+    if response
+        .hover_pos()
+        .is_some_and(|pos| pos.y > rect.bottom() - 30.0)
+    {
+        response.clone().on_hover_text(pin_shape_legend());
+    }
 
     if response.clicked()
         && let Some(pointer) = response.interact_pointer_pos()
@@ -282,19 +304,19 @@ fn paint_callout(
         return;
     }
     let size = galley.size() + egui::vec2(26.0, 16.0);
-    let start = pin.pos + egui::vec2(14.0, 0.0);
-    let end = pos2(
-        viewport.rect.right() - size.x - 22.0,
-        viewport.center.y - viewport.radius * 0.38,
+    let x = pin.pos.x.clamp(
+        viewport.rect.left() + size.x / 2.0,
+        viewport.rect.right() - size.x / 2.0,
     );
-    if end.x < start.x + 48.0 {
+    let center = pos2(x, pin.pos.y - 24.0 - size.y / 2.0);
+    let label = Rect::from_center_size(center, size);
+    if label.top() < viewport.rect.top() {
         return;
     }
-    let label = Rect::from_min_size(end - egui::vec2(0.0, size.y / 2.0), size);
-    painter.add(Shape::line(
-        vec![start, pos2(end.x - 25.0, end.y), end],
-        Stroke::new(1.2, palette.accent),
-    ));
+    painter.line_segment(
+        [pin.pos - egui::vec2(0.0, 12.0), label.center_bottom()],
+        (1.4, palette.accent),
+    );
     painter.rect_filled(label, 9.0, palette.card_bg);
     painter.rect_stroke(
         label,
@@ -419,7 +441,47 @@ fn paint_sphere(
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn paint_orthographic_globe(
+// Sample along meridians from the Arctic Ocean. Each coast crossing flips
+// between land and water. Half-open edges count shared vertices only once.
+pub(crate) fn land_texture() -> &'static [LonLat] {
+    static LAND: OnceLock<Vec<LonLat>> = OnceLock::new();
+    LAND.get_or_init(|| {
+        let mut points = Vec::new();
+        for col in -180_i16..180 {
+            let lon = f64::from(col) + 0.5;
+            let mut crossings = Vec::new();
+            // The dataset includes an isolated open three-point Black Sea arc.
+            // Keep it for strokes, never treat an orphan edge as a land boundary.
+            for pair in coastlines()
+                .iter()
+                .filter(|line| line.len() > 3 || line.first() == line.last())
+                .flat_map(|line| line.windows(2))
+            {
+                let (a, b) = (pair[0], pair[1]);
+                if (a.lon() > lon) != (b.lon() > lon) && (b.lon() - a.lon()).abs() < 180.0 {
+                    let t = (lon - a.lon()) / (b.lon() - a.lon());
+                    crossings.push(a.lat() + t * (b.lat() - a.lat()));
+                }
+            }
+            crossings.sort_by(f64::total_cmp);
+            let count = crossings.len();
+            for row in (-90_i16..90).rev() {
+                let lat = f64::from(row) + 0.5;
+                while crossings.last().is_some_and(|&v| v > lat) {
+                    crossings.pop();
+                }
+                if let Ok(point) = LonLat::new(lon, lat)
+                    && (count - crossings.len()) % 2 == 1
+                {
+                    points.push(point);
+                }
+            }
+        }
+        points
+    })
+}
+
+pub(crate) fn paint_orthographic_globe(
     painter: &egui::Painter,
     viewport: GlobeViewport,
     camera: GlobeCamera,
@@ -428,7 +490,37 @@ fn paint_orthographic_globe(
 ) {
     let ortho = camera.orthographic();
 
+    for i in 1..=22_u8 {
+        let r = viewport.radius + f32::from(i) * 1.6;
+        painter.circle_stroke(
+            viewport.center,
+            r,
+            Stroke::new(
+                2.0,
+                palette
+                    .accent
+                    .gamma_multiply(0.065 * (1.0 - f32::from(i) / 23.0).powi(2)),
+            ),
+        );
+    }
     paint_sphere(painter, viewport, ortho, solar, palette);
+    if viewport.radius >= 125.0 {
+        for &point in land_texture() {
+            if let Some(pos) = ortho.project(point) {
+                let center = viewport.ortho_pos(pos.x, pos.y);
+                let color = if solar.is_some_and(|sun| sun.daylight(point) == Daylight::Night) {
+                    palette.globe_coast_night
+                } else {
+                    palette.globe_coast_day
+                };
+                painter.circle_filled(
+                    center,
+                    (viewport.radius * 0.0048).min(1.9),
+                    color.gamma_multiply(0.46),
+                );
+            }
+        }
+    }
 
     // Graticule lines every 30 degrees.
     let grat_stroke = Stroke::new(0.75, palette.globe_graticule);
@@ -460,7 +552,7 @@ fn paint_orthographic_globe(
                 &ortho,
                 pair[0],
                 pair[1],
-                Stroke::new(1.2, color),
+                Stroke::new(0.9, color),
             );
         }
     }
@@ -574,6 +666,21 @@ fn paint_flat_map(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continental_texture_marks_land_and_leaves_oceans_clear() {
+        let land = |lon: f64, lat: f64| {
+            land_texture()
+                .iter()
+                .any(|p| (p.lon() - lon).abs() < 0.1 && (p.lat() - lat).abs() < 0.1)
+        };
+        assert!(land(15.5, 22.5));
+        assert!(land(38.5, 8.5));
+        assert!(!land(38.5, -50.5));
+        assert!(land(-98.5, 40.5));
+        assert!(!land(-34.5, 1.5));
+        assert!(!land(-149.5, 30.5));
+    }
 
     #[test]
     fn coastlines_parse_and_camera_clamps_and_wraps() {

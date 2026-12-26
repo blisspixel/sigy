@@ -211,10 +211,22 @@ async fn seed_synthetic_stations(lib_path: &Path, port: u16) -> TestResult {
 
 fn run_capture() -> TestResult<String> {
     let harness = LocalHarness::start()?;
-    let (mode, file) = match std::env::var("SIGY_DESKTOP_CAPTURE").as_deref() {
+    let capture = std::env::var("SIGY_DESKTOP_CAPTURE");
+    let (mode, file) = match capture.as_deref() {
+        Ok("orbit") => (ThemeMode::Dark, "desktop-orbit.png"),
+        Ok("display") => (ThemeMode::Dark, "desktop-display.png"),
+        Ok("carmine") => (ThemeMode::Light, "desktop-carmine.png"),
+        Ok("sienna") => (ThemeMode::Dark, "desktop-sienna.png"),
+        Ok("grove") => (ThemeMode::Dark, "desktop-grove.png"),
+        Ok("home") => (ThemeMode::Dark, "desktop-home.png"),
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
-        _ => return Err("SIGY_DESKTOP_CAPTURE must be light or dark".into()),
+        _ => {
+            return Err(
+                "SIGY_DESKTOP_CAPTURE must be orbit, display, home, light, dark, carmine, sienna or grove"
+                    .into(),
+            );
+        }
     };
     let output_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/images")
@@ -237,8 +249,27 @@ fn run_capture() -> TestResult<String> {
         "Sigy Desktop Workstation",
         options,
         Box::new(move |cc| {
-            let app = DesktopApp::new(data_dir, mode, Some(cc.egui_ctx.clone()))?;
+            let mut app = DesktopApp::new(data_dir, mode, Some(cc.egui_ctx.clone()))?;
+            if let Ok(name @ ("carmine" | "sienna" | "grove")) = capture.as_deref() {
+                app.model_mut().accent = name.parse()?;
+            }
+            if file == "desktop-orbit.png" {
+                app.model_mut().display = sigy_desktop::display::Display::orbital_simulation();
+            }
+            if file == "desktop-display.png" {
+                app.model_mut().display = sigy_desktop::display::Display::simulation();
+            }
             Ok(Box::new(ScreenshotApp {
+                preview: (file == "desktop-home.png").then(|| {
+                    let mut model = sigy_desktop::state::DesktopModel::new(
+                        "preview".into(),
+                        "Local library".into(),
+                        mode,
+                    );
+                    model.connection = ConnectionState::Disconnected("Library not created".into());
+                    model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
+                    model
+                }),
                 inner: app,
                 started_at: Instant::now(),
                 ready_frames: 0,
@@ -272,6 +303,7 @@ fn run_capture() -> TestResult<String> {
 }
 
 struct ScreenshotApp {
+    preview: Option<sigy_desktop::state::DesktopModel>,
     inner: DesktopApp,
     started_at: Instant,
     ready_frames: u32,
@@ -304,7 +336,12 @@ impl eframe::App for ScreenshotApp {
             connected && loaded
         };
 
-        render_ui(self.inner.model_mut(), ui);
+        render_ui(
+            self.preview
+                .as_mut()
+                .unwrap_or_else(|| self.inner.model_mut()),
+            ui,
+        );
 
         if let Ok(guard) = self.captured.lock()
             && guard.is_some()

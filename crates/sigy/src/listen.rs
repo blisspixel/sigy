@@ -65,6 +65,9 @@ pub enum ListenCommand {
         /// Immutable `http_audio` revision. This command does not accept a URL.
         #[arg(long)]
         revision: String,
+        /// Stop this live listen when the launching client closes stdin.
+        #[arg(long)]
+        cancel_on_stdin: bool,
         /// `null` discards samples. `system` uses a local output adapter when available.
         #[arg(long, default_value = "system", value_parser = ["system", "null"])]
         destination: String,
@@ -189,7 +192,8 @@ pub async fn execute(
             id,
             revision,
             destination,
-        } => play_source(directory, id, revision, destination, json).await,
+            cancel_on_stdin,
+        } => play_source(directory, id, revision, destination, json, *cancel_on_stdin).await,
         ListenCommand::Play {
             session,
             destination,
@@ -308,12 +312,14 @@ async fn play_source(
     revision: &str,
     destination: &str,
     json: bool,
+    cancel_on_stdin: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let destination = PlaybackDestination::parse(destination)?;
+    let cancel = crate::panel::setup_cancel(cancel_on_stdin, None).await?;
     if let ListenStart::Existing(started) = start_listen(directory, id, revision).await? {
         return replay(id, &started, json);
     }
-    let played = finish_new_listen(directory, id, destination, std::future::pending()).await?;
+    let played = finish_new_listen(directory, id, destination, cancel).await?;
     let mut stdout = std::io::stdout().lock();
     write_new_listen(&mut stdout, id, revision, destination, &played, json)
 }

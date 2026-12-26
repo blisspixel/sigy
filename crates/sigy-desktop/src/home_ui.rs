@@ -16,125 +16,212 @@ pub fn render_home_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &De
     ScrollArea::vertical()
         .id_salt("home_workspace_scroll")
         .show(ui, |ui| {
-            render_actions(model, ui, palette);
-            render_onboarding_checklist(model, ui, palette);
-            ui.add_space(10.0);
-            render_since_last_visit_card(model, ui, palette);
-        });
-}
-
-fn render_actions(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.add_space(12.0);
-    ui.label(RichText::new("What would you like to do?").size(28.0));
-    ui.label(
-        RichText::new("Browse offline. Confirm before fetching stations, listening or recording.")
-            .color(palette.text_muted),
-    );
-    ui.add_space(10.0);
-    ui.columns(3, |columns| {
-        for (column, (title, subtitle, tab)) in columns.iter_mut().zip([
-            (
-                "Explore stations",
-                "Browse the globe or find a city",
-                WorkspaceTab::WorldDesk,
-            ),
-            (
-                "Play a recording",
-                "Review audio and gaps",
-                WorkspaceTab::RadioDvr,
-            ),
-            (
-                "Read a transcript",
-                "Search and compare passages",
-                WorkspaceTab::Reader,
-            ),
-        ]) {
-            crate::theme::surface(palette).show(column, |ui| {
-                ui.set_width(ui.available_width());
-                if ui.add(crate::theme::primary(title, palette)).clicked() {
-                    model.select_tab(tab);
-                }
-                ui.label(subtitle);
-            });
-        }
-    });
-    ui.add_space(12.0);
-}
-
-fn render_onboarding_checklist(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    let connected = matches!(model.connection, ConnectionState::Connected { .. });
-    let cached_count = model
-        .workspace
-        .as_ref()
-        .and(model.station_page.as_ref())
-        .map_or(0, |page| page.entries.len());
-
-    crate::theme::surface(palette).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new("Local setup").strong().size(18.0));
-        ui.add_space(4.0);
-
-        // Step 1: Private local library (delegated cleanly to `sigy library init`).
-        ui.horizontal_wrapped(|ui| {
-            let library_ready = model.library_presence.is_present();
-            let (badge, color) = if library_ready {
-                ("Ready", palette.ok)
-            } else {
-                ("Set up", palette.warn)
-            };
-            ui.label(RichText::new(badge).strong().color(color));
-            ui.label(format!("Library {}", model.data_dir_display));
-            if !library_ready && ui.button("Initialize Library...").clicked() {
-                model.request_confirmation(PendingAction::InitLibrary);
-            }
-        });
-
-        // Step 2: Shared background service (`sigy service start`).
-        ui.horizontal_wrapped(|ui| {
-            let (badge, color, desc) = if connected {
-                ("Connected", palette.ok, "Local service is running.")
-            } else {
-                ("Offline", palette.warn, "Waiting for the local service.")
-            };
-            ui.label(RichText::new(badge).strong().color(color));
-            ui.label(desc);
-            if !connected
-                && model.library_presence.is_present()
-                && ui.button("Start Local Service...").clicked()
-            {
-                model.request_confirmation(PendingAction::StartService);
-            }
-        });
-
-        // Step 3: Directory station cache.
-        ui.horizontal_wrapped(|ui| {
-            let (badge, color) = if cached_count > 0 {
-                ("Ready", palette.ok)
-            } else {
-                ("Empty", palette.warn)
-            };
-            ui.label(RichText::new(badge).strong().color(color));
-            ui.label(format!("Stations in this view: {cached_count}"));
-            if connected && ui.button("Fetch Directory Page...").clicked() {
-                model.request_confirmation(PendingAction::RefreshDirectory);
-            }
-            if cached_count > 0 && ui.button("Open World Desk (1)").clicked() {
-                model.select_tab(WorkspaceTab::WorldDesk);
-            }
-        });
-
-        if let Some(refresh) = &model.last_refresh {
+            render_welcome(model, ui, palette);
+            ui.add_space(18.0);
+            ui.label(RichText::new("Your library").size(21.0).strong());
             ui.add_space(4.0);
-            ui.label(
-                RichText::new(format!(
-                    "Last directory fetch {}: {} ({} accepted, {} skipped)",
-                    refresh.id, refresh.state, refresh.accepted, refresh.skipped
-                ))
-                .size(12.5)
-                .color(palette.text_muted),
-            );
+            ui.columns(3, |columns| {
+                for (column, (title, description, tab)) in columns.iter_mut().zip([
+                    (
+                        "World Desk",
+                        "Find a station by city or tag",
+                        WorkspaceTab::WorldDesk,
+                    ),
+                    (
+                        "Radio DVR",
+                        "Review recordings and gaps",
+                        WorkspaceTab::RadioDvr,
+                    ),
+                    (
+                        "Reader",
+                        "Compare transcript passages",
+                        WorkspaceTab::Reader,
+                    ),
+                ]) {
+                    let mut text = eframe::egui::text::LayoutJob::default();
+                    for (line, size, color) in [
+                        (title, 18.0, palette.text_primary),
+                        ("\n", 6.0, palette.text_muted),
+                        (description, 13.5, palette.text_muted),
+                    ] {
+                        text.append(
+                            line,
+                            0.0,
+                            eframe::egui::TextFormat::simple(
+                                eframe::egui::FontId::proportional(size),
+                                color,
+                            ),
+                        );
+                    }
+                    if column
+                        .add(
+                            eframe::egui::Button::new(text)
+                                .wrap()
+                                .corner_radius(12)
+                                .min_size(eframe::egui::vec2(column.available_width(), 82.0)),
+                        )
+                        .clicked()
+                    {
+                        model.select_tab(tab);
+                    }
+                }
+            });
+            ui.add_space(16.0);
+            if matches!(model.connection, ConnectionState::Connected { .. })
+                || model.recent_changes.is_some()
+            {
+                render_since_last_visit_card(model, ui, palette);
+            }
+        });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NextStep {
+    Create,
+    Connect,
+    Wait,
+    Fetch,
+    Browse,
+}
+
+fn next_step(model: &DesktopModel) -> NextStep {
+    if !model.library_presence.is_present() {
+        return NextStep::Create;
+    }
+    match model.connection {
+        ConnectionState::Disconnected(_) => NextStep::Connect,
+        ConnectionState::Connected { .. } if !model.stations_loading() => {
+            if model
+                .station_page
+                .as_ref()
+                .is_some_and(|page| page.entries.is_empty())
+                && model.name_query.is_empty()
+                && model.language_query.is_empty()
+                && model.tag_query.is_empty()
+                && !model.favorites_only
+                && !model.healthy_only
+                && model.selected_country.is_none()
+                && model.selected_place.is_none()
+                && model.station_cursor_history.is_empty()
+            {
+                NextStep::Fetch
+            } else {
+                NextStep::Browse
+            }
         }
-    });
+        _ => NextStep::Wait,
+    }
+}
+
+fn welcome_copy(step: NextStep) -> (&'static str, &'static str, &'static str, &'static str) {
+    match step {
+        NextStep::Create => (
+            "01   /   LOCAL SETUP",
+            "Welcome to Sigy",
+            "Create a private library on this computer for stations, recordings and transcripts.",
+            "Create library...",
+        ),
+        NextStep::Connect => (
+            "02   /   LOCAL SETUP",
+            "Open your library",
+            "Start the local service to browse your stations and recordings.",
+            "Start local service...",
+        ),
+        NextStep::Wait => (
+            "LOCAL LIBRARY",
+            "Opening your library",
+            "Waiting for the local service. You can check its status in System.",
+            "View system",
+        ),
+        NextStep::Fetch => (
+            "03   /   STATION DIRECTORY",
+            "Find your first station",
+            "Fetch a page from the public radio directory. You can browse the saved stations offline.",
+            "Fetch stations...",
+        ),
+        NextStep::Browse => (
+            "LOCAL LIBRARY",
+            "Explore the airwaves",
+            "Browse your saved directory offline. Choose a station on the globe or search by name.",
+            "Open World Desk",
+        ),
+    }
+}
+
+fn render_welcome(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
+    use eframe::egui;
+    let step = next_step(model);
+    let (caption, heading, body, action) = welcome_copy(step);
+    ui.add_space(10.0);
+    egui::Frame::NONE
+        .fill(palette.panel_bg)
+        .inner_margin(32)
+        .corner_radius(18)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            ui.set_min_width(width);
+            let start = ui.cursor().min;
+            let wide = width > 650.0;
+            if wide {
+                ui.set_width(width * 0.56);
+            }
+            ui.label(RichText::new(caption).size(12.0).color(palette.accent));
+            ui.add_space(7.0);
+            ui.label(RichText::new(heading).size(34.0).strong());
+            ui.label(RichText::new(body).size(16.0).color(palette.text_muted));
+            if step == NextStep::Create || step == NextStep::Connect {
+                ui.label(
+                    RichText::new(&model.data_dir_display)
+                        .size(13.0)
+                        .monospace(),
+                );
+            }
+            ui.add_space(10.0);
+            if ui.add(crate::theme::primary(action, palette)).clicked() {
+                match step {
+                    NextStep::Create => model.request_confirmation(PendingAction::InitLibrary),
+                    NextStep::Connect => model.request_confirmation(PendingAction::StartService),
+                    NextStep::Wait => model.select_tab(WorkspaceTab::SystemStatus),
+                    NextStep::Fetch => model.request_confirmation(PendingAction::RefreshDirectory),
+                    NextStep::Browse => model.select_tab(WorkspaceTab::WorldDesk),
+                }
+            }
+            ui.label(
+                RichText::new("You confirm before Sigy fetches, plays or records a station.")
+                    .size(13.0)
+                    .color(palette.text_muted),
+            );
+            if wide {
+                let center = start + egui::vec2(width * 0.79, 110.0);
+                for n in -36_i16..=36 {
+                    let t = f32::from(n) / 36.0;
+                    let h = (1.0 - t * t)
+                        * (12.0
+                            + 55.0 * (t * 8.0 + 0.9).cos().powi(2)
+                            + 22.0 * (t * 23.0).sin().abs());
+                    ui.painter().vline(
+                        center.x + t * width * 0.19,
+                        center.y - h..=center.y + h,
+                        (
+                            width * 0.003,
+                            palette.accent.gamma_multiply(1.0 - t.abs() * 0.8),
+                        ),
+                    );
+                }
+            }
+            ui.set_width(width);
+            if let Some(refresh) = &model.last_refresh {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Last directory fetch {}: {} ({} accepted, {} skipped)",
+                        refresh.id, refresh.state, refresh.accepted, refresh.skipped
+                    ))
+                    .size(12.5)
+                    .color(palette.text_muted),
+                );
+            }
+        });
 }
 
 fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
@@ -143,7 +230,9 @@ fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: 
         ui.set_width(ui.available_width());
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Recent activity").strong().size(18.0));
-            let (badge, color) = if model.recent_changes.is_none() {
+            let (badge, color) = if model.recent_changes.is_none()
+                || !matches!(model.connection, ConnectionState::Connected { .. })
+            {
                 ("Awaiting data".to_owned(), palette.text_muted)
             } else if unseen > 0 {
                 (format!("{unseen} unseen"), palette.accent)
@@ -218,4 +307,41 @@ fn render_since_last_visit_card(model: &mut DesktopModel, ui: &mut Ui, palette: 
             );
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{state::LibraryPresence, theme::ThemeMode};
+    #[test]
+    fn setup_distinguishes_unavailable_empty_and_filtered_views() {
+        let mut model = DesktopModel::new("setup".into(), "test".into(), ThemeMode::Dark);
+        model.library_presence = LibraryPresence::Missing;
+        assert_eq!(next_step(&model), NextStep::Create);
+        model.library_presence = LibraryPresence::Present;
+        assert_eq!(next_step(&model), NextStep::Wait);
+        model.connection = ConnectionState::Disconnected("offline".into());
+        assert_eq!(next_step(&model), NextStep::Connect);
+        model.connection = ConnectionState::Connected {
+            event_cursor: 0,
+            event_epoch: None,
+            service_pid: None,
+            uptime_seconds: None,
+        };
+        model.station_page = Some(sigy_client::OrderedStationPage {
+            entries: Vec::new(),
+            favorite_ids: Vec::new(),
+            next_after: None,
+            missing_coordinates_count: None,
+            catalog: sigy_service::discovery::ordered::DirectoryCatalog {
+                namespace: "radio-browser".into(),
+                revision: 1,
+                comparison: "test".into(),
+            },
+        });
+        assert_eq!(next_step(&model), NextStep::Fetch);
+        model.favorites_only = true;
+        assert_eq!(next_step(&model), NextStep::Browse);
+        assert_eq!(model.take_commands(), Vec::new());
+    }
 }

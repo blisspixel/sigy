@@ -474,6 +474,7 @@ fn panel_admits_a_registered_favorite_beyond_the_first_page_without_private_cont
         directory.path(),
         &["radio", "add", id, "--revision", "favorite:v1"],
     )?;
+    check_closed_player(directory.path())?;
     let played = invoke(
         directory.path(),
         &[
@@ -506,6 +507,29 @@ fn panel_admits_a_registered_favorite_beyond_the_first_page_without_private_cont
 }
 
 #[cfg(windows)]
+fn check_closed_player(path: &std::path::Path) -> TestResult {
+    let cancelled = invoke(
+        path,
+        &[
+            "listen",
+            "source",
+            "closed-player",
+            "--revision",
+            "favorite:v1",
+            "--destination",
+            "null",
+            "--cancel-on-stdin",
+        ],
+    )?;
+    assert!(!cancelled.status.success());
+    let diagnostic = String::from_utf8(cancelled.stderr)?;
+    assert!(
+        diagnostic.contains("stdin is already closed"),
+        "{diagnostic}"
+    );
+    Ok(())
+}
+
 fn favorite_page(stream_url: &str) -> std::io::Result<DirectoryServer> {
     let stations = (1..=20)
         .map(|number| {
@@ -696,16 +720,8 @@ fn explicit_click_is_one_request_and_discards_the_stream_url() -> TestResult {
         "127.0.0.1",
     ];
     success(directory.path(), &command)?;
-    success(directory.path(), &command)?;
     let clicked = wait_click(directory.path(), "heard")?;
-    assert_eq!(clicked["directory_click"]["state"], "completed");
-    assert_eq!(clicked["directory_click"]["acknowledged"], true);
-    assert_eq!(clicked["directory_click"]["station_id"], STATION);
-    let rendered = clicked.to_string();
-    assert!(!rendered.contains("secret-stream"));
-    assert!(!rendered.contains("/json/vote/"));
-    let paths = clicks.paths.lock().map_err(|_| "click paths")?.clone();
-    assert_eq!(paths, vec![format!("/json/url/{STATION}")]);
+    // Check the two-second floor after completion, before launching the replay CLI.
     let early = invoke(
         directory.path(),
         &[
@@ -721,6 +737,15 @@ fn explicit_click_is_one_request_and_discards_the_stream_url() -> TestResult {
         ],
     )?;
     assert!(!early.status.success());
+    success(directory.path(), &command)?;
+    assert_eq!(clicked["directory_click"]["state"], "completed");
+    assert_eq!(clicked["directory_click"]["acknowledged"], true);
+    assert_eq!(clicked["directory_click"]["station_id"], STATION);
+    let rendered = clicked.to_string();
+    assert!(!rendered.contains("secret-stream"));
+    assert!(!rendered.contains("/json/vote/"));
+    let paths = clicks.paths.lock().map_err(|_| "click paths")?.clone();
+    assert_eq!(paths, vec![format!("/json/url/{STATION}")]);
     assert_eq!(clicks.paths.lock().map_err(|_| "click paths")?.len(), 1);
     success(directory.path(), &["service", "stop"])?;
     service.wait()?;

@@ -2,6 +2,10 @@
 
 Reviewed 2026-12-25 at [7e2c792](https://github.com/blisspixel/sigy/commit/7e2c792ad015498827ee06245a4bc533e8355195). Stage 7 remains open. No stage has exited. Start with the [build order](../../ROADMAP.md#whats-next) and use the [dated evidence](progress.md) for details, including skipped checks and failed runs.
 
+## Desktop follow-up
+
+The desktop now guides first launch, keeps browsing separate from listening and uses a sibling Rust player for live output. See the [desktop guide](../usage.md#native-desktop-sigy-desktop) and [capture method](interface-images.md#native-desktop-workstation). Device playback, screen reader behavior and native rendering on each target still need operator qualification.
+
 ## What passed
 
 - [Main verification](https://github.com/blisspixel/sigy/actions/runs/51657039398) passed cargo verify and Unix build and lint on macOS and Ubuntu x64 and ARM64 after [wave 22](https://github.com/blisspixel/sigy/pull/99). This covers the Rust 1.101.0 update and Linux ARM64 build path. A build does not qualify a physical audio device.

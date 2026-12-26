@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261226.2 (2026-12-26)
+
+Source-only development checkpoint. No binaries, models or stage exit.
+
+- F10 opens a full-screen map and station tour with service events. A separate `--demo` simulation animates fictional routes offline.
+- System appearance defaults to Graphite. Choose Carmine, Sienna or Grove for alternate map and interface palettes.
+- Home now guides local setup. The workspace rail, mapped station list and keyboard browsing keep selection separate from playback.
+- Confirmed station playback uses the sibling Rust player. Stop stays available across workspaces. Closing the desktop requests cancellation through the player input pipe.
+
 ## 0.1.0-dev.20261226 (2026-12-26)
 
 Source-only desktop preview. No stage has exited. No binaries or models are distributed.
