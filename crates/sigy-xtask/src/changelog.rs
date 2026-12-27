@@ -81,6 +81,7 @@ Nothing yet.
         let changelog = fs::read_to_string(root.join("CHANGELOG.md"))
             .map_err(|error| format!("could not read CHANGELOG.md: {error}"))?;
         for version in [
+            "0.1.0-dev.20260923",
             "0.1.0-dev.20260925",
             "0.1.0-dev.20260930",
             "0.1.0-dev.20260930.1",
@@ -112,6 +113,12 @@ Nothing yet.
             "0.1.0-dev.20261216",
             "0.1.0-dev.20261223",
             "0.1.0-dev.20261224",
+            "0.1.0-dev.20261226",
+            "0.1.0-dev.20261226.2",
+            "0.1.0-dev.20261226.3",
+            "0.1.0-dev.20261226.4",
+            "0.1.0-dev.20261227",
+            "0.1.0-dev.20261227.1",
         ] {
             assert!(
                 heading_present(&changelog, version),

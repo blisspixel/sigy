@@ -770,11 +770,11 @@ impl Actor {
             .dvr_status()?
             .decoder
             .ok_or(Error::InvalidInput(
-                "DVR decoder is not configured; use dvr configure",
+                "DVR decoder is not configured. Use dvr set-decoder",
             ))?;
         if !super::doctor::decoder_is_file(&path) {
             return Err(Error::InvalidInput(
-                "DVR decoder is not a file; use dvr configure",
+                "DVR decoder is not a file. Use dvr set-decoder",
             ));
         }
         let _group = recordings::audio::NativeAudioGroup::for_decoder()?;

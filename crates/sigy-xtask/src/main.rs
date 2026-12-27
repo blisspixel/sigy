@@ -3,6 +3,7 @@
 mod changelog;
 mod coastline;
 mod coverage;
+mod land;
 mod linux_runner;
 mod scripts;
 mod vendor;
@@ -58,6 +59,16 @@ fn run() -> Result<(), Error> {
                 return Err(Error::Check(usage.into()));
             }
             coverage::verify_report(Path::new(&manifest), Path::new(&report))
+        }
+        "land" => {
+            let source = args
+                .next()
+                .ok_or_else(|| Error::Check("usage: land SOURCE_GEOJSON".into()))?;
+            land::convert(
+                Path::new(&source),
+                &root.join("crates/sigy/assets/ne_110m_land.rle"),
+            )
+            .map_err(Error::Check)
         }
         "coastline" => {
             let source = args

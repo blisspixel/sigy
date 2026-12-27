@@ -12,7 +12,7 @@ use retained::ReaderCommand;
 
 /// Playback needs the user's own decoder; Sigy never downloads one.
 pub(crate) const NO_DECODER: &str =
-    "no decoder is configured. Set one with `sigy dvr configure --decoder ABSOLUTE_PATH_TO_FFMPEG`";
+    "no decoder is configured. Set one with `sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG`";
 
 #[derive(Debug, Subcommand)]
 pub enum ListenCommand {

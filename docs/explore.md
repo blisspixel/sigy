@@ -16,6 +16,10 @@ Choose **Regions** for a region or subregion such as Africa, Eastern Africa, the
 
 If a town is absent, type the local name and choose **Search this text in transcripts**. This searches saved text without guessing coordinates. **Worldwide** clears the geographic and radio filters. **Rotate view** changes the camera alone.
 
+### Change the map
+
+Choose **Globe** or **Map**, then open **Layers**. **Schematic** is the starting view. **Land** fills coastlines, while **Shaded land** varies the tint with approximate daylight. Switching layers keeps your station selection. The [globe](images/desktop-atlas.png) and [flat map](images/desktop-map.png) use bundled geography. Small islands can be missing at this scale. A station marker is an approximate directory location. Neither daylight nor the marker predicts reception.
+
 ## Add a local news source
 
 1. Select a city or country the outlet covers. On **News**, expand **Add RSS or Atom feed**.
@@ -51,10 +55,10 @@ Each side checks up to 1,000 recent candidates before filtering and returns up t
 
 ## Save a pair for review
 
-1. Start with a [saved audio finding](usage.md#cite-an-article-and-a-recording-together). In **Watch**, select its monitor, enter the finding ID and choose **Inspect Finding**.
+1. Start with a [saved audio finding](usage.md#cite-an-article-and-a-recording-together). In **Watch**, select its monitor, enter the finding ID and choose **Inspect Finding**. Select **Play original** to check the cited passage first. Confirm the finding, recording and interval or cancel without starting audio.
 2. Return to **World Desk** and choose **Compare**. Search for the exact monitor term. Expand **Source details** under the article. Check the passage from Watch, enter a new finding ID and choose **Review link**. The linked audio comes from Watch, even if other recordings appear beside the article.
 3. Confirm only after checking the monitor, article revision and audio finding. The service checks both passages and the monitor's active sources. The link is permanent. Saving it does not preserve the underlying media beyond its retention policy.
-4. Choose **Saved findings** and then **Review finding** to revisit the pair. The list spans all monitors and places and shows up to 50 entries. A newer revision leaves the cited words intact. **Play original** checks the recording again after confirmation.
+4. Choose **Saved findings** and then **Review finding** to revisit the pair. The list spans all monitors and places and shows up to 50 entries. A newer revision leaves the cited words intact. **Play original** uses the same finding ID as Watch. The service checks current availability after confirmation. If retention removed the passage, its text remains readable.
 
 ![A fictional Nairobi article and French recording with its English translation and exact playback range](images/desktop-finding.png)
 

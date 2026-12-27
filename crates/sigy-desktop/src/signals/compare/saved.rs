@@ -3,7 +3,7 @@ use super::{
     DesktopCommand, DesktopModel, DesktopPalette, PendingAction, Results, RichText, Ui,
     WorkspaceTab, egui, excerpt,
 };
-use sigy_client::{FindingOriginal, NewsCorroborationRef, NewsFindingSpec, NewsFindingView};
+use sigy_client::{NewsCorroborationRef, NewsFindingSpec, NewsFindingView};
 
 impl DesktopModel {
     pub fn read_news_findings(&mut self, selection: Option<(String, String)>) {
@@ -169,31 +169,7 @@ pub(super) fn detail(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette, row:
             ui.colored_label(p.warn, "A newer transcript or translation is available.");
         }
         ui.add_space(10.0);
-        if let (FindingOriginal::Retained, Some(start_us), Some(end_us)) =
-            (audio.original, audio.start_us, audio.end_us)
-            && start_us < end_us
-        {
-            ui.label(format!(
-                "{}   to   {}",
-                crate::timeline::timestamp(start_us),
-                crate::timeline::timestamp(end_us)
-            ));
-            if ui
-                .add_enabled(
-                    m.active_listen.is_none(),
-                    crate::theme::primary("Play original...", p),
-                )
-                .clicked()
-            {
-                m.request_confirmation(PendingAction::PlayExcerpt {
-                    recording_id: audio.recording_id.clone(),
-                    start_us,
-                    end_us,
-                });
-            }
-        } else {
-            ui.label("Original audio unavailable at citation time.");
-        }
+        crate::watch_ui::finding_player(m, ui, p, audio);
         if ui.button("Open Reader").clicked() {
             m.reader
                 .transcript_id_input

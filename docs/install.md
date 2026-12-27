@@ -2,6 +2,8 @@
 
 Sigy is a development preview. The source installer has been exercised on Windows x86_64, including an isolated checkout install. Native macOS and Linux installs have not been qualified. There is no release binary or crates.io application package yet. Read the [current evidence](development/progress.md) before relying on a capability.
 
+**Before upgrading**, [back up the stopped library](usage.md#backup-and-restore). Install matching CLI, desktop and service builds for IPC v74 and restart the service. Opening an older catalog migrates it to v68. A restored library needs a new local decoder path. Use `sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG` to keep the existing limits.
+
 ## Prerequisites
 
 - Git and a working Rust build environment. The installer uses the repository's pinned Rust 1.101.0 toolchain. If Cargo is absent, it installs Rust for the current user through the official rustup installer. Windows native dependencies may require the [Microsoft C++ build tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/).

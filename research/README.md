@@ -1,11 +1,12 @@
 # Research index
 
-Research baseline: **September 20, 2026**. Latest research/evidence update: **December 15, 2026**. Individual notes retain their review dates and distinguish research from measurements.
+Research baseline: **September 20, 2026**. Latest research/evidence update: **December 27, 2026**. Individual notes retain their review dates and distinguish research from measurements.
 
 This folder records primary-source findings, measured experiments, design implications, competing approaches, and unanswered questions. It supports the [intent](../INTENT.md) and [design documents](../docs/README.md). Each note distinguishes completed measurements from proposed work and technology selection.
 
 | Topic | Research note |
 | --- | --- |
+| Citation recovery, language trials, offline cartography and the ten open issues | [53. What a saved passage can prove](53-evidence-review.md) and [Spanish calibration](experiments/local-asr/spanish-recovery.md) |
 | Post-quantum standards, hybrid TLS/SSH/MTCs, Ascon, and December 2026 PQC landscape | [52. Post-quantum and modern encryption (Dec 2026)](52-post-quantum-and-modern-encryption-2026.md) |
 | World-listening desk visual identity and phosphor study | [51. World-listening desk identity study](51-world-listening-desk-identity-study.md) |
 | Maintenance, compatible dependencies, and delivery waves | [50. Maintenance and delivery waves](50-maintenance-and-delivery-waves.md) |

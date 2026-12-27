@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DvrOperation {
     Status {},
+    SetDecoder {
+        decoder: String,
+    },
     Configure {
         quota_bytes: u64,
         minimum_free_bytes: u64,

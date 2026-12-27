@@ -302,8 +302,26 @@ fn restore_clears_imported_decoder_path() -> TestResult {
 
     let restored_path = root.path().join("restored");
     restore(&root.path().join("backup"), &restored_path)?;
-    let restored = Library::open(&restored_path, false)?;
+    let mut restored = Library::open(&restored_path, false)?;
     assert!(restored.store().dvr_status()?.decoder.is_none());
+    let decoder = std::env::current_exe()?;
+    let decoder = decoder.to_str().ok_or("decoder path")?;
+    let store = restored.store_mut();
+    store.configure_dvr(1_234_567_891, 123_456_789, 31, decoder)?;
+    let expected = serde_json::to_value(store.dvr_status()?)?;
+    store.clear_dvr_decoder()?;
+    let before = serde_json::to_value(store.dvr_status()?)?;
+    for invalid in ["ffmpeg", restored_path.to_str().ok_or("library path")?] {
+        assert!(store.set_dvr_decoder(invalid).is_err());
+        assert_eq!(serde_json::to_value(store.dvr_status()?)?, before);
+    }
+    store.set_dvr_decoder(decoder)?;
+    drop(restored);
+    let reopened = Library::open(&restored_path, false)?;
+    assert_eq!(
+        serde_json::to_value(reopened.store().dvr_status()?)?,
+        expected
+    );
     Ok(())
 }
 

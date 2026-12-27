@@ -78,7 +78,7 @@ pub use server::{request, run, run_with_remote};
 pub use source_maintenance::{SourceMaintenanceOperation, SourceMaintenancePage};
 pub use task::{TaskOperation, TaskPage};
 
-pub const PROTOCOL_VERSION: u32 = 73;
+pub const PROTOCOL_VERSION: u32 = 74;
 pub const MAX_CLIENTS: usize = 32;
 pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_BYTES: usize = 256 * 1024;
@@ -909,6 +909,7 @@ pub fn apply(store: &mut Store, operation: Operation) -> Result<Snapshot> {
 fn apply_dvr(store: &mut Store, command: DvrOperation) -> Result<crate::storage::dvr::DvrStatus> {
     match command {
         DvrOperation::Status {} => (),
+        DvrOperation::SetDecoder { decoder } => store.set_dvr_decoder(&decoder)?,
         DvrOperation::Configure {
             quota_bytes,
             minimum_free_bytes,

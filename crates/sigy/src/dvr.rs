@@ -14,6 +14,11 @@ use std::{
 pub enum DvrCommand {
     /// Show the rolling storage policy and reserved/retained bytes.
     Status,
+    /// Authorize an installed `FFmpeg` after restore. Keep all DVR storage limits.
+    SetDecoder {
+        /// Absolute path to a trusted `FFmpeg` executable.
+        decoder: PathBuf,
+    },
     /// Set the storage policy and an installed ffmpeg decoder. No downloads.
     Configure {
         /// Managed media quota in decimal gigabytes.
@@ -38,6 +43,16 @@ impl DvrCommand {
         Ok(Operation::Dvr {
             command: match self {
                 Self::Status => DvrOperation::Status {},
+                Self::SetDecoder { decoder } => {
+                    if !decoder.is_absolute() {
+                        return Err(
+                            "pass an absolute path to the installed FFmpeg executable".into()
+                        );
+                    }
+                    DvrOperation::SetDecoder {
+                        decoder: decoder_path(decoder)?,
+                    }
+                }
                 Self::Prune => DvrOperation::Prune {},
                 Self::Configure {
                     quota_gb,
@@ -302,7 +317,7 @@ pub fn render_policy(writer: &mut impl Write, policy: &DvrStatus, ink: Ink) -> i
             ink.tint(Tone::Ok, "configured")
         } else {
             format!(
-                "{}. Set it with dvr configure --decoder ABSOLUTE_PATH_TO_FFMPEG",
+                "{}. Set it with dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG",
                 ink.tint(Tone::Attention, "not configured")
             )
         }
@@ -649,7 +664,9 @@ mod tests {
         let text = String::from_utf8(bytes)?;
         assert!(text.contains("DVR: 17 B used or reserved of 9.0 PB (17 of 9007199254740993 bytes). 9.0 PB available."), "{text}");
         assert!(text.contains("Free-space floor: 256 B."), "{text}");
-        assert!(text.contains("not configured. Set it with dvr configure --decoder"));
+        assert!(
+            text.contains("not configured. Set it with dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG")
+        );
         assert!(text.contains("Kept and archived recordings are protected"));
         policy.decoder = Some("private-decoder-path".into());
         bytes = Vec::new();

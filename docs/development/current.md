@@ -1,8 +1,10 @@
 # First release handoff
 
-Reviewed 2026-12-27. **Stage 7 is the goal. No stage has exited.** The verified baseline for the audio and place work is [6a8a028](https://github.com/blisspixel/sigy/commit/6a8a02842a97a76d9771f7118c32be964eeeefef). The [source checkpoint](https://github.com/blisspixel/sigy/releases/tag/v0.1.0-dev.20261226.4) contains no supported binaries or models. See the [roadmap](../../ROADMAP.md#whats-next) and [dated evidence](progress.md).
+Reviewed 2026-12-27. **Stage 7 is the goal. No stage has exited.** The previous verified baseline is [25467dc](https://github.com/blisspixel/sigy/commit/25467dc168d3d59e3223c4487746772598aaeaf6). That [source checkpoint](https://github.com/blisspixel/sigy/releases/tag/v0.1.0-dev.20261227) contains no supported binaries or models. See the [roadmap](../../ROADMAP.md#whats-next) and [dated evidence](progress.md).
 
 ## What works today
+
+[Replay and recovery](../decisions/0154-citation-replay-and-restore.md) now share a protected reader across Watch, World Desk and the CLI. Use matching IPC v74 clients and service. Catalog v68 is unchanged. [Back up before opening an older catalog](../usage.md#backup-and-restore).
 
 - [World Desk](../explore.md) searches the bundled place index and your own library. A place connects saved news, nearby radio and transcript search. The desktop previews up to 32 recent articles across all configured outlets. [Compare](../explore.md#compare-mentions) searches a larger time window across saved articles, transcript cues and their translations. [Saved findings](../explore.md#save-a-pair-for-review) can link an article to a stored monitor cue. A text mention, an outlet's coverage and an event location are different kinds of information.
 - [Reader](../images/desktop-reader.png) pairs source cues with translations. [Radio DVR](../images/desktop-dvr.png) shows gaps and retained intervals. Confirmed replay requires a single available segment. [Caption review](../caption-review.md) describes the optional WebVTT handoff and its limits.
@@ -11,9 +13,11 @@ Reviewed 2026-12-27. **Stage 7 is the goal. No stage has exited.** The verified 
 
 ## What passed
 
-[PR 110](https://github.com/blisspixel/sigy/pull/110), [main](https://github.com/blisspixel/sigy/actions/runs/52048966290) and [tag verification](https://github.com/blisspixel/sigy/actions/runs/52054462277) passed at the baseline above. Local Windows verification passed 1,752 tests, 25 native media checks and the visual gallery. All seven crates exceeded 80% line coverage. The desktop measured 81.90%. The [capture notes](interface-images.md) distinguish fixture screenshots from device tests. Keep these figures attached to that revision.
+[PR 112](https://github.com/blisspixel/sigy/pull/112), [main](https://github.com/blisspixel/sigy/actions/runs/52084147994) and [tag verification](https://github.com/blisspixel/sigy/actions/runs/52089563308) passed at the previous baseline. Its local receipt records 1,765 workspace tests, 26 native media checks and 88 scorer tests. Seven crates exceeded 80% line coverage. The [capture notes](interface-images.md) distinguish fixture screenshots from device tests. Keep these figures attached to that revision.
 
 ## What evidence to collect next
+
+The [Windows calibration](../../research/experiments/local-asr/spanish-recovery.md) found five of six reference terms on the three recordings with text. A fourth, near-silent recording produced no cues and left two further terms unretrieved. All four transcript pages and replay lengths survived a verified restore. The [linked citation fixture](review-journey.md) uses separate synthetic words. The two checks still leave a gap between service receipts and a listener identifying the quote.
 
 **First, run one complete journey on a declared device.** Use a fresh library, a permitted feed, a permitted recording and a licensed speech sample. Record the revision, OS, device, model, decoder, language pair, source permissions and expected transcript before starting. Use the [operator checklist](review-journey.md). This tests the handoffs a user depends on and exposes failures that isolated fixtures cannot detect.
 
@@ -23,7 +27,7 @@ Reviewed 2026-12-27. **Stage 7 is the goal. No stage has exited.** The verified 
 
 ## Open issues and decisions
 
-All nine items below were open at review. The [live tracker](https://github.com/blisspixel/sigy/issues) takes precedence over this snapshot.
+All ten items below were open at review. See the [dated review and measurements](../../research/53-evidence-review.md). The [live tracker](https://github.com/blisspixel/sigy/issues) takes precedence over this snapshot.
 
 | Issue | Next decision and why |
 | --- | --- |
@@ -36,5 +40,6 @@ All nine items below were open at review. The [live tracker](https://github.com/
 | [#61 Verified updates](https://github.com/blisspixel/sigy/issues/61) | Qualify signed artifacts, trust enrollment, rollback and clean updates on supported platforms. Keep source updates until these checks pass. |
 | [#101 Remote authentication](https://github.com/blisspixel/sigy/issues/101) | Qualify certificate authentication independently of hybrid key agreement before broadening the remote security claim. |
 | [#13 Local news](https://github.com/blisspixel/sigy/issues/13) | Check regional feeds, per-URL history, ambiguous place names, repeated syndication and per-host pacing. [Linked citations](../decisions/0153-linked-findings.md) now preserve both revisions. Verify them with permitted publishers and real recordings. This later-stage work does not block the first release. |
+| [#113 Offline atlas](https://github.com/blisspixel/sigy/issues/113) | Compare [shaded](../images/desktop-atlas.png) and plain land with the schematic on matched devices. Collect independent identification errors, idle load, GPU latency and assistive technology results before deciding on a default. |
 
 Update this page when the candidate changes. Keep historical failures and exact test receipts in [progress](progress.md).

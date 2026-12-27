@@ -35,25 +35,16 @@ jobs:
       - name: Classify tag and require changelog heading
         id: classify
         shell: bash
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            tag="${{ inputs.tag }}"
+            tag="$REQUESTED_TAG"
           else
             tag="${GITHUB_REF_NAME}"
           fi
-          version="${tag#v}"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          if [[ "${version}" == *"-dev" || "${version}" == *"-dev."* ]]; then
-            echo "source_only=true" >> "$GITHUB_OUTPUT"
-            echo "Source-only development checkpoint ${tag}: refusing binary packaging."
-          else
-            echo "source_only=false" >> "$GITHUB_OUTPUT"
-            grep -F "## ${version} " CHANGELOG.md \
-              || grep -F "## ${version} (" CHANGELOG.md \
-              || grep -Fx "## ${version}" CHANGELOG.md
-          fi
+          bash scripts/release-tag.sh "$tag" CHANGELOG.md >> "$GITHUB_OUTPUT"
 
   package:
     name: Package (${{ matrix.target }})
@@ -84,6 +75,8 @@ jobs:
             binary: sigy
             desktop_binary: sigy-desktop
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_VERSION: ${{ needs.gate.outputs.version }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -103,7 +96,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          version="${{ needs.gate.outputs.version }}"
+          version="$RELEASE_VERSION"
           stage_one() {
             local stem="$1"
             local bin_name="$2"
@@ -129,7 +122,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = "${{ needs.gate.outputs.version }}"
+          $version = $env:RELEASE_VERSION
           function Stage-One {
             param([string]$Stem, [string]$BinName)
             $stage = Join-Path dist $Stem
@@ -141,7 +134,7 @@ jobs:
             }
             $zipPath = Join-Path dist "$Stem.zip"
             Compress-Archive -Path $stage -DestinationPath $zipPath -Force
-            Remove-Item -Recurse -Force $stage
+            Remove-Item -Recurse -Force -LiteralPath $stage
             $hash = (Get-FileHash -Algorithm SHA256 $zipPath).Hash.ToLowerInvariant()
             "$hash  $Stem.zip" | Set-Content -NoNewline -Path (Join-Path dist "$Stem.sha256")
             Add-Content -NoNewline -Path (Join-Path dist "$Stem.sha256") -Value "`n"

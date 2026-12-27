@@ -958,7 +958,7 @@ fn capture_dispatch_label(captures: &sigy_service::control::CaptureStatus) -> &'
             "unavailable (native containment blocked; see sigy doctor)"
         }
         Some(CaptureDispatchReason::DecoderNotFile) => {
-            "unavailable (configured decoder is not a file; use sigy dvr configure)"
+            "unavailable (configured decoder is not a file, use sigy dvr set-decoder)"
         }
         None => "requires running service and configured DVR",
     }

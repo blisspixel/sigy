@@ -3,7 +3,7 @@
 
 use super::{
     Assets, Duration, Instant, Path, Read, RunningChild, TcpListener, TestResult, Write,
-    add_profile, expect, record_and_pin, success, thread,
+    add_profile, add_translator, expect, invoke, record_and_pin, success, thread, translate,
 };
 use serde_json::Value;
 
@@ -142,6 +142,152 @@ fn verify_cue(dir: &Path, item: &str) -> TestResult {
     Ok(())
 }
 
+fn cite_pair(dir: &Path, files: &Path, item: &str) -> TestResult {
+    let model = files.join("mt.gguf");
+    std::fs::write(&model, b"fixture translation model")?;
+    add_translator(dir, files, &model, ("mt-echo", "echo", "fr"), "30")?;
+    let job = translate(dir, "mt-1", "mt-echo")?;
+    assert_eq!(job["state"], "succeeded", "{job}");
+    success(
+        dir,
+        &[
+            "monitor",
+            "create",
+            "fair",
+            "--name",
+            "Fair",
+            "--goal",
+            "Review reports",
+            "--term",
+            "fr:bonjour",
+            "--term",
+            "fr:Nairobi",
+            "--source",
+            "radio:v1",
+            "--daily-minutes",
+            "60",
+            "--total-hours",
+            "2",
+            "--translation-profile",
+            "mt-echo",
+        ],
+    )?;
+    success(
+        dir,
+        &[
+            "monitor",
+            "finding",
+            "fair",
+            "speech",
+            "add",
+            "--transcript",
+            "pin",
+            "--transcript-revision",
+            "1",
+            "--translation-revision",
+            "1",
+            "--ordinal",
+            "0",
+        ],
+    )?;
+    let mut link = [
+        "news",
+        "find",
+        "fair",
+        "pair",
+        "wire",
+        item,
+        "--revision",
+        "1",
+        "--audio-finding",
+        "speech",
+        "--term",
+        "Nairobi",
+    ];
+    // Only the headline contains Nairobi. The rejected attempt must leave the ID free.
+    assert!(!invoke(dir, &link)?.status.success());
+    link[11] = "bonjour";
+    let pair = success(dir, &link)?;
+    let finding = &pair["news"]["finding"];
+    assert_eq!(finding["item_id"], item, "{pair}");
+    assert_eq!(finding["audio_monitor_version"], 1);
+    assert_eq!(finding["audio_finding_id"], "speech");
+    assert_eq!(finding["audio"]["original_script"], "bonjour");
+    assert_eq!(finding["audio"]["english"], "EN bonjour");
+    assert_eq!(finding["audio"]["start_us"], 0);
+    assert_eq!(finding["audio"]["end_us"], 400_000);
+    Ok(())
+}
+
+fn replay(dir: &Path, request: &str) -> TestResult {
+    let args = [
+        "listen",
+        "finding",
+        "fair",
+        "speech",
+        "--request",
+        request,
+        "--destination",
+        "null",
+    ];
+    let played = success(dir, &args)?;
+    assert_eq!(played["recording_id"], "morning", "{played}");
+    assert_eq!(played["seek_us"], 0);
+    assert_eq!(played["requested_end_us"], 400_000);
+    assert_eq!(played["decoder_completed"], true, "{played}");
+    assert_eq!(played["replayed"], false);
+    let receipt = success(dir, &args)?;
+    assert_eq!(receipt["replayed"], true, "{receipt}");
+    assert_eq!(receipt["decoder_completed"], false);
+    Ok(())
+}
+
+fn restore_pair(dir: &Path, root: &Path, expected: &Value) -> TestResult {
+    let backup = root.join("backup");
+    let backup = backup.to_str().ok_or("backup path")?;
+    let restored = root.join("restored");
+    let into = restored.to_str().ok_or("restore path")?;
+    let manifest = success(dir, &["library", "backup", backup])?;
+    assert_eq!(
+        success(dir, &["library", "verify-backup", backup])?,
+        manifest
+    );
+    assert_eq!(
+        success(dir, &["library", "restore", backup, "--into", into])?,
+        manifest
+    );
+    let mut service = RunningChild::start(&restored)?;
+    let found = success(&restored, &["news", "finding", "fair", "pair"])?;
+    assert_eq!(&found["news"]["finding"], expected);
+    let blocked = invoke(
+        &restored,
+        &[
+            "listen",
+            "finding",
+            "fair",
+            "speech",
+            "--request",
+            "no-decoder",
+            "--destination",
+            "null",
+        ],
+    )?;
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("dvr set-decoder"));
+    let mut expected_policy = success(&restored, &["dvr", "status"])?["dvr"].clone();
+    assert!(expected_policy["decoder"].is_null());
+    assert_eq!(expected_policy["quota_bytes"], 1_000_000_000);
+    let decoder = std::env::var("SIGY_TEST_FFMPEG")?;
+    let configured = success(&restored, &["dvr", "set-decoder", &decoder])?;
+    expected_policy["decoder"] = serde_json::to_value(Path::new(&decoder).canonicalize()?)?;
+    assert_eq!(configured["dvr"], expected_policy);
+    replay(&restored, "restored-pair")?;
+    let status = success(&restored, &["service", "status"])?;
+    assert_eq!(status["budgets"][0]["limit_usd"], "0.000000");
+    success(&restored, &["service", "stop"])?;
+    service.wait()
+}
+
 #[test]
 #[ignore = "requires SIGY_TEST_FFMPEG and sigy-test-recognizer; run cargo verify-media"]
 fn nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart() -> TestResult {
@@ -171,6 +317,7 @@ fn nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart() ->
     let city = ["--country", "KE", "--place", place];
     assert_eq!(compare(dir, &city)?["outlet_count"], 0);
     success(dir, &["news", "geotag", "wire", &item, "--revision", "1"])?;
+    cite_pair(dir, files.path(), &item)?;
     success(dir, &["service", "stop"])?;
     service.wait()?;
 
@@ -191,6 +338,27 @@ fn nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart() ->
         "source_declared"
     );
     verify_cue(dir, &item)?;
+    let get = ["news", "finding", "fair", "pair"];
+    let mut original = success(dir, &get)?["news"]["finding"].clone();
+    assert!(original["audio"]["stale_transcript"].is_null());
+    success(
+        dir,
+        &[
+            "analysis",
+            "correct",
+            "pin",
+            "--expect",
+            "1",
+            "--ordinal",
+            "0",
+            "--text",
+            "salut",
+        ],
+    )?;
+    original["audio"]["stale_transcript"] = true.into();
+    assert_eq!(success(dir, &get)?["news"]["finding"], original);
+    replay(dir, "after-correction")?;
     success(dir, &["service", "stop"])?;
-    restarted.wait()
+    restarted.wait()?;
+    restore_pair(dir, files.path(), &original)
 }

@@ -15,6 +15,9 @@ use sigy_core::geo::{
 
 use crate::theme::{DesktopPalette, f64_to_f32};
 
+mod atlas;
+pub use atlas::Surface;
+
 const COASTLINE_RAW: &str = include_str!("../../sigy/assets/ne_110m_coastline.txt");
 
 /// Parsed Natural Earth 1:110m coastline polylines shared across all desktop frames.
@@ -43,6 +46,7 @@ pub struct GlobeCamera {
     pub center_lon: f64,
     pub center_lat: f64,
     pub flat_map: bool,
+    pub surface: Surface,
 }
 
 impl Default for GlobeCamera {
@@ -51,6 +55,7 @@ impl Default for GlobeCamera {
             center_lon: -15.0,
             center_lat: 22.0,
             flat_map: false,
+            surface: Surface::Schematic,
         }
     }
 }
@@ -222,7 +227,7 @@ pub fn show_globe(
         .map(SolarPosition::at);
 
     if camera.flat_map {
-        paint_flat_map(&painter, viewport, solar, palette);
+        paint_flat_map(&painter, viewport, *camera, solar, palette);
     } else {
         paint_orthographic_globe(&painter, viewport, *camera, solar, palette);
     }
@@ -512,7 +517,9 @@ pub(crate) fn paint_orthographic_globe(
         );
     }
     paint_sphere(painter, viewport, ortho, solar, palette);
-    if viewport.radius >= 125.0 {
+    if camera.surface != Surface::Schematic {
+        atlas::paint(painter, viewport, camera, solar, palette);
+    } else if viewport.radius >= 125.0 {
         for &point in land_texture() {
             if let Some(pos) = ortho.project(point) {
                 let center = viewport.ortho_pos(pos.x, pos.y);
@@ -596,6 +603,7 @@ fn paint_ortho_arc(
 fn paint_flat_map(
     painter: &egui::Painter,
     viewport: GlobeViewport,
+    camera: GlobeCamera,
     solar: Option<SolarPosition>,
     palette: &DesktopPalette,
 ) {
@@ -605,7 +613,9 @@ fn paint_flat_map(
     );
     painter.rect_filled(map_rect, 4.0, palette.globe_ocean_day);
 
-    if let Some(sun) = solar {
+    if camera.surface != Surface::Schematic {
+        atlas::paint(painter, viewport, camera, solar, palette);
+    } else if let Some(sun) = solar {
         let cols = 36_i16;
         let rows = 18_i16;
         let cell_w = map_rect.width() / f32::from(cols);
@@ -710,6 +720,7 @@ mod tests {
             center_lon: 0.0,
             center_lat: 0.0,
             flat_map: false,
+            surface: Surface::Schematic,
         };
         let pins = vec![
             MapStationPin {

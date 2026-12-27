@@ -2,9 +2,9 @@
 
 Use this checklist to collect evidence for [the release handoff](current.md). It is a proposed manual test. It records no completed run. Use a disposable library, permitted material and a known audio output. Keep private URLs, speech and device identifiers out of public logs.
 
-The automated check `nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart` in `cargo verify-media` uses a fresh library, a loopback feed, WAV audio and a stand-in transcript. It checks inferred versus declared location and exact cue identity after restart. Live coverage, recognition quality, device playback and GUI accessibility still need the manual checks below.
+The automated check `nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart` in `cargo verify-media` uses a fresh library, a loopback feed, WAV audio and a stand-in transcript. It checks inferred versus declared location, rejects a one-sided term, preserves the linked passage through correction and restart, and decodes it to the null sink. It also checks a repeated request, verifies the backup, restores to a new directory, and requires a local decoder before another replay. Live coverage, recognition quality, device playback and GUI accessibility still need the manual checks below.
 
-For [linked evidence](../explore.md#save-a-pair-for-review), record the monitor version and both citation IDs. After a service restart, review the saved pair and check the original cue times against the recording. Correct the transcript in the disposable library. Check that the saved words stay put and the newer revision is flagged. Try linking a term absent from the audio and verify that no finding appears.
+For [linked evidence](../explore.md#save-a-pair-for-review), record the monitor version and both citation IDs. After a service restart, review the saved pair and check the original cue times against the recording. Correct the transcript in the disposable library. Play the same citation from Watch and from the saved pair. Compare the recording and interval in both confirmations. Check that the saved words stay put and the newer revision is flagged. Try linking a term absent from the audio and verify that no finding appears.
 
 ## Record the setup
 
@@ -25,7 +25,7 @@ For [linked evidence](../explore.md#save-a-pair-for-review), record the monitor 
 5. **Find the quote.** Open a transcript, then search its place name in World Desk. Check that results take focus while the existing transcript stays available. Change the query before the first request returns. The last query must own the results. Inspect both the original and translation, including stale revision labels.
 6. **Listen and stop.** Cancel the first confirmation. Verify no audio starts. Confirm a retained hit, compare the heard passage to the reference, and check the end boundary. Test stop and a missing output device. Record audible output separately from decoder progress. A missing device must not alter capture.
 7. **Check access.** Repeat the selection, confirmation, cancellation and return journey with keyboard and screen reader. Record the first inaccessible control, its announced name and focus destination. Check System, Light, Dark and high contrast at each claimed scale.
-8. **Restore.** Follow [backup and restore](../usage.md#backup-and-restore) using a fresh destination. Compare recording identities, retained media, source revisions, gaps, citations and pending liabilities. Preserve the original library until the comparison passes.
+8. **Restore.** Follow [backup and restore](../usage.md#backup-and-restore) using a fresh destination. Compare recording identities, retained media, source revisions, gaps, citations and pending liabilities. Check that the decoder is cleared. Run `sigy --data-dir NEW_LIBRARY_DIRECTORY dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG`, compare the exact quota, retention, reserve and usage again and replay with a fresh request. Preserve the original library until the comparison passes.
 
 ## Decide what the evidence supports
 
