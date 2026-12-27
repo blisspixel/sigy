@@ -12,6 +12,8 @@ Open `sigy-desktop` and choose **World Desk**. Browse regions, countries and cit
 
 ![World Desk showing Nairobi, two fictional outlets and saved stories labelled by coverage and place mention](docs/images/desktop-news.png)
 
+Use **Layers** to try the [shaded globe](docs/images/desktop-atlas.png) or [flat map](docs/images/desktop-map.png) offline. In **Watch**, inspect a saved finding and choose **Play original** to hear the cited passage. The same control appears beside a linked article.
+
 [Compare news and speech](docs/explore.md#compare-mentions) · [Saved evidence](docs/explore.md#save-a-pair-for-review) · [Radio map](docs/images/desktop-dark.png) · [Light mode](docs/images/desktop-light.png) · [Radio DVR](docs/images/desktop-dvr.png) · [Reader](docs/images/desktop-reader.png) · [News wall](docs/images/desktop-outlets.png)
 
 ## Terminal
@@ -40,6 +42,8 @@ SIGY_WITH_DESKTOP=1 sh -c 's=$(curl --proto =https --tlsv1.2 -fsS https://raw.gi
 ```
 
 For audio, [configure FFmpeg](docs/install.md#first-use). Run `sigy doctor` to check local readiness.
+
+**Upgrading an existing library?** [Back it up with the service stopped](docs/usage.md#backup-and-restore). Update the CLI, service and desktop together for IPC v74. Older catalogs upgrade to v68 on open. After a restore, `sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG` reconnects playback without resetting storage limits.
 
 ## What's next
 

@@ -4,6 +4,14 @@ Updated: 2026-12-27. Status: active implementation toward the first complete rel
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-27 Replay, recovery and the offline map
+
+[Decision 0154](../decisions/0154-citation-replay-and-restore.md) connects Watch and World Desk to the existing protected finding reader. The expanded native fixture passed on Windows. It rejected a one-sided term, retained the revision through correction, decoded the saved interval, returned a receipt on repetition, verified the backup and replayed after restore. A restored library refused playback until the operator set the decoder. The new IPC v74 operation kept the 1 GB quota. Storage tests also exercise byte values that cannot be expressed in whole CLI units. The catalog stays at v68.
+
+The [issue review](../../research/53-evidence-review.md) records the offline land source, measurements and remaining qualification. The native capture harness produced [15 matched frames](interface-images.md#native-desktop-workstation) across five presets and three scales. The existing schematic remains the default. The [Spanish experiment](../../research/experiments/local-asr/spanish-recovery.md) uses licensed calibration audio. Keep the operator journey and independent listening trial open.
+
+The release workflow validates a single tag and its changelog heading before emitting packaging outputs. The policy script classified all 35 existing development tags and the new candidate as source-only. Regression cases also exercise malformed names, missing headings and non-development tags. No release trust or stage-exit claim changes.
+
 ## 2026-12-27 Linked monitor findings
 
 [Decision 0153](../decisions/0153-linked-findings.md) records the storage contract for a [saved article and audio pair](../explore.md#save-a-pair-for-review). Catalog v68 and IPC v73 add explicit links to existing audio findings. A detail read returns both passages with their original revisions and any newer revision flags. The CLI can link by ID. World Desk uses the finding inspected in Watch and asks before publishing. The fixture does not establish source independence, real publisher coverage or recognition quality.

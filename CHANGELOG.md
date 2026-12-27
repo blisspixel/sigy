@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261227.1 (2026-12-27)
+
+Source-only development checkpoint. Back up the stopped library before upgrading. Update the CLI, service and desktop together for IPC v74, then restart the service. The catalog stays at v68.
+
+- Play the exact saved citation from Watch or a linked World Desk finding. Confirm the recording and cue times before the service checks retained audio.
+- Restore playback with `sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG` without changing the library's quota, retention period or free-space reserve.
+- Try **Layers** in World Desk to show land or shaded land on the globe and flat map. These experimental views use bundled Natural Earth polygons. Schematic remains the default.
+- Exercise the saved pair through a correction, replay, backup and clean restore. Check tag names and changelog headings before staging release files.
+
 ## 0.1.0-dev.20261227 (2026-12-27)
 
 Source-only development checkpoint. No binaries, models or stage exit.
@@ -407,7 +416,7 @@ Not a supported release and no roadmap stage exit. Catalog schema and local IPC 
 - Fixed Unix issues found by a Linux container run: `library init` now makes the library directory private, and the control socket naming passes Clippy.
 - Designed the scaling architecture: a stage graph of level-triggered reconcilers, warm workers, measured capacity, and a `sigy worker` for a spare GPU machine.
 
-## Through 0.1.0-dev.20260923
+## 0.1.0-dev.20260923 (cumulative changes through this source checkpoint)
 
 - Transcribed one published recording locally. The revision is original script. No measured recognizer is selected, so each cue script is empty and the wording label is uncertain. A gap has no cue. Replay and a rollback before commit do not publish a second transcript. The decision is 0 USD. The global limit stays unchanged, and no paid request is reserved. Catalog schema is v23. Local IPC is v24.
 - Bound analysis to one published recording. The pin stores the retained checksum and the media clock, including gaps for the uncovered plan. A cleanup receipt does not admit analysis. An unpublished or mismatched recording is refused. A replaced worker cannot publish over the newer revision. The pin has no source URL. Catalog schema is v22. Local IPC is v23.
