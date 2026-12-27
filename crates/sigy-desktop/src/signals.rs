@@ -15,7 +15,7 @@ use sigy_service::{
 pub struct Signals {
     pub search: String,
     pub news: bool,
-    pub africa: bool,
+    pub region: Option<regions::Region>,
     pub library: Library,
     pub outlet: Option<String>,
     pub draft: Draft,
@@ -118,12 +118,7 @@ impl Change {
     }
 }
 
-// Geographic grouping for browsing the offline country index, including territories.
-const AFRICA: &str = "DZ AO BJ BW BF BI CV CM CF TD KM CG CD CI DJ EG GQ ER SZ ET GA GM GH GN GW KE LS LR LY MG MW ML MR MU YT MA MZ NA NE NG RE RW SH ST SN SC SL SO ZA SS SD TZ TG TN UG EH ZM ZW IO TF";
-fn african(code: &str) -> bool {
-    AFRICA.split_whitespace().any(|c| c == code)
-}
-
+mod regions;
 pub(crate) fn area_matches(m: &DesktopModel, area: &NewsCoverageArea) -> bool {
     if let Some(city) = &m.selected_place {
         return area.country_code == city.country_code
@@ -135,7 +130,9 @@ pub(crate) fn area_matches(m: &DesktopModel, area: &NewsCoverageArea) -> bool {
     if let Some(c) = &m.selected_country {
         return area.country_code == c.code;
     }
-    !m.signals.africa || african(&area.country_code)
+    m.signals
+        .region
+        .is_none_or(|r| r.includes(&area.country_code))
 }
 
 fn mentions(text: &str, name: &str) -> bool {
@@ -155,11 +152,7 @@ impl DesktopModel {
             .as_ref()
             .map(|p| p.name.as_str())
             .or_else(|| self.selected_country.as_ref().map(|c| c.name.as_str()))
-            .unwrap_or(if self.signals.africa {
-                "Africa"
-            } else {
-                "Worldwide"
-            })
+            .unwrap_or_else(|| self.signals.region.map_or("Worldwide", |r| r.name))
     }
 
     fn outlets(&self) -> impl Iterator<Item = &Outlet> {
@@ -222,49 +215,10 @@ impl DesktopModel {
         self.signals.search.clear();
         self.signals.news = true;
     }
-    fn region(&mut self) {
-        self.clear_station_filters();
-        self.signals.africa = true;
-        self.signals.news = true;
-        self.signals.search.clear();
-        self.camera.focus(20.0, 3.0);
-    }
-}
-
-fn suggestions(m: &mut DesktopModel, ui: &mut Ui) {
-    let term = m.signals.search.trim().to_owned();
-    if !term.is_empty() {
-        if "africa".starts_with(&term.to_lowercase())
-            && ui.selectable_label(false, "Africa   /   Region").clicked()
-        {
-            m.region();
-        }
-        if let Ok(list) = countries::page(&term, "en", None) {
-            for c in list.entries.into_iter().take(3) {
-                if ui
-                    .selectable_label(false, format!("{}   /   {}", c.name, c.code))
-                    .clicked()
-                {
-                    m.choose_country(c);
-                }
-            }
-        }
-        if let Ok(list) = places::page(&term, "", "en", None) {
-            for city in list.entries.into_iter().take(5) {
-                if ui
-                    .selectable_label(
-                        false,
-                        format!("{}, {}   /   City", city.name, city.country_code),
-                    )
-                    .clicked()
-                {
-                    m.selected_country = None;
-                    m.select_place(Some(city));
-                    m.signals.search.clear();
-                    m.signals.news = true;
-                }
-            }
-        }
+    fn search_transcripts(&mut self, term: String) {
+        self.reader.archive_term = term;
+        self.queue_archive_search();
+        self.select_tab(WorkspaceTab::Reader);
     }
 }
 
@@ -272,47 +226,20 @@ pub(crate) fn location(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
     ui.label(RichText::new(m.area_label()).size(22.0).strong());
     ui.add(
         egui::TextEdit::singleline(&mut m.signals.search)
-            .hint_text("City, country or Africa")
+            .hint_text("Region, country or city")
             .desired_width(f32::INFINITY)
             .margin(8),
     );
-    suggestions(m, ui);
-    ui.horizontal_wrapped(|ui| {
-        if ui.small_button("Africa").clicked() {
-            m.region();
-        }
-        if (m.signals.africa || m.selected_place.is_some() || m.selected_country.is_some())
-            && ui.small_button("Worldwide").clicked()
-        {
-            m.clear_station_filters();
-            m.signals.search.clear();
-        }
-    });
-    if m.signals.africa {
-        egui::ComboBox::from_id_salt("africa")
-            .selected_text("Choose a country for radio")
-            .show_ui(ui, |ui| {
-                for code in AFRICA.split_whitespace() {
-                    if let Ok(page) = countries::page(code, "en", None)
-                        && let Some(c) = page.entries.into_iter().find(|c| c.code == code)
-                        && ui.selectable_label(false, &c.name).clicked()
-                    {
-                        m.choose_country(c);
-                    }
-                }
-            });
-    }
-    if m.selected_place.is_some() || m.selected_country.is_some() {
+    regions::suggestions(m, ui);
+    regions::browse(m, ui);
+    if m.selected_place.is_some() || m.selected_country.is_some() || m.signals.region.is_some() {
         ui.horizontal_wrapped(|ui| {
             if ui
                 .button("Search transcripts")
                 .on_hover_text("Search the local archive for this place name")
                 .clicked()
             {
-                m.reader.archive_term = m.area_label().into();
-                m.reader.archive_page = None;
-                m.queue_archive_search();
-                m.select_tab(WorkspaceTab::Reader);
+                m.search_transcripts(m.area_label().into());
             }
         });
     }
@@ -321,11 +248,11 @@ pub(crate) fn location(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
         let count = m.outlets().count();
         ui.selectable_value(&mut m.signals.news, true, format!("News   {count}"))
             .on_hover_text("Saved outlets covering this area");
-        ui.add_enabled_ui(!m.signals.africa, |ui| {
+        ui.add_enabled_ui(m.signals.region.is_none(), |ui| {
             let label = m
                 .station_page
                 .as_ref()
-                .filter(|_| !m.stations_loading() && !m.signals.africa)
+                .filter(|_| !m.stations_loading() && m.signals.region.is_none())
                 .map_or_else(
                     || "Radio".to_string(),
                     |page| format!("Radio   {}", page.entries.len()),
@@ -569,7 +496,7 @@ mod tests {
         render(&mut m);
         m.signals.outlet = Some("Local".into());
         assert_eq!(m.stories().count(), 1);
-        m.region();
+        regions::choose_region(&mut m, regions::africa_for_test().ok_or("Africa")?);
         assert_eq!(m.area_label(), "Africa");
         assert_eq!(m.stories().count(), 1);
         assert_eq!(m.signals.outlet, None);

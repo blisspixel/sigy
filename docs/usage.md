@@ -173,7 +173,7 @@ Choose **Play station** and confirm to start the installed sibling `sigy listen 
 
 In [Radio DVR](images/desktop-dvr.png), click a sealed or held segment or its history timestamp. Pick 5, 15 or 30 seconds. The highlighted preview ends at the first segment boundary or gap. Check the times and confirm **Play excerpt**. Selection alone is silent. **Playhead controls** manage separate service positions, including the Space and bracket shortcuts. To stop speaker playback, use **Stop session**.
 
-In **Reader**, choose **Play original** beside a transcript or translation to hear the exact source cue. The player checks the recording again after confirmation. A cue that crosses a segment boundary or includes missing audio fails as a whole. Use **Jump to DVR** to inspect it. Both views share one player with World Desk and use the installed CLI and FFmpeg.
+In **Reader**, [copy original captions for optional external review](caption-review.md) or choose **Play original** beside a transcript or translation to hear the exact source cue. The player checks the recording again after confirmation. A cue that crosses a segment boundary or includes missing audio fails as a whole. Use **Jump to DVR** to inspect it. Both views share one player with World Desk and use the installed CLI and FFmpeg.
 
 ### Navigation
 

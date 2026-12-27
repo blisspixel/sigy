@@ -10,7 +10,11 @@ Type **Nairobi** in the place field and select the city marked **KE**. The globe
 
 The example uses fictional outlets. A new library starts empty. Place lookup uses bundled geography. Choosing a place does not contact publishers, fetch a station directory, start audio or send your location anywhere.
 
-For a wider view, choose **Africa** to browse outlets by declared country. Choose a country to narrow the list and enable radio search. **Worldwide** clears the geographic and radio filters. **Rotate view** changes the camera alone.
+## Browse the world
+
+Choose **Regions** for a region or subregion such as Africa, Eastern Africa, the Caribbean or Southeast Asia. **Countries** lists the countries and territories in that region. Pick one to see outlets with matching coverage and enable radio search. Then use **Cities** to browse the entire indexed list for that country. The search box also accepts region, country and city names worldwide. Suggestions use the first page for each name search. Use the menus to reach other matches.
+
+If a town is absent, type the local name and choose **Search this text in transcripts**. This searches saved text without guessing coordinates. **Worldwide** clears the geographic and radio filters. **Rotate view** changes the camera alone.
 
 ## Add a local news source
 
@@ -41,3 +45,9 @@ Press **F10** in News to tour mapped outlets and see a saved headline when avail
 4. Compare the source, wording and date before drawing a conclusion. A shared name, a repeated bulletin or a translation can all look like independent agreement. Keep the [original evidence](usage.md#provenance-report-bundles).
 
 For keyboard workflows, open [the terminal explorer](usage.md#list-explorer). For feeds with audio enclosures, see [podcasts](usage.md#podcasts).
+
+## References and limits
+
+The bundled [country index](../assets/countries/cldr-48.2.0/README.md) includes 257 countries and territories. The [place index](../assets/places/geonames-2026-12-08/README.md) includes 2,639 cities and seats of government across 244 of them. Geographic inclusion says nothing about source availability. The 13 territories without indexed cities remain browsable by country.
+
+[Regional groups](../crates/sigy-desktop/src/signals/regions.rs) derive from Unicode CLDR 48.2.0 [territory containment](https://raw.githubusercontent.com/unicode-org/cldr-json/bb334e8d6250c9363e957e131bf7e6d08ec72f91/cldr-json/cldr-core/supplemental/territoryContainment.json) and the bundled English territory names under the [Unicode license](../assets/countries/cldr-48.2.0/LICENSE). The input SHA-256 was `9f7d2eed5278ebb7c302b7536e391708b237945c314d09a206c632c2fab45ee2`. Each geographic group's nested members were expanded into sorted territory codes. Some groups overlap. View centers are approximate. No geographic data is fetched at runtime.

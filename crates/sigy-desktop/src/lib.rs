@@ -6,6 +6,7 @@
 //! `WebView`, or embedded browser wrappers; zero direct SQLite or `Library` handles.
 
 pub mod bridge;
+mod captions;
 pub mod display;
 pub mod globe;
 pub mod home_ui;

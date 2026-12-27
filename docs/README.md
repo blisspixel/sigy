@@ -7,6 +7,7 @@
 | Install or update | [Build and first use](install.md) |
 | Explore a city or region | [World Desk walkthrough](explore.md) |
 | Work from the keyboard | [Terminal explorer](usage.md#list-explorer) and [commands](usage.md) |
+| Review a translation | [Original captions and optional Universal Translator handoff](caption-review.md) |
 | Follow a topic | [News](usage.md#news-sources), [monitors](usage.md#monitors), [claims](usage.md#claims) and [tasks](usage.md#tasks) |
 | Explore other signals | [Music](usage.md#music-intelligence), [receive-only signals](usage.md#receive-only-signals) and [workbench](usage.md#workbench) |
 | Review project status | [Active work](development/current.md), [roadmap](../ROADMAP.md) and [planning](planning/README.md) |

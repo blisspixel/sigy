@@ -546,17 +546,19 @@ async fn execute_reader_command(
             revision,
             target,
         } => load_transcript(client, id, revision, target, event_tx, notify).await,
-        DesktopCommand::SearchArchive { query } => match client.archive_search(query).await {
-            Ok(page) => {
-                emit(
-                    event_tx,
-                    notify,
-                    BackendEvent::ArchiveSearchLoaded(Box::new(page)),
-                )
-                .await;
-            }
-            Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
-        },
+        DesktopCommand::SearchArchive { query, generation } => {
+            let result = client
+                .archive_search(query)
+                .await
+                .map(Box::new)
+                .map_err(|e| e.to_string());
+            emit(
+                event_tx,
+                notify,
+                BackendEvent::ArchiveSearchLoaded { generation, result },
+            )
+            .await;
+        }
         DesktopCommand::CompareRevisions {
             id,
             left_revision,

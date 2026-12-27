@@ -181,6 +181,28 @@ fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
         summary.cue_count,
         summary.wording
     ));
+    let copy_page = ui
+        .add_enabled(
+            !transcript.cues.is_empty(),
+            egui::Button::new("Copy original page as WebVTT"),
+        )
+        .on_hover_text("Clipboard history and sync may retain the original cues and timings.");
+    if copy_page.clicked() {
+        let cues = transcript
+            .cues
+            .iter()
+            .map(|c| (c.ordinal, c.start_us, c.end_us, c.script.as_str()));
+        match crate::captions::webvtt(cues) {
+            Ok(content) => {
+                ui.ctx().copy_text(content);
+                model.status_banner = Some(format!(
+                    "Copied {} original cues from this page. Save as a UTF-8 .vtt file for subtitle review.",
+                    transcript.cues.len()
+                ));
+            }
+            Err(message) => model.last_error = Some(message.into()),
+        }
+    }
     if let Some(stale_rev) = transcript.stale_translation_of {
         ui.label(
             RichText::new(format!(

@@ -8,7 +8,7 @@ Explore a place through local news, radio and recorded speech. Follow a story ba
 
 ## Desktop
 
-Open `sigy-desktop` and choose **World Desk**. Search for Nairobi to see articles from your saved outlets, switch to nearby radio or search your transcripts. Add a public RSS or Atom feed to start a news collection. You choose when to contact a source.
+Open `sigy-desktop` and choose **World Desk**. Browse regions, countries and cities worldwide. Search for Nairobi to see articles from your saved outlets, switch to nearby radio or search your transcripts. Add a public RSS or Atom feed to start a news collection. You choose when to contact a source.
 
 ![World Desk showing Nairobi, two fictional outlets and saved stories labelled by coverage and place mention](docs/images/desktop-news.png)
 
@@ -44,7 +44,7 @@ For audio, [configure FFmpeg](docs/install.md#first-use). Run `sigy doctor` to c
 ## Guides
 
 - [Explore places and sources](docs/explore.md) · [Desktop controls](docs/usage.md#native-desktop-sigy-desktop) · [Podcasts](docs/usage.md#podcasts)
-- [Record and replay](docs/usage.md#recording-and-retention) · [Compare languages](docs/usage.md#analysis) · [Follow a topic](docs/usage.md#monitors)
+- [Record and replay](docs/usage.md#recording-and-retention) · [Compare languages](docs/usage.md#analysis) · [Review captions](docs/caption-review.md) · [Follow a topic](docs/usage.md#monitors)
 - [Documentation](docs/README.md) · [Product intent](INTENT.md) · [Verification and known limits](docs/development/progress.md)
 
 Use only sources you are authorized to access and record. Respect [privacy, copyright and local law](docs/usage.md#lawful-use). Check machine output against the original before quoting it.

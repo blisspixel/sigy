@@ -212,6 +212,7 @@ pub enum DesktopCommand {
         target: Option<String>,
     },
     SearchArchive {
+        generation: u64,
         query: ArchiveQuery,
     },
     CompareRevisions {
@@ -320,7 +321,10 @@ pub enum BackendEvent {
         translation: Option<Box<TranslationPage>>,
         dependencies: Option<Box<RevisionDependencies>>,
     },
-    ArchiveSearchLoaded(Box<ArchivePage>),
+    ArchiveSearchLoaded {
+        generation: u64,
+        result: std::result::Result<Box<ArchivePage>, String>,
+    },
     RevisionComparisonLoaded(Box<RevisionComparison>),
     RevisionDependenciesLoaded(Box<RevisionDependencies>),
     MonitorListLoaded(Vec<String>),
@@ -357,6 +361,7 @@ pub struct ReaderState {
     pub target_input: String,
     pub transcript: Option<TranscriptCuePage>,
     pub translation: Option<TranslationPage>,
+    pub archive_generation: u64,
     pub archive_term: String,
     pub archive_language: String,
     pub archive_target: String,
@@ -1043,6 +1048,8 @@ impl DesktopModel {
 
     /// Queue a bounded literal archive search using the Reader search fields.
     pub fn queue_archive_search(&mut self) {
+        self.reader.archive_generation = self.reader.archive_generation.wrapping_add(1);
+        self.reader.archive_page = None;
         let term = self.reader.archive_term.trim();
         if term.is_empty() {
             self.last_error = Some("Enter a literal search term for archive search.".into());
@@ -1062,8 +1069,10 @@ impl DesktopModel {
         match query.validate() {
             Ok(valid) => {
                 self.last_error = None;
-                self.pending_commands
-                    .push(DesktopCommand::SearchArchive { query: valid });
+                self.pending_commands.push(DesktopCommand::SearchArchive {
+                    generation: self.reader.archive_generation,
+                    query: valid,
+                });
             }
             Err(err) => {
                 self.last_error = Some(err.to_string());
@@ -1211,7 +1220,7 @@ impl DesktopModel {
 
     /// Select an offline country filter and update dependent offline place matches.
     pub fn select_country(&mut self, country: Option<Country>) {
-        self.signals.africa = false;
+        self.signals.region = None;
         self.signals.outlet = None;
         self.selected_country = country;
         self.selected_place = None;
@@ -1224,7 +1233,7 @@ impl DesktopModel {
         if let Some(chosen) = &place {
             self.camera.focus(chosen.longitude, chosen.latitude);
         }
-        self.signals.africa = false;
+        self.signals.region = None;
         self.signals.outlet = None;
         self.selected_place = place;
         self.queue_station_search();
@@ -1428,7 +1437,7 @@ impl DesktopModel {
                 self.playback_sessions = sessions;
             }
             BackendEvent::TranscriptLoaded { .. }
-            | BackendEvent::ArchiveSearchLoaded(_)
+            | BackendEvent::ArchiveSearchLoaded { .. }
             | BackendEvent::RevisionComparisonLoaded(_)
             | BackendEvent::RevisionDependenciesLoaded(_) => self.apply_reader_event(event),
             BackendEvent::MonitorListLoaded(_)
@@ -1474,9 +1483,16 @@ impl DesktopModel {
                 self.reader.dependencies = dependencies.map(|boxed| *boxed);
                 self.last_error = None;
             }
-            BackendEvent::ArchiveSearchLoaded(page) => {
-                self.reader.archive_page = Some(*page);
-                self.last_error = None;
+            BackendEvent::ArchiveSearchLoaded { generation, result }
+                if generation == self.reader.archive_generation =>
+            {
+                match result {
+                    Ok(page) => {
+                        self.reader.archive_page = Some(*page);
+                        self.last_error = None;
+                    }
+                    Err(message) => self.last_error = Some(message),
+                }
             }
             BackendEvent::RevisionComparisonLoaded(diff) => {
                 self.reader.comparison = Some(*diff);
@@ -2287,6 +2303,24 @@ mod tests {
         assert!(model.last_error.is_some());
     }
 
+    #[test]
+    fn late_archive_errors_cannot_replace_a_new_place() {
+        let mut m = DesktopModel::new("test".into(), "dir".into(), ThemeMode::Dark);
+        m.reader.archive_term = "Nairobi".into();
+        m.queue_archive_search();
+        m.reader.archive_term = "Osaka".into();
+        m.queue_archive_search();
+        m.apply_event(BackendEvent::ArchiveSearchLoaded {
+            generation: 1,
+            result: Err("old".into()),
+        });
+        assert_eq!(m.last_error, None);
+        m.apply_event(BackendEvent::ArchiveSearchLoaded {
+            generation: 2,
+            result: Err("current".into()),
+        });
+        assert_eq!(m.last_error.as_deref(), Some("current"));
+    }
     #[test]
     fn preview_selection_and_confirmation_are_independent_of_playhead() {
         let mut model = DesktopModel::new("desktop".into(), "test".into(), ThemeMode::Light);
