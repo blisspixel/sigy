@@ -536,14 +536,7 @@ fn cross_source_corroboration_collapses_syndicated_news_and_stays_unresolved() -
     Ok(())
 }
 
-#[test]
-fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestResult {
-    use crate::{
-        monitor::{MonitorSpec, MonitorTerm},
-        translation::{HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, TranslationProfile},
-    };
-    let dir = tempdir()?;
-    let mut store = Store::open(&dir.path().join("catalog.db"))?;
+fn seed_news_finding_sources(store: &mut Store) -> TestResult {
     store.register_source(
         "radio:tr-v1",
         &crate::sources::HttpSource::new(
@@ -564,6 +557,18 @@ fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestRe
         "Original report.",
     );
     store.commit_news_refresh(&feed_commit("src-tr", vec![article], 'a', 0), 200)?;
+    Ok(())
+}
+
+#[test]
+fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestResult {
+    use crate::{
+        monitor::{MonitorSpec, MonitorTerm},
+        translation::{HY_MT2_PLAIN, LLAMA_CPP_COMPLETION, TranslationProfile},
+    };
+    let dir = tempdir()?;
+    let mut store = Store::open(&dir.path().join("catalog.db"))?;
+    seed_news_finding_sources(&mut store)?;
     let mut mt = TranslationProfile {
         id: "prof-tr".into(),
         engine: LLAMA_CPP_COMPLETION.into(),
