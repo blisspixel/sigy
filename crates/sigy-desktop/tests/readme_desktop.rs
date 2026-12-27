@@ -435,10 +435,14 @@ fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::Des
     })
 }
 
-fn run_capture() -> TestResult<String> {
-    let harness = LocalHarness::start()?;
-    let capture = std::env::var("SIGY_DESKTOP_CAPTURE");
-    let (mode, file) = match capture.as_deref() {
+fn capture_preset(
+    capture: &Result<String, std::env::VarError>,
+) -> TestResult<(ThemeMode, &'static str)> {
+    Ok(match capture.as_deref() {
+        Ok("atlas") => (ThemeMode::Dark, "desktop-atlas.png"),
+        Ok("land") => (ThemeMode::Dark, "desktop-land.png"),
+        Ok("map") => (ThemeMode::Light, "desktop-map.png"),
+        Ok("contrast") => (ThemeMode::HighContrastDark, "desktop-contrast.png"),
         Ok("orbit") => (ThemeMode::Dark, "desktop-orbit.png"),
         Ok("display") => (ThemeMode::Dark, "desktop-display.png"),
         Ok("carmine") => (ThemeMode::Light, "desktop-carmine.png"),
@@ -455,14 +459,30 @@ fn run_capture() -> TestResult<String> {
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be finding, compare, reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be atlas, land, map, contrast, finding, compare, reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }
+    })
+}
+
+fn run_capture() -> TestResult<String> {
+    let capture = std::env::var("SIGY_DESKTOP_CAPTURE");
+    let (mode, file) = capture_preset(&capture)?;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (scale, output_path) = match std::env::var("SIGY_DESKTOP_CAPTURE_SCALE").as_deref() {
+        Ok(value @ ("100" | "150" | "200")) => {
+            let dir = root.join("target/atlas-qa");
+            std::fs::create_dir_all(&dir)?;
+            (
+                Some(value.parse::<f32>()? / 100.0),
+                dir.join(format!("{value}-{file}")),
+            )
+        }
+        Err(std::env::VarError::NotPresent) => (None, root.join("docs/images").join(file)),
+        _ => return Err("SIGY_DESKTOP_CAPTURE_SCALE must be 100, 150 or 200".into()),
     };
-    let output_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/images")
-        .join(file);
+    let harness = LocalHarness::start()?;
     let captured: Arc<Mutex<Option<Arc<egui::ColorImage>>>> = Arc::new(Mutex::new(None));
     let capture_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
@@ -481,7 +501,17 @@ fn run_capture() -> TestResult<String> {
         "Sigy Desktop Workstation",
         options,
         Box::new(move |cc| {
+            if let Some(scale) = scale {
+                cc.egui_ctx.set_pixels_per_point(scale);
+            }
             let mut app = DesktopApp::new(data_dir, mode, Some(cc.egui_ctx.clone()))?;
+            app.model_mut().camera.surface = match file {
+                "desktop-atlas.png" | "desktop-map.png" | "desktop-contrast.png" => {
+                    sigy_desktop::globe::Surface::Shaded
+                }
+                "desktop-land.png" => sigy_desktop::globe::Surface::Land,
+                _ => sigy_desktop::globe::Surface::Schematic,
+            };
             if let Ok(name @ ("carmine" | "sienna" | "grove")) = capture.as_deref() {
                 app.model_mut().accent = name.parse()?;
             }
@@ -493,6 +523,7 @@ fn run_capture() -> TestResult<String> {
             }
             Ok(Box::new(ScreenshotApp {
                 preview: preview_model(file, mode),
+                flat_map: file == "desktop-map.png",
                 orbit: file == "desktop-orbit.png",
                 inner: app,
                 started_at: Instant::now(),
@@ -527,6 +558,7 @@ fn run_capture() -> TestResult<String> {
 }
 
 struct ScreenshotApp {
+    flat_map: bool,
     preview: Option<sigy_desktop::state::DesktopModel>,
     orbit: bool,
     inner: DesktopApp,
@@ -558,7 +590,7 @@ impl eframe::App for ScreenshotApp {
                 }
                 model.tab = WorkspaceTab::WorldDesk;
                 model.utc_unix_seconds = FIXED_CLOCK_UTC_S;
-                model.camera.flat_map = false;
+                model.camera.flat_map = self.flat_map;
                 model.camera.focus(-2.0, 44.0);
                 model.selected_station_id = Some(NORTH_COAST_ID.to_owned());
                 model.status_banner = None;
@@ -591,6 +623,10 @@ impl eframe::App for ScreenshotApp {
             self.ready_frames = self.ready_frames.saturating_add(1);
             if self.ready_frames >= 6 && !self.screenshot_requested {
                 self.screenshot_requested = true;
+                println!(
+                    "Settled display at {} pixels per point",
+                    ctx.pixels_per_point()
+                );
                 let slot = Arc::clone(&self.captured);
                 let close_ctx = ctx.clone();
                 ctx.request_screenshot(move |image| {

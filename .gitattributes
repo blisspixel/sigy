@@ -1,4 +1,5 @@
 * text=auto eol=lf
+crates/sigy/assets/ne_110m_land.rle -text
 vendor/libsqlite3-sys/** -text
 vendor/processkit/** -text
 research/experiments/language-corpus/fleurs-screening-manifest.json -text

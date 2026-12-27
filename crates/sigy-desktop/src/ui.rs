@@ -686,6 +686,23 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
         ui.add_space(8.0);
         ui.selectable_value(&mut model.camera.flat_map, false, "Globe");
         ui.selectable_value(&mut model.camera.flat_map, true, "Map");
+        ui.menu_button("Layers", |ui| {
+            use crate::globe::Surface;
+            for (style, label) in [
+                (Surface::Schematic, "Schematic"),
+                (Surface::Land, "Land"),
+                (Surface::Shaded, "Shaded land"),
+            ] {
+                if ui
+                    .selectable_value(&mut model.camera.surface, style, label)
+                    .clicked()
+                {
+                    ui.close();
+                }
+            }
+            ui.separator();
+            ui.label("Offline geography. Daylight is approximate.");
+        });
         ui.menu_button("Rotate view", |ui| {
             for (label, lon, lat) in [
                 ("Americas", -82.0, 22.0),
