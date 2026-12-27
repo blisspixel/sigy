@@ -854,6 +854,7 @@ async fn verify_translations_and_publish_finding(lib_dir: &Path, item_id: &str) 
                 spec: Box::new(sigy_service::news::NewsFindingSpec {
                     monitor_id: "mon-river".to_owned(),
                     finding_id: "find-bad".to_owned(),
+                    audio_finding_id: None,
                     source_id: "alpine-post".to_owned(),
                     item_id: item_id.to_owned(),
                     item_revision: 1,
@@ -874,6 +875,7 @@ async fn verify_translations_and_publish_finding(lib_dir: &Path, item_id: &str) 
                 spec: Box::new(sigy_service::news::NewsFindingSpec {
                     monitor_id: "mon-river".to_owned(),
                     finding_id: "find-1".to_owned(),
+                    audio_finding_id: None,
                     source_id: "alpine-post".to_owned(),
                     item_id: item_id.to_owned(),
                     item_revision: 1,

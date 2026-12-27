@@ -311,7 +311,8 @@ async fn execute_command(
             )
             .await;
         }
-        DesktopCommand::CompareSources(_)
+        DesktopCommand::ReadFindings { .. }
+        | DesktopCommand::CompareSources(_)
         | DesktopCommand::LoadNews
         | DesktopCommand::ChangeNews(_) => {
             news_command(client, command, event_tx, notify).await;
@@ -389,7 +390,32 @@ async fn news_command(
     tx: &mpsc::Sender<BackendEvent>,
     notify: &Arc<dyn Fn() + Send + Sync>,
 ) {
-    use crate::signals::Change;
+    use crate::signals::{Change, compare::Results};
+    if let DesktopCommand::ReadFindings {
+        generation,
+        selection,
+    } = command
+    {
+        let result = if let Some((monitor, id)) = selection {
+            client
+                .news_show_finding(&monitor, &id)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|s| {
+                    s.finding
+                        .map(|v| Results::Detail(Arc::new(v)))
+                        .ok_or_else(|| "Missing finding".to_owned())
+                })
+        } else {
+            client
+                .news_list_findings(None, 50)
+                .await
+                .map(|s| Results::Saved(s.findings.into()))
+                .map_err(|e| e.to_string())
+        };
+        emit(tx, notify, BackendEvent::Compared { generation, result }).await;
+        return;
+    }
     if let DesktopCommand::CompareSources(q) = command {
         let result = client
             .news_corroborate(&q.term, q.city.as_deref(), q.country.as_deref(), q.hours)
@@ -397,7 +423,7 @@ async fn news_command(
             .map_err(|e| e.to_string())
             .and_then(|s| {
                 s.corroboration
-                    .map(Box::new)
+                    .map(|report| Results::Ready(Arc::new(report)))
                     .ok_or_else(|| "Missing comparison".to_owned())
             });
         emit(
@@ -413,6 +439,15 @@ async fn news_command(
     }
     if let DesktopCommand::ChangeNews(change) = command {
         let result = match change {
+            Change::Cite(spec) => {
+                let id = format!("{} / {}", spec.monitor_id, spec.finding_id);
+                let event = match client.news_publish_finding(*spec).await {
+                    Ok(_) => BackendEvent::CitationSaved(id),
+                    Err(e) => BackendEvent::Error(e.to_string()),
+                };
+                emit(tx, notify, event).await;
+                return;
+            }
             Change::Add(spec) => client.news_add_source(*spec).await.map(|_| true),
             Change::Fetch { id, .. } => client.news_refresh(&id, false).await.map(|_| false),
         };

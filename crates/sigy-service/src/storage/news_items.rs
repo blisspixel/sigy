@@ -22,12 +22,15 @@ use crate::{
 mod extensions;
 mod geotag;
 #[cfg(test)]
-mod tests;
+pub(in crate::storage) mod tests;
 
 pub use extensions::NewsItemTranslationInput;
 pub(in crate::storage) use geotag::migrate_067;
 #[cfg(test)]
-pub(crate) use geotag::revert_067_for_tests;
+pub(crate) fn revert_067_for_tests(connection: &Connection) -> Result<()> {
+    super::revert_068_for_tests(connection)?;
+    geotag::revert_067_for_tests(connection)
+}
 
 const MAX_NEWS_SOURCES: i64 = 64;
 pub(crate) const MAX_ITEMS_PER_SOURCE: usize = 500;

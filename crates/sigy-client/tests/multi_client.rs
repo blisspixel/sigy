@@ -733,6 +733,7 @@ async fn verify_missing_finding(
     let spec = sigy_client::NewsFindingSpec {
         monitor_id: "missing".into(),
         finding_id: "unsupported".into(),
+        audio_finding_id: None,
         source_id: item.source_id.clone(),
         item_id: item.id.clone(),
         item_revision: item.revision,

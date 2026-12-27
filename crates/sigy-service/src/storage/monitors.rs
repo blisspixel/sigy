@@ -78,7 +78,7 @@ pub(in crate::storage) fn monitor_version_in(
     })
 }
 
-fn latest_version(connection: &Connection, id: &str) -> Result<Option<MonitorVersion>> {
+pub(super) fn latest_version(connection: &Connection, id: &str) -> Result<Option<MonitorVersion>> {
     let row: Option<(u32, String, String, i64)> = connection
         .query_row(
             "SELECT version, spec_json, spec_sha256, created_ms FROM monitor_versions WHERE monitor_id = ?1 ORDER BY version DESC LIMIT 1",
@@ -161,7 +161,10 @@ fn applied_actions(connection: &Connection, id: &str, version: u32) -> Result<Ve
 }
 
 /// Sources followed under the latest version: its sources plus applied changes since.
-fn active_sources(connection: &Connection, version: &MonitorVersion) -> Result<Vec<String>> {
+pub(super) fn active_sources(
+    connection: &Connection,
+    version: &MonitorVersion,
+) -> Result<Vec<String>> {
     let mut active = version.spec.sources.clone();
     for proposal in applied_actions(connection, &version.monitor_id, version.version)? {
         match proposal {

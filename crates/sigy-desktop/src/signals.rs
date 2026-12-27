@@ -98,6 +98,7 @@ impl Draft {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Change {
+    Cite(Box<sigy_client::NewsFindingSpec>),
     Add(Box<NewsSourceSpec>),
     Fetch { id: String, origin: String },
 }
@@ -105,6 +106,23 @@ impl Change {
     #[must_use]
     pub fn summary(&self) -> String {
         match self {
+            Self::Cite(s) => format!(
+                "Save immutable finding {} / {} for '{}' linking article {} / {} revision {} ({}) to audio finding {}? This does not confirm the report.",
+                s.monitor_id,
+                s.finding_id,
+                s.matched_term,
+                s.source_id,
+                s.item_id,
+                s.item_revision,
+                s.translation_target
+                    .as_ref()
+                    .zip(s.translation_revision)
+                    .map_or_else(
+                        || "original".to_owned(),
+                        |(target, rev)| format!("{target} translation {rev}")
+                    ),
+                s.audio_finding_id.as_deref().unwrap_or_default()
+            ),
             Self::Add(spec) => format!(
                 "Save {} ({}) from {} for {}, {} in this library? This creates an immutable source without contacting it.",
                 spec.name,

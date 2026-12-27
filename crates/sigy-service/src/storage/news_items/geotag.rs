@@ -682,7 +682,13 @@ fn query_corroborating_audio(
 // Map the lowercase match back to original characters. A Unicode lowercase
 // mapping can expand, so offsets in the folded string are not source offsets.
 fn clip_excerpt(raw: &str, term: &str) -> String {
-    const WIDTH: usize = 240;
+    matching_window(raw, term, 240)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(super) fn matching_window(raw: &str, term: &str, width: usize) -> String {
     let offset = raw
         .to_lowercase()
         .find(&term.to_lowercase())
@@ -698,14 +704,8 @@ fn clip_excerpt(raw: &str, term: &str) -> String {
             true
         })
         .count();
-    let start = before.saturating_sub((WIDTH.saturating_sub(term.chars().count()) / 2).min(80));
-    raw.chars()
-        .skip(start)
-        .take(WIDTH)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let start = before.saturating_sub((width.saturating_sub(term.chars().count()) / 2).min(80));
+    raw.chars().skip(start).take(width).collect()
 }
 
 #[cfg(test)]

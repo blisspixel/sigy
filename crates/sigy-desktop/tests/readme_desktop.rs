@@ -379,6 +379,7 @@ fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::Des
         "desktop-home.png"
             | "desktop-news.png"
             | "desktop-compare.png"
+            | "desktop-finding.png"
             | "desktop-dvr.png"
             | "desktop-reader.png"
             | "desktop-outlets.png"
@@ -395,7 +396,7 @@ fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::Des
             news_preview(&mut model);
             model.display.toggle(&egui::Context::default());
         }
-        if file == "desktop-compare.png" {
+        if matches!(file, "desktop-compare.png" | "desktop-finding.png") {
             news_preview(&mut model);
             model.status_banner =
                 Some("Offline example   /   Fictional articles and recordings".into());
@@ -403,7 +404,13 @@ fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::Des
             let c = &mut model.signals.comparison;
             c.open = true;
             c.term.clone_from(&report.term);
-            c.results = sigy_desktop::signals::compare::Results::Ready(Arc::new(report));
+            c.results = if file == "desktop-finding.png" {
+                sigy_desktop::signals::compare::Results::Detail(Arc::new(example::finding(
+                    FIXED_CLOCK_UTC_S,
+                )))
+            } else {
+                sigy_desktop::signals::compare::Results::Ready(Arc::new(report))
+            };
         }
         if file == "desktop-news.png" {
             news_preview(&mut model);
@@ -441,13 +448,14 @@ fn run_capture() -> TestResult<String> {
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
         Ok("reader") => (ThemeMode::Dark, "desktop-reader.png"),
         Ok("outlets") => (ThemeMode::Dark, "desktop-outlets.png"),
+        Ok("finding") => (ThemeMode::Dark, "desktop-finding.png"),
         Ok("compare") => (ThemeMode::Dark, "desktop-compare.png"),
         Ok("news") => (ThemeMode::Dark, "desktop-news.png"),
         Ok("dvr") => (ThemeMode::Dark, "desktop-dvr.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be compare, reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be finding, compare, reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }

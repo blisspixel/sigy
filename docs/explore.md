@@ -49,6 +49,15 @@ Choose **Compare** in World Desk. Enter a name or phrase, pick a window from six
 
 Each side checks up to 1,000 recent candidates before filtering and returns up to 100 matches. News uses publication time when available and fetch time otherwise. Recordings use the capture start time. The search is case insensitive and literal. Try other spellings if a name is missing.
 
+## Save a pair for review
+
+1. Start with a [saved audio finding](usage.md#cite-an-article-and-a-recording-together). In **Watch**, select its monitor, enter the finding ID and choose **Inspect Finding**.
+2. Return to **World Desk** and choose **Compare**. Search for the exact monitor term. Expand **Source details** under the article. Check the passage from Watch, enter a new finding ID and choose **Review link**. The linked audio comes from Watch, even if other recordings appear beside the article.
+3. Confirm only after checking the monitor, article revision and audio finding. The service checks both passages and the monitor's active sources. The link is permanent. Saving it does not preserve the underlying media beyond its retention policy.
+4. Choose **Saved findings** and then **Review finding** to revisit the pair. The list spans all monitors and places and shows up to 50 entries. A newer revision leaves the cited words intact. **Play original** checks the recording again after confirmation.
+
+![A fictional Nairobi article and French recording with its English translation and exact playback range](images/desktop-finding.png)
+
 ## Compare what you hear
 
 1. Choose **Radio** and set a distance from Nairobi. The radius applies to cached station coordinates. Use **Fetch stations** to request a directory page if needed. [Play or record a station](usage.md#find-a-station) after configuring FFmpeg.

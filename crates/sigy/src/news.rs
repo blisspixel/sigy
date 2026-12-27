@@ -15,6 +15,9 @@ use sigy_service::{
 
 use crate::explorer::text::sanitize;
 
+#[cfg(test)]
+mod tests;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Debug, Args)]
@@ -157,12 +160,23 @@ pub enum NewsCommand {
         /// Exact literal term matched in the cited item (or cited translation).
         #[arg(long)]
         term: String,
+        /// Link an existing audio finding on this monitor. Its source must be active
+        /// and both citations must match the same configured monitor term.
+        #[arg(long, value_name = "ID", value_parser = audio_finding_id)]
+        audio_finding: Option<String>,
         /// Optional translation target tag when citing a translation revision.
         #[arg(long, requires = "translation_revision")]
         translation_target: Option<String>,
         /// Optional translation revision ordinal (`>= 1`).
         #[arg(long, requires = "translation_target")]
         translation_revision: Option<i64>,
+    },
+    /// Show a news finding and its linked audio cue, when available.
+    Finding {
+        /// Topic monitor ID.
+        monitor: String,
+        /// News finding ID.
+        finding: String,
     },
     /// List stored cross-source monitor findings anchored to news items.
     Findings {
@@ -242,6 +256,10 @@ impl NewsCommand {
                     item_id: item.clone(),
                     revision: *revision,
                 },
+                Self::Finding { monitor, finding } => NewsOperation::ShowFinding {
+                    monitor_id: monitor.clone(),
+                    finding_id: finding.clone(),
+                },
                 _ => unreachable!("intel commands handled in intel_operation"),
             }
         };
@@ -279,6 +297,7 @@ impl NewsCommand {
             Self::Find {
                 monitor,
                 finding,
+                audio_finding,
                 source,
                 item,
                 revision,
@@ -289,6 +308,7 @@ impl NewsCommand {
                 spec: Box::new(sigy_service::news::NewsFindingSpec {
                     monitor_id: monitor.clone(),
                     finding_id: finding.clone(),
+                    audio_finding_id: audio_finding.clone(),
                     source_id: source.clone(),
                     item_id: item.clone(),
                     item_revision: *revision,
@@ -335,9 +355,22 @@ impl NewsCommand {
             | Self::Show { .. }
             | Self::Refresh { .. }
             | Self::Items { .. }
+            | Self::Finding { .. }
             | Self::Item { .. } => return None,
         })
     }
+}
+
+fn audio_finding_id(value: &str) -> std::result::Result<String, String> {
+    if value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'))
+    {
+        return Err("Audio finding IDs use 1..128 ASCII letters, digits, -, _, : or .".into());
+    }
+    Ok(value.to_owned())
 }
 
 fn build_source_spec(args: &AddNewsArgs) -> Result<NewsSourceSpec> {
@@ -430,6 +463,9 @@ pub fn render(stdout: &mut impl Write, snapshot: &NewsSnapshot) -> io::Result<()
     }
     if let Some(finding) = &snapshot.finding {
         write_finding_line(stdout, finding)?;
+        if let Some(audio) = &finding.audio {
+            crate::monitor::render_finding(stdout, audio)?;
+        }
     }
     if !snapshot.findings.is_empty() {
         writeln!(stdout, "News findings: {} shown.", snapshot.findings.len())?;
@@ -502,11 +538,11 @@ fn write_finding_line(
     stdout: &mut impl Write,
     finding: &sigy_service::news::NewsFindingView,
 ) -> io::Result<()> {
-    writeln!(
+    write!(
         stdout,
         "  {}/{} -> {}/{} r{} term='{}' stale_item={} stale_trans={} \"{}\"",
-        sanitize(&finding.monitor_id, 64),
-        sanitize(&finding.id, 64),
+        sanitize(&finding.monitor_id, 128),
+        sanitize(&finding.id, 128),
         sanitize(&finding.source_id, 64),
         sanitize(&finding.item_id, 64),
         finding.item_revision,
@@ -514,7 +550,14 @@ fn write_finding_line(
         finding.stale_item,
         finding.stale_translation,
         sanitize(&finding.excerpt, 160)
-    )
+    )?;
+    if let Some(id) = &finding.audio_finding_id {
+        write!(stdout, " audio={}", sanitize(id, 128))?;
+        if let Some(version) = finding.audio_monitor_version {
+            write!(stdout, " audio_monitor_version={version}")?;
+        }
+    }
+    writeln!(stdout)
 }
 
 fn write_source_line(

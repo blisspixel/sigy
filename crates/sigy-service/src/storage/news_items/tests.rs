@@ -14,7 +14,12 @@ use crate::{
 
 type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn sample_spec(id: &str, url: &str, country: &str, city: &str) -> NewsSourceSpec {
+pub(in crate::storage) fn sample_spec(
+    id: &str,
+    url: &str,
+    country: &str,
+    city: &str,
+) -> NewsSourceSpec {
     NewsSourceSpec {
         id: id.to_owned(),
         name: format!("Outlet {id}"),
@@ -138,7 +143,7 @@ fn migration_revert_reopen_and_append_only_triggers() -> TestResult {
     Ok(())
 }
 
-fn feed_commit(
+pub(in crate::storage) fn feed_commit(
     source_id: &str,
     items: Vec<NewsItemInput>,
     sha_char: char,
@@ -162,7 +167,7 @@ fn feed_commit(
     }
 }
 
-fn story_input(
+pub(in crate::storage) fn story_input(
     item_id: &str,
     identity_kind: NewsItemIdentityKind,
     canonical_url: &str,
@@ -635,6 +640,7 @@ fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestRe
         350,
     )?;
     let spec = crate::news::NewsFindingSpec {
+        audio_finding_id: None,
         monitor_id: "mon-tr".to_owned(),
         finding_id: "find-tr".to_owned(),
         source_id: "src-tr".to_owned(),

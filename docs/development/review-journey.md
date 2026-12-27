@@ -4,6 +4,8 @@ Use this checklist to collect evidence for [the release handoff](current.md). It
 
 The automated check `nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart` in `cargo verify-media` uses a fresh library, a loopback feed, WAV audio and a stand-in transcript. It checks inferred versus declared location and exact cue identity after restart. Live coverage, recognition quality, device playback and GUI accessibility still need the manual checks below.
 
+For [linked evidence](../explore.md#save-a-pair-for-review), record the monitor version and both citation IDs. After a service restart, review the saved pair and check the original cue times against the recording. Correct the transcript in the disposable library. Check that the saved words stay put and the newer revision is flagged. Try linking a term absent from the audio and verify that no finding appears.
+
 ## Record the setup
 
 | Field | Value to record |

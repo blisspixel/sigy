@@ -4,6 +4,7 @@ use super::*;
 use crate::monitor::{ActionOrigin, FindingCite, FindingOriginal, Proposal};
 use crate::translation::{TranslationOutcome, TranslationResult};
 
+mod news;
 mod retained;
 mod task;
 

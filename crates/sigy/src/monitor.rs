@@ -984,13 +984,13 @@ fn render_reports(writer: &mut impl Write, briefing: &BriefingPage) -> io::Resul
     Ok(())
 }
 
-fn render_finding(writer: &mut impl Write, finding: &FindingPage) -> io::Result<()> {
+pub(super) fn render_finding(writer: &mut impl Write, finding: &FindingPage) -> io::Result<()> {
     writeln!(
         writer,
         "Finding {}/{} | transcript {} revision {} | translation revision {} | cue {}",
-        finding.monitor_id,
-        finding.id,
-        finding.transcript_id,
+        sanitize(&finding.monitor_id, 128),
+        sanitize(&finding.id, 128),
+        sanitize(&finding.transcript_id, 128),
         finding.transcript_revision,
         finding.translation_revision,
         finding.cue_ordinal
@@ -1028,7 +1028,7 @@ fn render_finding(writer: &mut impl Write, finding: &FindingPage) -> io::Result<
                 "Retained interval: {} to {} on recording {}.",
                 cue_clock(start),
                 cue_clock(end),
-                finding.recording_id
+                sanitize(&finding.recording_id, 128)
             )?,
             _ => writeln!(
                 writer,

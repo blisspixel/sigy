@@ -1,16 +1,22 @@
 # Implementation progress
 
-Updated: 2026-12-26. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
+Updated: 2026-12-27. Status: active implementation toward the first complete release (roadmap stage 7). No roadmap stage is exited and there is no supported release.
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-27 Linked monitor findings
+
+[Decision 0153](../decisions/0153-linked-findings.md) records the storage contract for a [saved article and audio pair](../explore.md#save-a-pair-for-review). Catalog v68 and IPC v73 add explicit links to existing audio findings. A detail read returns both passages with their original revisions and any newer revision flags. The CLI can link by ID. World Desk uses the finding inspected in Watch and asks before publishing. The fixture does not establish source independence, real publisher coverage or recognition quality.
+
 ## 2026-12-26 Comparing articles and recorded passages
+
+[PR 111](https://github.com/blisspixel/sigy/pull/111) passed [hosted verification](https://github.com/blisspixel/sigy/actions/runs/52069194658) at [b4a4f81](https://github.com/blisspixel/sigy/commit/b4a4f8155daa08621998a88c85425d7a6cc6045e). Local verification passed 1,755 workspace tests, 26 media checks, the visual gallery and all seven crate coverage gates (82.27% to 95.59%). The standalone language scorer passed 88 tests.
 
 [PR 110](https://github.com/blisspixel/sigy/pull/110) established the [Reader and headline baseline](current.md#what-passed) at [6a8a028](https://github.com/blisspixel/sigy/commit/6a8a02842a97a76d9771f7118c32be964eeeefef).
 
-World Desk now [compares mentions](../explore.md#compare-mentions) through the existing local news query. The service reads annotations for candidate revisions, centers excerpts on the match and checks each translation separately. Strict clients reject unknown fields. IPC v72 carries the target and revision of a translated excerpt. Upgrade the CLI, service and desktop together and restart the service. The catalog stays at v67.
+World Desk now [compares mentions](../explore.md#compare-mentions) through the existing local news query. The service reads annotations for candidate revisions, centers excerpts on the match and checks each translation separately. Strict clients reject unknown fields. IPC v72 carries the target and revision of a translated excerpt. The comparison checkpoint used catalog v67. The linked finding change above supersedes these versions.
 
-The [restart fixture](review-journey.md) checks a Nairobi story from a French outlet against a locally recorded cue. It uses a stand-in transcript. A read-only comparison still lacks a durable dual-source citation. The [quote review](../../research/experiments/language-scorer/quote-review.md) and [monitor recall](../../research/term-recall/README.md) checks use synthetic examples. Listener disagreement, missed names and false alarms on real speech remain open questions.
+The [restart fixture](review-journey.md) checks a Nairobi story from a French outlet against a locally recorded cue. It uses a stand-in transcript. A read-only comparison creates no citation. The [quote review](../../research/experiments/language-scorer/quote-review.md) and [monitor recall](../../research/term-recall/README.md) checks use synthetic examples. Listener disagreement, missed names and false alarms on real speech remain open questions.
 
 ## 2026-12-26 Place discovery and original audio review
 

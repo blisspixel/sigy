@@ -3,13 +3,13 @@
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::super::{
-    Store,
+    Store, findings, monitors,
     publication_log::{PublicationKind, PublicationOrigin, append_in_tx, ms_to_us},
     validate_key,
 };
 use crate::{
     Error, Result,
-    monitor::term_matches,
+    monitor::{FindingPage, MonitorSpec, searches_translation, term_matches},
     news::{NewsFindingSpec, NewsFindingView, NewsItemTranslationView},
     translation::canonical_target,
 };
@@ -252,6 +252,9 @@ impl Store {
                 now_ms,
             ],
         )?;
+        if let Some(audio_id) = spec.audio_finding_id.as_deref() {
+            link_audio(&tx, spec, audio_id)?;
+        }
         append_in_tx(
             &tx,
             PublicationKind::Finding,
@@ -289,57 +292,81 @@ impl Store {
         if !(1..=MAX_FINDING_LIST).contains(&limit) {
             return Err(Error::InvalidInput("news finding list limit"));
         }
-        if let Some(mon) = monitor_id {
+        let (filter, order) = if let Some(mon) = monitor_id {
             validate_key(mon, "monitor ID")?;
-            let mut stmt = self.connection.prepare(
-                "SELECT f.monitor_id, f.id, f.news_source_id, f.item_id, f.item_revision,
-                        f.translation_target, f.translation_revision,
-                        (SELECT i.latest_revision > f.item_revision FROM news_items i
-                         WHERE i.source_id = f.news_source_id AND i.item_id = f.item_id) AS stale_item,
-                        CASE WHEN f.translation_target IS NULL THEN 0 ELSE EXISTS (
-                            SELECT 1 FROM news_item_translations t
-                            WHERE t.source_id = f.news_source_id AND t.item_id = f.item_id
-                              AND t.item_revision = f.item_revision AND t.target = f.translation_target
-                              AND t.revision > f.translation_revision
-                        ) END AS stale_trans,
-                        f.matched_term, f.excerpt, f.created_ms
-                 FROM monitor_news_findings f
-                 WHERE f.monitor_id = ?1
-                 ORDER BY f.created_ms DESC, f.id ASC
-                 LIMIT ?2",
-            )?;
-            let rows = stmt
-                .query_map(params![mon, i64::from(limit)], map_finding_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
+            ("WHERE f.monitor_id = ?1", "f.created_ms DESC, f.id ASC")
         } else {
-            let mut stmt = self.connection.prepare(
-                "SELECT f.monitor_id, f.id, f.news_source_id, f.item_id, f.item_revision,
-                        f.translation_target, f.translation_revision,
-                        (SELECT i.latest_revision > f.item_revision FROM news_items i
-                         WHERE i.source_id = f.news_source_id AND i.item_id = f.item_id) AS stale_item,
-                        CASE WHEN f.translation_target IS NULL THEN 0 ELSE EXISTS (
-                            SELECT 1 FROM news_item_translations t
-                            WHERE t.source_id = f.news_source_id AND t.item_id = f.item_id
-                              AND t.item_revision = f.item_revision AND t.target = f.translation_target
-                              AND t.revision > f.translation_revision
-                        ) END AS stale_trans,
-                        f.matched_term, f.excerpt, f.created_ms
-                 FROM monitor_news_findings f
-                 ORDER BY f.created_ms DESC, f.monitor_id ASC, f.id ASC
-                 LIMIT ?1",
-            )?;
-            let rows = stmt
-                .query_map([i64::from(limit)], map_finding_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            Ok(rows)
-        }
+            (
+                "WHERE ?1 IS NULL",
+                "f.created_ms DESC, f.monitor_id ASC, f.id ASC",
+            )
+        };
+        let mut stmt = self.connection.prepare(&format!(
+            "{FINDING_SELECT} {filter} ORDER BY {order} LIMIT ?2"
+        ))?;
+        let rows = stmt.query_map(params![monitor_id, limit], map_finding_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
+}
+
+fn matches_monitor(
+    policy: &MonitorSpec,
+    audio: &FindingPage,
+    term: &str,
+    news_target: Option<&str>,
+) -> bool {
+    let target = policy.effective_translation_target();
+    policy.terms.iter().any(|configured| {
+        configured.text.to_lowercase() == term.to_lowercase()
+            && news_target
+                .is_none_or(|t| t == target && searches_translation(&configured.language, t))
+            && (term_matches(term, &audio.original_script)
+                || (audio.translation_target.as_deref() == Some(target)
+                    && searches_translation(&configured.language, target)
+                    && audio
+                        .english
+                        .as_deref()
+                        .is_some_and(|text| term_matches(term, text))))
+    })
+}
+
+fn link_audio(conn: &Connection, spec: &NewsFindingSpec, audio_id: &str) -> Result<()> {
+    let audio = findings::load(conn, &spec.monitor_id, audio_id)?.ok_or(Error::NotFound)?;
+    let version = monitors::latest_version(conn, &spec.monitor_id)?.ok_or(Error::NotFound)?;
+    let source: String = conn.query_row(
+        "SELECT source_revision FROM capture_jobs WHERE id=?1",
+        [&audio.recording_id],
+        |r| r.get(0),
+    )?;
+    let news_target = spec
+        .translation_target
+        .as_deref()
+        .map(canonical_target)
+        .transpose()?;
+    if !monitors::active_sources(conn, &version)?.contains(&source)
+        || !matches_monitor(
+            &version.spec,
+            &audio,
+            spec.matched_term.trim(),
+            news_target.as_deref(),
+        )
+    {
+        return Err(Error::Analysis("finding-no-monitor-match"));
+    }
+    conn.execute(
+        "INSERT INTO monitor_news_audio_links(monitor_id,news_finding_id,audio_finding_id,monitor_version)
+         VALUES (?1,?2,?3,?4)",
+         params![spec.monitor_id,spec.finding_id,audio_id,version.version],
+    )?;
+    Ok(())
 }
 
 fn validate_finding_spec(spec: &NewsFindingSpec, now_ms: i64) -> Result<()> {
     validate_key(&spec.monitor_id, "monitor ID")?;
     validate_key(&spec.finding_id, "finding ID")?;
+    if let Some(id) = &spec.audio_finding_id {
+        validate_key(id, "audio finding ID")?;
+    }
     validate_key(&spec.source_id, "news source ID")?;
     validate_key(&spec.item_id, "news item ID")?;
     if spec.item_revision < 1 || now_ms < 0 {
@@ -368,7 +395,8 @@ fn finding_matches_spec(existing: &NewsFindingView, spec: &NewsFindingSpec) -> b
         .translation_target
         .as_deref()
         .and_then(|t| canonical_target(t).ok());
-    existing.source_id == spec.source_id
+    existing.audio_finding_id == spec.audio_finding_id
+        && existing.source_id == spec.source_id
         && existing.item_id == spec.item_id
         && existing.item_revision == spec.item_revision
         && existing.translation_target == spec_target
@@ -427,7 +455,7 @@ fn resolve_literal_excerpt(conn: &Connection, spec: &NewsFindingSpec) -> Result<
     let term = spec.matched_term.trim();
     for field in candidates {
         if !field.trim().is_empty() && term_matches(term, &field) {
-            return Ok(field.trim().chars().take(512).collect());
+            return Ok(super::geotag::matching_window(field.trim(), term, 512));
         }
     }
     Err(Error::Analysis("finding-no-literal-match"))
@@ -480,14 +508,7 @@ fn map_translation_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NewsItemTran
     })
 }
 
-fn load_finding(
-    conn: &Connection,
-    monitor_id: &str,
-    finding_id: &str,
-) -> Result<Option<NewsFindingView>> {
-    Ok(conn
-        .query_row(
-            "SELECT f.monitor_id, f.id, f.news_source_id, f.item_id, f.item_revision,
+const FINDING_SELECT:&str="SELECT f.monitor_id, f.id, f.news_source_id, f.item_id, f.item_revision,
                     f.translation_target, f.translation_revision,
                     (SELECT i.latest_revision > f.item_revision FROM news_items i
                      WHERE i.source_id = f.news_source_id AND i.item_id = f.item_id) AS stale_item,
@@ -497,17 +518,50 @@ fn load_finding(
                           AND t.item_revision = f.item_revision AND t.target = f.translation_target
                           AND t.revision > f.translation_revision
                     ) END AS stale_trans,
-                    f.matched_term, f.excerpt, f.created_ms
+                    f.matched_term, f.excerpt, f.created_ms, l.audio_finding_id, l.monitor_version
              FROM monitor_news_findings f
-             WHERE f.monitor_id = ?1 AND f.id = ?2",
+             LEFT JOIN monitor_news_audio_links l ON l.monitor_id=f.monitor_id AND l.news_finding_id=f.id";
+
+fn load_finding(
+    conn: &Connection,
+    monitor_id: &str,
+    finding_id: &str,
+) -> Result<Option<NewsFindingView>> {
+    let mut view = conn
+        .query_row(
+            &format!("{FINDING_SELECT} WHERE f.monitor_id=?1 AND f.id=?2"),
             params![monitor_id, finding_id],
             map_finding_row,
         )
-        .optional()?)
+        .optional()?;
+    if let Some(v) = &mut view
+        && let Some(audio_id) = &v.audio_finding_id
+    {
+        let audio = findings::load(conn, monitor_id, audio_id)?.ok_or(Error::CatalogIntegrity)?;
+        let version = v
+            .audio_monitor_version
+            .and_then(|x| u32::try_from(x).ok())
+            .ok_or(Error::CatalogIntegrity)?;
+        let policy = monitors::monitor_version_in(conn, monitor_id, version)?;
+        if !matches_monitor(
+            &policy.spec,
+            &audio,
+            &v.matched_term,
+            v.translation_target.as_deref(),
+        ) || !term_matches(&v.matched_term, &v.excerpt)
+        {
+            return Err(Error::CatalogIntegrity);
+        }
+        v.audio = Some(audio);
+    }
+    Ok(view)
 }
 
 fn map_finding_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<NewsFindingView> {
     Ok(NewsFindingView {
+        audio_finding_id: row.get(12)?,
+        audio_monitor_version: row.get(13)?,
+        audio: None,
         monitor_id: row.get(0)?,
         id: row.get(1)?,
         source_id: row.get(2)?,

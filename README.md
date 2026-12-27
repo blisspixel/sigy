@@ -12,7 +12,7 @@ Open `sigy-desktop` and choose **World Desk**. Browse regions, countries and cit
 
 ![World Desk showing Nairobi, two fictional outlets and saved stories labelled by coverage and place mention](docs/images/desktop-news.png)
 
-[Compare news and speech](docs/explore.md#compare-mentions) · [Radio map](docs/images/desktop-dark.png) · [Light mode](docs/images/desktop-light.png) · [Radio DVR](docs/images/desktop-dvr.png) · [Reader](docs/images/desktop-reader.png) · [News wall](docs/images/desktop-outlets.png)
+[Compare news and speech](docs/explore.md#compare-mentions) · [Saved evidence](docs/explore.md#save-a-pair-for-review) · [Radio map](docs/images/desktop-dark.png) · [Light mode](docs/images/desktop-light.png) · [Radio DVR](docs/images/desktop-dvr.png) · [Reader](docs/images/desktop-reader.png) · [News wall](docs/images/desktop-outlets.png)
 
 ## Terminal
 

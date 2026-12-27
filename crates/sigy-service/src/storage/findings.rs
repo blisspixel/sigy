@@ -449,7 +449,11 @@ struct Stored {
     stale_translation: bool,
 }
 
-fn load(connection: &Connection, monitor: &str, id: &str) -> Result<Option<FindingPage>> {
+pub(super) fn load(
+    connection: &Connection,
+    monitor: &str,
+    id: &str,
+) -> Result<Option<FindingPage>> {
     let stored = connection
         .query_row(PAGE_SQL, params![monitor, id], stored_row)
         .optional()?;

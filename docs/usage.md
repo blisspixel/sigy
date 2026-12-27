@@ -128,7 +128,7 @@ cargo build --locked -p sigy
 cargo run --locked -p sigy-desktop -- --data-dir PATH_TO_LIBRARY --theme system
 ```
 
-`sigy-desktop` is a pure-Rust native macOS, Linux, and Windows GUI (`eframe` / `egui` 0.38.1, zero web or WebView wrappers) that reads its catalog through `sigy-client` IPC v72 with zero direct SQLite handles so it runs simultaneously alongside `sigy` CLI and `sigy tui` against one persistent `sigy-service` ([Decision 0140](decisions/0140-native-desktop-workstation-shell.md), [Decision 0141](decisions/0141-desktop-workspace-parity-and-service-lifecycle.md), [Decision 0144](decisions/0144-publication-log-and-design-pass.md)).
+`sigy-desktop` is a pure-Rust native macOS, Linux, and Windows GUI (`eframe` / `egui` 0.38.1, zero web or WebView wrappers) that reads its catalog through `sigy-client` IPC v73 with zero direct SQLite handles so it runs simultaneously alongside `sigy` CLI and `sigy tui` against one persistent `sigy-service` ([Decision 0140](decisions/0140-native-desktop-workstation-shell.md), [Decision 0141](decisions/0141-desktop-workspace-parity-and-service-lifecycle.md), [Decision 0144](decisions/0144-publication-log-and-design-pass.md)).
 
 ### Appearance
 
@@ -550,6 +550,22 @@ Unverified means no status row exists. `status` requires an evidence link you al
 
 ## News sources
 
+Back up a stopped library before upgrading. Catalog v68 stores optional links to existing audio findings. Use matching IPC v73 builds of the service, CLI and desktop. Earlier clients cannot read the new protocol.
+
+### Cite an article and a recording together
+
+First [store a monitor finding](#monitors) on a specific cue with `monitor finding MONITOR AUDIO_ID add`. Use a monitor that follows the audio source and includes the term. Then supply the saved audio finding ID when citing the article. For example, if monitor `dam` has an audio finding called `world` and both passages include the monitor term `reservoir`, run
+
+```text
+sigy news find dam spillway alpine-wire STORY_ID --revision 1 --term reservoir --audio-finding world
+sigy news finding dam spillway
+sigy news findings --monitor dam
+```
+
+Replace the example IDs with your own. A list gives the link and monitor version. A detail read includes the original cue, translation, recording reference, retention state at citation and revision warnings. A link stays fixed when the monitor changes. To cite a different passage, choose a new finding ID. Omit `--audio-finding` for an article alone. See the [desktop walkthrough](explore.md#save-a-pair-for-review) and [storage contract](decisions/0153-linked-findings.md).
+
+### Configure and inspect outlets
+
 ```text
 sigy --data-dir PATH_TO_LIBRARY news add alpine-wire --name "Alpine Wire" --mode feed --feed-url https://alpine.invalid/rss.xml --origin https://alpine.invalid --country CH --city Zurich
 sigy --data-dir PATH_TO_LIBRARY news list
@@ -560,7 +576,8 @@ sigy --data-dir PATH_TO_LIBRARY news item alpine-wire STORY_ID [--revision 1]
 sigy --data-dir PATH_TO_LIBRARY news match --term "alpine snowmelt" [--limit 25]
 sigy --data-dir PATH_TO_LIBRARY news translate alpine-wire STORY_ID [--revision 1] --profile PROFILE_ID [--target en]
 sigy --data-dir PATH_TO_LIBRARY news translations alpine-wire STORY_ID [--revision 1]
-sigy --data-dir PATH_TO_LIBRARY news find MONITOR_ID FINDING_ID alpine-wire STORY_ID --revision 1 --term "reservoir" [--translation-target en --translation-revision 1]
+sigy --data-dir PATH_TO_LIBRARY news find MONITOR_ID FINDING_ID alpine-wire STORY_ID --revision 1 --term "reservoir" [--translation-target en --translation-revision 1] [--audio-finding AUDIO_ID]
+sigy --data-dir PATH_TO_LIBRARY news finding MONITOR_ID FINDING_ID
 sigy --data-dir PATH_TO_LIBRARY news findings [--monitor MONITOR_ID] [--limit 25]
 sigy --data-dir PATH_TO_LIBRARY news geotag alpine-wire STORY_ID [--revision 1]
 sigy --data-dir PATH_TO_LIBRARY news geo alpine-wire STORY_ID [--revision 1]
@@ -573,7 +590,7 @@ Scrapes visit configured listings first. With spare capacity, they check the sit
 
 `news refresh` runs asynchronously in the running service over the shared `HttpAcquirer`: it enforces an automatic 30-minute poll floor (`--force` bypasses only that automatic poll floor while keeping `Retry-After` cooldowns and single in-flight per host active), fetches and enforces RFC 9309 `robots.txt` (`Allow`/`Disallow`/`Crawl-delay`/`Sitemap:`; `429` fails closed, other `4xx` allows, `5xx` or unreachable fails closed), sends conditional `If-None-Match`/`If-Modified-Since` headers (`304 Not Modified` updates validators without duplicating or deleting items), skips `X-Robots-Tag` or `<meta name="robots">` `noindex`/`noarchive` pages, parses RSS 2.0/Atom and XML sitemaps inside Decision 0018 bounds, restricts scraping to depth-1 same-origin listing links (`<= 50` pages, `<= 2 MiB`/page), and records `Full`/`Partial` (anonymously visible paywalled text without circumvention)/`Unsupported` (script-gated empty pages) plus append-only revisions (`news_item_revisions`), cross-outlet `rep:<16-hex>` deduplication groups, and omission retention (`in_latest_feed = 0`).
 
-`news translate` queues a bounded local translation through `LocalProcessExecutor` (up to 4,096 UTF-8 bytes per field, preserving originals untouched and writing append-only `news_item_translations` revisions); undeclared target tags fail closed at admission. `news find` cites an exact literal match from a news item revision (or translation revision) into a cross-source monitor finding (`monitor_news_findings`) bound by composite foreign keys and reports live `stale_item` and `stale_translation` indicators when newer revisions arrive. `news geotag` runs offline GeoNames multi-script extraction over a stored item revision (keeping `text_inferred` mentions separate from `source_declared` outlet coordinates and disambiguating duplicate names by outlet country and feature class); `news corroborate` queries stored news revisions alongside transcript cues, counts distinct `repetition_group` values and always reporting `status = "unresolved"` and `independence = "unknown"`. For a translated excerpt, `translation_target` and `translation_revision` identify the matching version. Matching checks each stored translation separately. Respect each publisher's terms, prefer feeds, and do not circumvent paywalls or access controls. Read-only MCP tools `news_list`, `news_items`, `news_show`, `news_translations`, and `news_geo` inspect stored news sources, item revisions, translations, and text-inferred geotags offline (use the CLI for news findings or the CLI and desktop for comparison). See [Decision 0148](decisions/0148-news-sources-and-claim-corroboration.md), [Decision 0149](decisions/0149-news-integration-music-and-receive-only-signals.md), and [Decision 0151](decisions/0151-news-geotagging-corroboration-and-place-anomalies.md).
+`news translate` queues a bounded local translation through `LocalProcessExecutor` (up to 4,096 UTF-8 bytes per field, preserving originals untouched and writing append-only `news_item_translations` revisions); undeclared target tags fail closed at admission. `news find` cites an exact literal match from a news item revision (or translation revision) into a cross-source monitor finding (`monitor_news_findings`) bound by composite foreign keys and reports live `stale_item` and `stale_translation` indicators when newer revisions arrive. `news geotag` runs offline GeoNames multi-script extraction over a stored item revision (keeping `text_inferred` mentions separate from `source_declared` outlet coordinates and disambiguating duplicate names by outlet country and feature class); `news corroborate` queries stored news revisions alongside transcript cues, counts distinct `repetition_group` values and always reporting `status = "unresolved"` and `independence = "unknown"`. For a translated excerpt, `translation_target` and `translation_revision` identify the matching version. Matching checks each stored translation separately. Respect each publisher's terms, prefer feeds, and do not circumvent paywalls or access controls. Read-only MCP tools `news_list`, `news_items`, `news_show`, `news_translations`, and `news_geo` inspect stored news sources, item revisions, translations, and text-inferred geotags offline (use the CLI or desktop to link and inspect findings). See [Decision 0148](decisions/0148-news-sources-and-claim-corroboration.md), [Decision 0149](decisions/0149-news-integration-music-and-receive-only-signals.md), and [Decision 0151](decisions/0151-news-geotagging-corroboration-and-place-anomalies.md).
 
 ## Isolated anomaly lens
 

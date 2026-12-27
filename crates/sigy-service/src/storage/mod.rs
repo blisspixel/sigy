@@ -46,6 +46,8 @@ pub mod memo;
 pub(crate) mod monitors;
 pub mod music;
 pub mod news_items;
+#[cfg(test)]
+mod news_links_tests;
 pub(crate) mod providers;
 pub mod publication_log;
 pub(crate) mod query_work;
@@ -65,7 +67,7 @@ pub(crate) mod withdrawals;
 pub mod workbench;
 pub mod worker_leases;
 
-pub const SCHEMA_VERSION: u32 = 67;
+pub const SCHEMA_VERSION: u32 = 68;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -431,11 +433,39 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
     }
     if (0..=66).contains(&version) {
         news_items::migrate_067(transaction)?;
+    }
+    if (0..=67).contains(&version) {
+        transaction.execute_batch(include_str!("068-news-audio-links.sql"))?;
+        let invalid: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+            [],
+            |row| row.get(0),
+        )?;
+        if invalid {
+            return Err(Error::CatalogIntegrity);
+        }
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,
             supported: i64::from(SCHEMA_VERSION),
         });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn revert_068_for_tests(connection: &Connection) -> Result<()> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+         WHERE type = 'table' AND name = 'monitor_news_audio_links')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        connection.execute_batch(
+            "DROP TABLE monitor_news_audio_links;
+             PRAGMA user_version = 67;",
+        )?;
     }
     Ok(())
 }

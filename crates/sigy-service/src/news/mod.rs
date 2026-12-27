@@ -481,6 +481,8 @@ pub struct NewsItemTranslationView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewsFindingSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_finding_id: Option<String>,
     pub monitor_id: String,
     pub finding_id: String,
     pub source_id: String,
@@ -497,6 +499,13 @@ pub struct NewsFindingSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewsFindingView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_finding_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_monitor_version: Option<i64>,
+    /// Full cue detail on single-item reads. Lists carry only the stable link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<crate::monitor::FindingPage>,
     pub monitor_id: String,
     pub id: String,
     pub source_id: String,

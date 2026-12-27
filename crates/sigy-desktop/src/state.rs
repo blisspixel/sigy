@@ -170,6 +170,10 @@ pub enum ConnectionState {
 /// Asynchronous commands emitted by the UI and executed on the Tokio `SigyClient` bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopCommand {
+    ReadFindings {
+        generation: u64,
+        selection: Option<(String, String)>,
+    },
     CompareSources(crate::signals::compare::Query),
     LoadNews,
     ChangeNews(crate::signals::Change),
@@ -295,9 +299,10 @@ pub enum DesktopCommand {
 pub enum BackendEvent {
     Compared {
         generation: u64,
-        result: std::result::Result<Box<sigy_client::CrossSourceCorroborationReport>, String>,
+        result: std::result::Result<crate::signals::compare::Results, String>,
     },
     NewsLoaded(std::result::Result<crate::signals::Library, String>),
+    CitationSaved(String),
     NewsChanged(bool),
     WorkspaceLoaded(Box<WorkspaceSummary>),
     ChangesLoaded(Box<ChangesPage>),
@@ -988,10 +993,13 @@ impl DesktopModel {
             self.active_listen = None;
         }
         match command {
-            DesktopCommand::CompareSources(query) => self.signals.comparison.finish(
-                query.generation,
-                Err("Queue busy. Retry the comparison.".into()),
-            ),
+            DesktopCommand::ReadFindings { generation, .. }
+            | DesktopCommand::CompareSources(crate::signals::compare::Query {
+                generation, ..
+            }) => self
+                .signals
+                .comparison
+                .finish(*generation, Err("Queue busy. Retry the comparison.".into())),
             DesktopCommand::RefreshAll { generation, .. }
             | DesktopCommand::SearchStations { generation, .. } => {
                 self.fail_station_load(
@@ -1394,16 +1402,12 @@ impl DesktopModel {
                 }
                 Err(message) => self.signals.error = Some(message),
             },
-            BackendEvent::NewsChanged(added) => {
-                self.status_banner = Some(
-                    if added {
-                        "Outlet saved. Use Fetch news to contact it."
-                    } else {
-                        "Refresh requested. Reload the library after the service finishes."
-                    }
-                    .into(),
-                );
+            BackendEvent::CitationSaved(id) => {
+                self.status_banner = Some(format!(
+                    "Saved {id}. Open Saved findings in Compare to review."
+                ));
             }
+            BackendEvent::NewsChanged(added) => self.news_changed(added),
             BackendEvent::WorkspaceLoaded(summary) => self.apply_workspace_loaded(*summary),
             BackendEvent::ChangesLoaded(page) => {
                 self.recent_changes = Some(*page);
@@ -1483,6 +1487,17 @@ impl DesktopModel {
                 self.last_error = Some(message);
             }
         }
+    }
+
+    fn news_changed(&mut self, added: bool) {
+        self.status_banner = Some(
+            if added {
+                "Outlet saved. Use Fetch news to contact it."
+            } else {
+                "Refresh requested. Reload the library after the service finishes."
+            }
+            .into(),
+        );
     }
 
     fn apply_reader_event(&mut self, event: BackendEvent) {

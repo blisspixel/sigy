@@ -2,13 +2,14 @@
 
 ## Unreleased
 
-## 0.1.0-dev.20261226.5 (2026-12-26)
+## 0.1.0-dev.20261227 (2026-12-27)
 
 Source-only development checkpoint. No binaries, models or stage exit.
 
-- Update the CLI, service and desktop together and restart the service. IPC v72 carries translation provenance. The catalog stays at v67.
+- Update the CLI, service and desktop together and restart the service. IPC v73 carries translation provenance and linked findings. The service upgrades catalogs to v68 on open. Back up the stopped library before upgrading.
 - World Desk loads saved news on connection. Compare highlights a phrase in articles and speech, labels repeated material and offers confirmed replay.
 - Local comparisons preserve late matches and identify translated excerpts by target and revision. Speech phrases cannot span separate translations.
+- Link a saved audio finding to an article from World Desk or `news find --audio-finding`. Reopen both revisions together and check for newer evidence.
 - Added a fresh-library restart fixture and offline evaluation tools for quote review and monitor recall. Human review and held-out measurements remain pending.
 
 ## 0.1.0-dev.20261226.4 (2026-12-26)

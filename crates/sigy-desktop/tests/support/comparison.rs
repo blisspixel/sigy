@@ -74,3 +74,44 @@ pub fn report(now: i64) -> sigy_client::CrossSourceCorroborationReport {
         ],
     }
 }
+
+pub fn finding(now: i64) -> sigy_client::NewsFindingView {
+    let r = report(now);
+    let article = &r.news_matches[0];
+    let cue = &r.audio_matches[0];
+    let source = "Nous avons demandé aux élèves ce qu’ils avaient enregistré pour le festival de radio. Écoutez le premier train.";
+    sigy_client::NewsFindingView {
+        audio_finding_id: Some("morning-train".into()),
+        audio_monitor_version: Some(2),
+        monitor_id: "nairobi-arts".into(),
+        id: "opening-day".into(),
+        source_id: "city-notebook".into(),
+        item_id: article.item_id.clone(),
+        item_revision: article.revision,
+        translation_target: None,
+        translation_revision: None,
+        stale_item: false,
+        stale_translation: false,
+        matched_term: r.term,
+        excerpt: article.matched_excerpt.clone(),
+        created_ms: now * 1000,
+        audio: Some(sigy_client::FindingPage {
+            monitor_id: "nairobi-arts".into(),
+            id: "morning-train".into(),
+            transcript_id: cue.transcript_id.clone(),
+            transcript_revision: cue.transcript_revision,
+            translation_revision: 1,
+            translation_target: Some("en".into()),
+            cue_ordinal: 3,
+            original: sigy_client::FindingOriginal::Retained,
+            recording_id: cue.recording_id.clone(),
+            start_us: Some(42_000_000),
+            end_us: Some(50_000_000),
+            original_script: source.into(),
+            english: Some(cue.matched_excerpt.clone()),
+            untranslated_reason: None,
+            stale_transcript: None,
+            stale_translation: None,
+        }),
+    }
+}

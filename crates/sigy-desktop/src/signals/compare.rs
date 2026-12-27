@@ -6,6 +6,7 @@ use crate::{
 use eframe::egui::{self, RichText, Ui};
 use sigy_client::{CrossSourceCorroborationReport as Report, NewsGeoOrigin};
 use std::sync::Arc;
+mod saved;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
@@ -22,11 +23,14 @@ pub enum Results {
     Idle,
     Loading,
     Failed(String),
+    Saved(Arc<[sigy_client::NewsFindingView]>),
+    Detail(Arc<sigy_client::NewsFindingView>),
     Ready(Arc<Report>),
 }
 
 #[derive(Debug, Clone)]
 pub struct Comparison {
+    pub finding_name: String,
     pub open: bool,
     pub term: String,
     pub hours: u32,
@@ -38,6 +42,7 @@ pub struct Comparison {
 impl Default for Comparison {
     fn default() -> Self {
         Self {
+            finding_name: String::new(),
             open: false,
             term: String::new(),
             hours: 24,
@@ -53,10 +58,10 @@ impl Comparison {
         self.generation = self.generation.wrapping_add(1);
         self.results = Results::Idle;
     }
-    pub(crate) fn finish(&mut self, generation: u64, result: Result<Box<Report>, String>) {
+    pub(crate) fn finish(&mut self, generation: u64, result: Result<Results, String>) {
         if self.generation == generation && matches!(self.results, Results::Loading) {
             self.results = match result {
-                Ok(report) => Results::Ready(Arc::from(report)),
+                Ok(result) => result,
                 Err(message) => Results::Failed(message),
             };
         }
@@ -148,6 +153,13 @@ pub(crate) fn controls(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
     {
         m.compare_sources();
     }
+    if ui
+        .add_enabled(!active, egui::Button::new("Saved findings"))
+        .on_hover_text("Latest 50 across all places and monitors")
+        .clicked()
+    {
+        m.read_news_findings(None);
+    }
     ui.add_space(10.0);
     ui.label(
         RichText::new(
@@ -155,10 +167,11 @@ pub(crate) fn controls(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
         )
         .color(p.text_muted),
     );
-    ui.collapsing("What counts as a match?",|ui|{
- ui.label("News uses publication time or fetch time. Speech uses the recording start. A country filter requires location data and can exclude relevant recordings.");
- ui.label("Each side checks up to 1,000 recent candidates and returns at most 100 matches. A repeated passage can be syndicated.");
- });
+    ui.collapsing("What counts as a match?", |ui| {
+        ui.label("News uses publication time or fetch time. Speech uses the recording start.");
+        ui.label("A country filter excludes recordings without directory location data.");
+        ui.label("Each side checks up to 1,000 candidates and returns at most 100 matches.");
+    });
 }
 
 fn source_line(ui: &mut Ui, name: &str, observed_ms: i64, now: i64, p: &DesktopPalette) {
@@ -230,7 +243,8 @@ fn excerpt(
     ui.label(job);
 }
 
-fn articles(ui: &mut Ui, report: &Report, p: &DesktopPalette, now: i64) {
+fn articles(m: &mut DesktopModel, ui: &mut Ui, report: &Report, p: &DesktopPalette) {
+    let now = m.utc_unix_seconds;
     let items = &report.news_matches;
     ui.label(
         RichText::new(format!("News   /   {}", items.len()))
@@ -280,6 +294,7 @@ fn articles(ui: &mut Ui, report: &Report, p: &DesktopPalette, now: i64) {
                     if let Some(id) = &item.place_id {
                         ui.label(format!("Place   {id}"));
                     }
+                    saved::link(m, ui, item, &report.term);
                     if ui.small_button("Copy reference").clicked() {
                         ui.ctx().copy_text(format!(
                             "{} / {} / revision {}",
@@ -392,6 +407,16 @@ pub(crate) fn panel(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
             ui.colored_label(p.warn, message);
             return;
         }
+        Results::Saved(rows) => {
+            let rows = Arc::clone(rows);
+            saved::list(m, ui, p, &rows);
+            return;
+        }
+        Results::Detail(view) => {
+            let view = Arc::clone(view);
+            saved::detail(m, ui, p, &view);
+            return;
+        }
         Results::Ready(report) => Arc::clone(report),
     };
     let scope = report
@@ -412,11 +437,11 @@ pub(crate) fn panel(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
     ui.add_space(14.0);
     if ui.available_width() >= 620.0 {
         ui.columns(2, |cols| {
-            articles(&mut cols[0], &report, p, m.utc_unix_seconds);
+            articles(m, &mut cols[0], &report, p);
             recordings(m, &mut cols[1], &report, p);
         });
     } else {
-        articles(ui, &report, p, m.utc_unix_seconds);
+        articles(m, ui, &report, p);
         recordings(m, ui, &report, p);
     }
 }
@@ -449,6 +474,44 @@ mod tests {
         output.textures_delta.clear();
     }
     #[test]
+    fn review_preserves_both_ids_and_waits_for_confirmation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut m = DesktopModel::new("test".into(), "library".into(), ThemeMode::Dark);
+        let mut row = finding(100_000);
+        let report = report(100_000);
+        let item = &report.news_matches[0];
+        assert!(saved::citation(&m, item, &report.term).is_none());
+        m.watch.finding.clone_from(&row.audio);
+        m.signals.comparison.finding_name = " opening-day ".into();
+        let spec = saved::citation(&m, item, &report.term).ok_or("missing citation")?;
+        assert_eq!(spec.audio_finding_id, row.audio_finding_id);
+        assert_eq!(spec.item_revision, row.item_revision);
+        assert_eq!(spec.finding_id, row.id);
+        let action = PendingAction::News(crate::signals::Change::Cite(Box::new(spec)));
+        assert!(action.summary("").contains("morning-train"));
+        m.request_confirmation(action);
+        assert_eq!(m.take_commands(), Vec::<DesktopCommand>::new());
+        m.confirm_pending_action();
+        assert!(matches!(
+            &m.take_commands()[..],
+            [DesktopCommand::ChangeNews(crate::signals::Change::Cite(_))]
+        ));
+        m.read_news_findings(None);
+        let generation = m.signals.comparison.generation;
+        m.apply_event(BackendEvent::Compared {
+            generation,
+            result: Ok(Results::Saved(vec![row.clone()].into())),
+        });
+        render(&mut m, 800.0);
+        row.stale_item = true;
+        if let Some(cue) = &mut row.audio {
+            cue.stale_transcript = Some(true);
+        }
+        m.signals.comparison.results = Results::Detail(Arc::new(row));
+        render(&mut m, 380.0);
+        Ok(())
+    }
+    #[test]
     fn comparison_keeps_the_current_scope() -> Result<(), Box<dyn std::error::Error>> {
         let mut m = DesktopModel::new("test".into(), "library".into(), ThemeMode::Dark);
         render(&mut m, 380.0);
@@ -479,7 +542,7 @@ mod tests {
         m.utc_unix_seconds = 100_000;
         m.apply_event(BackendEvent::Compared {
             generation,
-            result: Ok(Box::new(report(m.utc_unix_seconds))),
+            result: Ok(Results::Ready(Arc::new(report(m.utc_unix_seconds)))),
         });
         assert!(matches!(m.signals.comparison.results, Results::Ready(_)));
         render(&mut m, 860.0);
@@ -499,7 +562,7 @@ mod tests {
         m.select_country(None);
         m.apply_event(BackendEvent::Compared {
             generation,
-            result: Ok(Box::new(report(0))),
+            result: Ok(Results::Ready(Arc::new(report(0)))),
         });
         assert!(matches!(m.signals.comparison.results, Results::Idle));
         Ok(())

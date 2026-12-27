@@ -333,6 +333,8 @@ async fn register_local_news(app: &mut DesktopApp, cli: &SigyClient) -> TestResu
         )
     })
     .await?;
+    app.model_mut().read_news_findings(None);
+    pump_until("saved-findings",app,|a|matches!(&a.model().signals.comparison.results,sigy_desktop::signals::compare::Results::Saved(rows) if rows.is_empty())).await?;
     Ok(())
 }
 
