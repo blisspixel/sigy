@@ -23,6 +23,9 @@ jobs:
       - name: Check installer script syntax
         shell: bash
         run: sh -n scripts/install.sh
+      - name: Check release tag classification
+        shell: bash
+        run: bash scripts/test-release-tag.sh
       - name: Require a changelog heading for a release tag
         if: github.ref_type == 'tag'
         shell: bash
@@ -58,6 +61,8 @@ jobs:
           persist-credentials: false
       - name: Check installer script syntax
         run: sh -n scripts/install.sh
+      - name: Check release tag classification
+        run: bash scripts/test-release-tag.sh
       - name: Require a changelog heading for a release tag
         if: github.ref_type == 'tag'
         shell: bash
