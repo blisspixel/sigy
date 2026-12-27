@@ -230,6 +230,44 @@ fn later_mutation_is_detected_by_independent_second_pass_hash() -> TestResult {
 }
 
 #[tokio::test]
+async fn early_excerpt_close_is_a_transport_failure_and_cannot_hide_file_errors() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let spec = fixture(directory.path(), b"original")?;
+    for (read, reason) in [
+        (Ok(()), "retained-pipe-failed"),
+        (
+            Err(std::io::Error::other("read failed").into()),
+            "retained-read-failed",
+        ),
+        (
+            Err(Error::Analysis("input-checksum-mismatch")),
+            "input-checksum-mismatch",
+        ),
+    ] {
+        let (mut writer, mut client) = tokio::io::duplex(1);
+        let consume_excerpt = async {
+            assert_eq!(client.read_u8().await?, b'a');
+            drop(client);
+            Ok::<_, Error>(())
+        };
+        let (write, consumed) = tokio::time::timeout(TEST_DEADLINE, async {
+            tokio::join!(write_encoded(&mut writer, b"abc"), consume_excerpt)
+        })
+        .await?;
+        consumed?;
+        assert!(matches!(
+            write,
+            Err(Error::Analysis("retained-pipe-failed"))
+        ));
+        let result = join_transfer(async { Ok(ReadCompletion(read)) }, async { write }).await?;
+        let closed = receipt(spec.clone(), &result);
+        assert!(!closed.successful());
+        assert_eq!(closed.reason(), reason);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_transport_cannot_issue_receipt_before_gated_file_owner_joins() -> TestResult {
     let directory = tempfile::tempdir()?;
     let library = Library::open(directory.path(), true)?;
