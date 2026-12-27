@@ -361,6 +361,7 @@ pub struct ReaderState {
     pub target_input: String,
     pub transcript: Option<TranscriptCuePage>,
     pub translation: Option<TranslationPage>,
+    pub archive_first: bool,
     pub archive_generation: u64,
     pub archive_term: String,
     pub archive_language: String,
@@ -1015,6 +1016,7 @@ impl DesktopModel {
         let target_trimmed = self.reader.target_input.trim();
         let target = (!target_trimmed.is_empty()).then(|| target_trimmed.to_owned());
         self.last_error = None;
+        self.reader.archive_first = false;
         self.pending_commands.push(DesktopCommand::LoadTranscript {
             id,
             revision,
@@ -1069,6 +1071,7 @@ impl DesktopModel {
         match query.validate() {
             Ok(valid) => {
                 self.last_error = None;
+                self.reader.archive_first = true;
                 self.pending_commands.push(DesktopCommand::SearchArchive {
                     generation: self.reader.archive_generation,
                     query: valid,
@@ -2308,6 +2311,7 @@ mod tests {
         let mut m = DesktopModel::new("test".into(), "dir".into(), ThemeMode::Dark);
         m.reader.archive_term = "Nairobi".into();
         m.queue_archive_search();
+        assert!(m.reader.archive_first);
         m.reader.archive_term = "Osaka".into();
         m.queue_archive_search();
         m.apply_event(BackendEvent::ArchiveSearchLoaded {
@@ -2320,6 +2324,9 @@ mod tests {
             result: Err("current".into()),
         });
         assert_eq!(m.last_error.as_deref(), Some("current"));
+        m.reader.transcript_id_input = "record".into();
+        m.queue_load_transcript();
+        assert!(!m.reader.archive_first);
     }
     #[test]
     fn preview_selection_and_confirmation_are_independent_of_playhead() {

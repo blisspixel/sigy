@@ -12,7 +12,7 @@ Open `sigy-desktop` and choose **World Desk**. Browse regions, countries and cit
 
 ![World Desk showing Nairobi, two fictional outlets and saved stories labelled by coverage and place mention](docs/images/desktop-news.png)
 
-[Radio map](docs/images/desktop-dark.png) · [Light mode](docs/images/desktop-light.png) · [Radio DVR](docs/images/desktop-dvr.png) · [Full-screen display](docs/usage.md#world-display)
+[Radio map](docs/images/desktop-dark.png) · [Light mode](docs/images/desktop-light.png) · [Radio DVR](docs/images/desktop-dvr.png) · [Reader](docs/images/desktop-reader.png) · [News wall](docs/images/desktop-outlets.png)
 
 ## Terminal
 
@@ -40,6 +40,10 @@ SIGY_WITH_DESKTOP=1 sh -c 's=$(curl --proto =https --tlsv1.2 -fsS https://raw.gi
 ```
 
 For audio, [configure FFmpeg](docs/install.md#first-use). Run `sigy doctor` to check local readiness.
+
+## What's next
+
+The next milestone is to [verify a full journey](docs/development/review-journey.md) from clean installation to hearing the right passage and restoring the library. Then measure recognition, translation and missed monitor terms on held-out speech. See [open issues and release decisions](docs/development/current.md#open-issues-and-decisions).
 
 ## Guides
 

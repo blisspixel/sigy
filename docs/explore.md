@@ -35,13 +35,16 @@ The desktop adds feed sources with redirects disabled and a 30-minute minimum po
 
 The desktop samples up to 32 recently observed items across all outlets before filtering. City matching checks the title preview and the first 400 characters of the summary or body excerpt. Select an outlet to narrow that sample. **All outlets** restores the area view. An empty result can mean the story fell outside the sample.
 
-Press **F10** in News to tour mapped outlets and see a saved headline when available. In Radio the tour follows the current station page. Service events describe local activity. A pin does not establish where a reported event happened.
+Press **F10** in [News](images/desktop-outlets.png) to tour mapped outlets and see a saved headline when available. In Radio the tour follows the current station page. Service events describe local activity. A pin does not establish where a reported event happened.
 
 ## Compare what you hear
 
 1. Choose **Radio** and set a distance from Nairobi. The radius applies to cached station coordinates. Use **Fetch stations** to request a directory page if needed. [Play or record a station](usage.md#find-a-station) after configuring FFmpeg.
 2. Open [Radio DVR](images/desktop-dvr.png) to audition a short segment. Selecting a time is silent. Check the highlighted interval before confirming playback.
-3. For recordings with [transcripts](usage.md#analysis), **Search transcripts** sends the place name to Reader using its current archive filters. Try alternate names and spellings. Use **Play original** on a cue to check the exact passage.
+3. For recordings with [transcripts](usage.md#analysis), **Search transcripts** sends the place name to Reader using its current archive filters. Try alternate names and spellings. Choose **Play original** on a retained search result to check the passage. **Open Reader** shows the matching transcript revision.
+
+   ![Reader showing fictional French source cues beside English translations with replay controls](images/desktop-reader.png)
+
 4. Compare the source, wording and date before drawing a conclusion. A shared name, a repeated bulletin or a translation can all look like independent agreement. Keep the [original evidence](usage.md#provenance-report-bundles).
 
 For keyboard workflows, open [the terminal explorer](usage.md#list-explorer). For feeds with audio enclosures, see [podcasts](usage.md#podcasts).

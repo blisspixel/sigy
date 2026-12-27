@@ -23,12 +23,27 @@ pub fn render_reader_workspace(model: &mut DesktopModel, ui: &mut Ui, palette: &
             ..Default::default()
         }))
         .show(ui, |ui| {
+            if model.reader.archive_page.is_some() && model.reader.transcript.is_some() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut model.reader.archive_first, false, "Transcript");
+                    ui.selectable_value(&mut model.reader.archive_first, true, "Search results");
+                });
+                ui.add_space(8.0);
+            }
+            let results = model.reader.archive_page.is_some()
+                && (model.reader.archive_first || model.reader.transcript.is_none());
             ScrollArea::vertical()
-                .id_salt("reader_center_scroll")
+                .id_salt((
+                    "reader_center_scroll",
+                    results,
+                    model.reader.archive_generation,
+                ))
                 .show(ui, |ui| {
-                    render_parallel_cues(model, ui, palette);
-                    ui.add_space(10.0);
-                    render_archive_results(model, ui, palette);
+                    if results {
+                        render_archive_results(model, ui, palette);
+                    } else {
+                        render_parallel_cues(model, ui, palette);
+                    }
                     ui.add_space(10.0);
                     render_revision_diff_and_deps(model, ui, palette);
                 });
@@ -42,14 +57,14 @@ fn render_reader_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskto
             ui.heading("Open a transcript");
             ui.label(
                 RichText::new(
-                    "Original script stays immutable beside chosen target translations. Wording remains unreviewed machine output.",
+                    "Check machine wording against the original audio before quoting it.",
                 )
                 .size(12.0)
                 .color(palette.text_muted),
             );
             ui.add_space(6.0);
 
-            ui.label("Transcript / Analysis ID");
+            ui.label("Transcript or analysis ID");
             ui.text_edit_singleline(&mut model.reader.transcript_id_input);
             ui.horizontal_wrapped(|ui| {
                 ui.label("Rev:");
@@ -65,7 +80,7 @@ fn render_reader_sidebar(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskto
                         .hint_text("en / fr-CA"),
                 );
             });
-            if ui.button("Open Transcript & Translation").clicked() {
+            if ui.button("Open transcript").clicked() {
                 model.queue_load_transcript();
             }
 
@@ -158,7 +173,7 @@ fn render_diff_controls(model: &mut DesktopModel, ui: &mut Ui) {
 }
 
 fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
-    ui.heading("Original and translation");
+    ui.label(RichText::new("READER").strong().color(palette.accent));
     let Some(transcript) = model.reader.transcript.clone() else {
         ui.label(
             RichText::new(
@@ -170,17 +185,28 @@ fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
     };
 
     let summary = &transcript.transcript;
-    ui.label(format!(
-        "{} rev {} ({}/{}) | recording: {} | profile: {} | {} cues | wording: {}",
-        summary.id,
-        summary.revision,
-        summary.kind,
-        summary.outcome,
-        summary.recording_id,
-        summary.profile,
-        summary.cue_count,
-        summary.wording
-    ));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(&summary.id).size(23.0).strong());
+        ui.label(
+            RichText::new(format!(
+                "Revision {}   /   {} cues",
+                summary.revision, summary.cue_count
+            ))
+            .color(palette.text_muted),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!("Recording   {}", summary.recording_id));
+        ui.label(RichText::new(format!("Wording   {}", summary.wording)).color(palette.warn));
+        ui.label(
+            RichText::new(format!(
+                "{}   /   {}   /   {}",
+                summary.kind, summary.outcome, summary.profile
+            ))
+            .color(palette.text_muted),
+        );
+    });
+    ui.add_space(6.0);
     let copy_page = ui
         .add_enabled(
             !transcript.cues.is_empty(),
@@ -215,13 +241,13 @@ fn render_parallel_cues(model: &mut DesktopModel, ui: &mut Ui, palette: &Desktop
     let translation = model.reader.translation.clone();
     if let Some(tr) = &translation {
         let stale_tag = if tr.stale == Some(true) {
-            " [STALE vs newest transcript]"
+            "   /   Earlier transcript"
         } else {
             ""
         };
         ui.label(
             RichText::new(format!(
-                "Translation rev {} -> target '{}' (profile: {}, {}/{} cues translated){stale_tag}",
+                "Translation v{}   /   {}   /   {}   /   {} of {} cues translated{stale_tag}",
                 tr.revision, tr.target, tr.profile, tr.translated_count, tr.cue_count
             ))
             .color(if tr.stale == Some(true) {
@@ -281,16 +307,17 @@ fn render_cue_rows(
                     );
                     cue_actions(model, ui, recording_id, pair.start_us, pair.end_us);
                 });
+                ui.add_space(6.0);
                 ui.columns(2, |cols| {
                     cols[0].label(RichText::new("Original").strong().size(12.0));
-                    cols[0].label(&pair.original);
+                    cols[0].label(RichText::new(&pair.original).size(16.0));
                     cols[1].label(
                         RichText::new(format!("Target ({})", tr.target))
                             .strong()
                             .size(12.0),
                     );
                     if let Some(text) = &pair.english {
-                        cols[1].label(text);
+                        cols[1].label(RichText::new(text).size(16.0));
                     } else {
                         let reason = pair.reason.as_deref().unwrap_or("untranslated");
                         cols[1].label(
@@ -330,20 +357,26 @@ fn render_archive_results(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
     };
     ui.separator();
     ui.heading(format!(
-        "Archive Search Hits ({} hits, {} rows scanned)",
+        "{}   /   {} matches in {} rows",
+        page.query.term,
         page.hits.len(),
         page.rows_scanned
     ));
     if let Some(stopped) = page.stopped {
         ui.label(
             RichText::new(format!(
-                "Page bounded by {stopped:?}; refine query or page forward."
+                "Search stopped at {stopped:?}. Narrow your query to see more relevant matches."
             ))
             .color(palette.warn),
         );
     }
     let mut open_transcript: Option<(String, i64)> = None;
-    let mut jump_target: Option<(String, u64)> = None;
+
+    if page.hits.is_empty() {
+        ui.label(
+            "No matches in the rows searched. Try another spelling or check the language filters.",
+        );
+    }
     for hit in &page.hits {
         crate::theme::surface(palette).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -368,10 +401,11 @@ fn render_archive_results(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
                     ui.label(RichText::new("[STALE]").color(palette.warn));
                 }
                 if ui.small_button("Open Reader").clicked() {
+                    model.reader.target_input = hit.translation_target.clone().unwrap_or_default();
                     open_transcript = Some((hit.transcript_id.clone(), hit.transcript_revision));
                 }
-                if hit.media == ArchiveMedia::Retained && ui.small_button("Jump to DVR").clicked() {
-                    jump_target = Some((hit.recording_id.clone(), hit.start_us));
+                if hit.media == ArchiveMedia::Retained {
+                    cue_actions(model, ui, &hit.recording_id, hit.start_us, hit.end_us);
                 }
             });
             ui.label(&hit.original);
@@ -387,9 +421,6 @@ fn render_archive_results(model: &mut DesktopModel, ui: &mut Ui, palette: &Deskt
         model.reader.transcript_id_input = id;
         model.reader.revision_input = rev.to_string();
         model.queue_load_transcript();
-    }
-    if let Some((rec_id, start_us)) = jump_target {
-        model.jump_to_dvr_citation(&rec_id, start_us);
     }
 }
 

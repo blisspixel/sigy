@@ -4,6 +4,14 @@ Updated: 2026-12-26. Status: active implementation toward the first complete rel
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-26 Place discovery and original audio review
+
+[PR 109](https://github.com/blisspixel/sigy/pull/109) landed at [90c5740](https://github.com/blisspixel/sigy/commit/90c574060b5d2795b12944f46c74f667622598be). World Desk connects the existing news service, station directory and transcript archive. The offline index covers 257 countries and territories, with city data in 244. Reader and Radio DVR share the sibling player. Reader exports one page of source cues for [external review](../caption-review.md).
+
+Local Windows checks passed on that revision. `cargo verify` ran 1,751 tests and audited six lockfiles. `cargo verify-media` passed 25 tests, including the protected excerpt boundary fixture. `cargo visual-qa` and `cargo verify-coverage` passed. Line coverage ranged from 82.62% to 95.59% across seven crates. Earlier coverage reports rejected two paths to the same fixture. Both harnesses now use the same manifest-relative include. [Main](https://github.com/blisspixel/sigy/actions/runs/52034086380) and [tag](https://github.com/blisspixel/sigy/actions/runs/52038466267) passed. [Packaging](https://github.com/blisspixel/sigy/actions/runs/52038466231) accepted the source-only tag and skipped binary jobs.
+
+The next interface increment separates archive results from a loaded transcript and adds direct replay for retained hits. The [Reader](../images/desktop-reader.png) and [outlet wall](../images/desktop-outlets.png) use fictional examples. See the [capture method](interface-images.md) and [remaining qualification](current.md).
+
 ## 2026-12-26 Desktop preview and news discovery
 
 [Desktop controls](../usage.md#native-desktop-sigy-desktop) cover all seven workspaces, the local station browser and appearance settings (#100). The [image fixture](interface-images.md) uses a disposable service. Its two native captures demonstrate one Windows display configuration. The headless scaling matrix exercises rendering and shortcuts. Physical Mac and Linux displays, device playback and screen reader export remain unqualified.

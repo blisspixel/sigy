@@ -1827,6 +1827,42 @@ mod tests {
     }
 
     #[test]
+    fn reader_can_switch_between_saved_results_and_cues_without_starting_audio() {
+        let ctx = Context::default();
+        let mut model = populated_model();
+        model.tab = WorkspaceTab::Reader;
+        let _ = model.take_commands();
+        for results in [true, false, true] {
+            model.reader.archive_first = results;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1360.0, 860.0))),
+                    ..Default::default()
+                },
+                |ui| render_ui(&mut model, ui),
+            );
+            output.textures_delta.clear();
+            let shown = output
+                .shapes
+                .iter()
+                .filter_map(|s| {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        Some(t.galley.text())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert_eq!(shown.contains("rows"), results);
+            assert_eq!(shown.contains("WebVTT"), !results);
+            assert!(shown.contains("Play original"));
+            assert_eq!(model.active_listen, None);
+            assert_eq!(model.take_commands(), Vec::new());
+        }
+    }
+
+    #[test]
     fn headless_ui_exercises_flat_map_help_overlay_empty_states_and_shortcuts() {
         let ctx = Context::default();
         let mut model = DesktopModel::new(

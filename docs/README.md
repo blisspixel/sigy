@@ -10,6 +10,7 @@
 | Review a translation | [Original captions and optional Universal Translator handoff](caption-review.md) |
 | Follow a topic | [News](usage.md#news-sources), [monitors](usage.md#monitors), [claims](usage.md#claims) and [tasks](usage.md#tasks) |
 | Explore other signals | [Music](usage.md#music-intelligence), [receive-only signals](usage.md#receive-only-signals) and [workbench](usage.md#workbench) |
+| Check release readiness | [Open issues and decisions](development/current.md#open-issues-and-decisions) and [operator checklist](development/review-journey.md) |
 | Review project status | [Active work](development/current.md), [roadmap](../ROADMAP.md) and [planning](planning/README.md) |
 
 ## Design history

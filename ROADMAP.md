@@ -8,7 +8,13 @@ The first complete release includes radio and podcasts, recordings and DVR, live
 
 ## What's next
 
-Start with the [first release handoff](docs/development/current.md). The native [desktop preview](docs/usage.md#native-desktop-sigy-desktop) now groups station search with results, separates source details from playback, and supports independent accent pairs. Physical display, audio and accessibility qualification remain open.
+The [desktop and terminal preview](README.md) can now take a user from a place to saved news, nearby radio and a recorded passage. The [release handoff](docs/development/current.md) lists the evidence behind this claim and [all nine open issues](docs/development/current.md#open-issues-and-decisions) as of 2026-12-26.
+
+1. **Verify a complete journey on one device.** Start with the [operator checklist](docs/development/review-journey.md). Check installation, capture recovery, search, actual speaker output and accessible controls together. This exposes failures between components that pass their own tests.
+2. **Measure language and monitoring separately.** Use held-out speech and independent labels to compare recognition, translation and named-term recall. Then measure whether [targeted replay](docs/development/language-pipeline.md#proposed-quote-review-experiment) can save review time without losing unsupported quotes.
+3. **Qualify each shipping profile.** Repeat recovery, resource, accessibility, trust and update checks on the same candidate. Publish support only for profiles with independent evidence. Source checkpoints remain available while these checks are open.
+
+Later-stage previews such as local news still need their own evidence. An outlet's coverage or a place name in a headline cannot establish an event location or independent agreement.
 
 ### Delivery waves
 
@@ -36,7 +42,7 @@ Execute one reviewable wave at a time in dependency order. Every wave is designe
 | 15.5. Bug hunt, audit, installer option, and desktop QOL polish | Completed Wave 15.5 ([Decision 0142](docs/decisions/0142-desktop-qol-installer-and-audit.md)). | Desktop favorite toggles, F1 help overlay, copy actions, distinct empty states, station-page cursor, optional `SIGY_WITH_DESKTOP=1` install, and Windows update-helper workspace isolation. Source-only checkpoint `0.1.0-dev.20261215.2`. Hosted verify of `62875ed` passed: [run 49733173248](https://github.com/blisspixel/sigy/actions/runs/49733173248). The source-only tag gate skipped binary packaging: [run 49739345683](https://github.com/blisspixel/sigy/actions/runs/49739345683). |
 | 15.6. Station pages, installer isolation, desktop polish, and dependency refresh | Completed Wave 15.6 ([Decision 0143](docs/decisions/0143-station-pages-installer-isolation-and-dependency-refresh.md)). | Favorite writes restart station search at page 1. Stale station results are ignored and a failed page restores the prior cursor. The desktop event stream starts at the workspace snapshot. Theme menu, `F`, and Page Up/Page Down are in the window. Failed secondary reads and non-integer revisions are visible. Managed Git fetch forces TLS verification and an empty proxy and refuses local `insteadOf` and `http.extraheader`. A failed Windows `git archive` does not copy the worktree. A mismatched published hash restores the previous executable. Compatible lockfile updates keep the `termina` 0.3.3 and `unicode-normalization` 0.1.25 holds. Source-only checkpoint `0.1.0-dev.20261216`. Local Windows `cargo verify` passed in 14m38s with 0 warnings and 0 advisories. Hosted CI on that commit is the merge gate. |
 
-#### Active and upcoming waves (16 through 18, and independent Wave 12 language qualification)
+#### Implemented foundations in waves 16 through 18 and open wave 12 qualification
 
 | Wave | Prerequisites | Scope | Automated dev-flow exit gate |
 | --- | --- | --- | --- |

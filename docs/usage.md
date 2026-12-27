@@ -155,7 +155,7 @@ The desktop adapts three combinations from [Sanzo Wada’s color studies](https:
 
 ### World display
 
-Press **F10** or choose **Display** then **World display** to fill a monitor. Launch directly with `sigy-desktop --display`. The wall follows World Desk. It tours mapped outlets in News or stations on the current radio page. It shows approximate coordinates and the three latest service event categories with their local receipt times in UTC. Service events have no geographic coordinates and do not imply activity at a highlighted station. The tour never selects a station in World Desk or starts playback. Existing audio and capture continue. Exit the display to control them.
+Press **F10** or choose **Display** then **World display** to fill a monitor. Launch directly with `sigy-desktop --display`. The [news wall](images/desktop-outlets.png) follows World Desk. It tours mapped outlets in News or stations on the current radio page. It shows approximate coordinates and the three latest service event categories with their local receipt times in UTC. Service events have no geographic coordinates and do not imply activity at a highlighted station. The tour never selects a station in World Desk or starts playback. Existing audio and capture continue. Exit the display to control them.
 
 Use **M** for the world map or [globe](images/desktop-orbit.png), **Space** to hold or resume the tour, the **Left** and **Right** arrows to step between mapped sources and **Esc** to leave. Stepping while on hold keeps the tour paused. The globe locator shows mapped sources on both sides of the world and tracks the center of the view. The sequence lists up to five stops in tour order. The UTC clock and service feed continue on hold. The wall uses a separate amber and black palette. Returning restores the workspace appearance.
 
@@ -173,7 +173,7 @@ Choose **Play station** and confirm to start the installed sibling `sigy listen 
 
 In [Radio DVR](images/desktop-dvr.png), click a sealed or held segment or its history timestamp. Pick 5, 15 or 30 seconds. The highlighted preview ends at the first segment boundary or gap. Check the times and confirm **Play excerpt**. Selection alone is silent. **Playhead controls** manage separate service positions, including the Space and bracket shortcuts. To stop speaker playback, use **Stop session**.
 
-In **Reader**, [copy original captions for optional external review](caption-review.md) or choose **Play original** beside a transcript or translation to hear the exact source cue. The player checks the recording again after confirmation. A cue that crosses a segment boundary or includes missing audio fails as a whole. Use **Jump to DVR** to inspect it. Both views share one player with World Desk and use the installed CLI and FFmpeg.
+In [Reader](images/desktop-reader.png), a new archive search brings matching cues into view. Choose **Play original** on a retained hit for confirmed playback or **Open Reader** to open its revision. When a transcript and search results are available, switch between them above the reading pane. You can [copy original captions for optional external review](caption-review.md) or choose **Play original** beside a transcript or translation to hear the exact source cue. The player checks the recording again after confirmation. A cue that crosses a segment boundary or includes missing audio fails as a whole. Use **Jump to DVR** to inspect it. Both views share one player with World Desk and use the installed CLI and FFmpeg.
 
 ### Navigation
 

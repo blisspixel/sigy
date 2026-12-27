@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261226.4 (2026-12-26)
+
+Source-only development checkpoint. No binaries, models or stage exit.
+
+- Reader keeps transcript and archive results available separately. Retained hits can replay their exact original passage after confirmation.
+- The news wall wraps saved headlines to the available width.
+- Updated the release handoff, roadmap priorities, operator checklist and Reader and news wall screenshots.
+
 ## 0.1.0-dev.20261226.3 (2026-12-26)
 
 Source-only development checkpoint. No binaries, models or stage exit.

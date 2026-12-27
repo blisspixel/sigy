@@ -266,16 +266,128 @@ fn news_preview(m: &mut sigy_desktop::state::DesktopModel) {
     }
 }
 
+fn reader_preview(m: &mut sigy_desktop::state::DesktopModel) {
+    use sigy_client::{
+        RecognitionCue, TranscriptCuePage, TranscriptSummary, TranslationPage, TranslationPairView,
+    };
+    m.tab = WorkspaceTab::Reader;
+    m.status_banner = Some("Offline example   /   Fictional broadcast and translation".into());
+    m.connection = ConnectionState::Connected {
+        event_cursor: 1,
+        event_epoch: None,
+        service_pid: None,
+        uptime_seconds: None,
+    };
+    m.reader.transcript_id_input = "evening-report".into();
+    m.reader.target_input = "en".into();
+    let lines = [
+        (
+            "Les bibliothèques du quartier ouvrent samedi.",
+            "The neighbourhood libraries open on Saturday.",
+        ),
+        (
+            "Les portes ouvriront à neuf heures.",
+            "Doors will open at nine.",
+        ),
+        (
+            "Les élèves présenteront leurs reportages à midi.",
+            "Students will present their reports at noon.",
+        ),
+        (
+            "Vous pourrez écouter les entretiens sur place.",
+            "You can listen to the interviews on site.",
+        ),
+    ];
+    let mut cues = Vec::new();
+    let mut pairs = Vec::new();
+    for (ordinal, (original, english)) in (0_u32..).zip(lines) {
+        let start_us = u64::from(ordinal) * 5_000_000;
+        let end_us = start_us + 4_500_000;
+        cues.push(RecognitionCue {
+            ordinal,
+            start_us,
+            end_us,
+            script: original.into(),
+        });
+        pairs.push(TranslationPairView {
+            ordinal,
+            start_us,
+            end_us,
+            original: original.into(),
+            state: "translated".into(),
+            english: Some(english.into()),
+            reason: None,
+        });
+    }
+    m.reader.transcript = Some(TranscriptCuePage {
+        transcript: TranscriptSummary {
+            id: "evening-report".into(),
+            revision: 1,
+            analysis_revision: 1,
+            recording_id: "harbour-04".into(),
+            media_sha256: "a".repeat(64),
+            kind: "recognition".into(),
+            outcome: "text".into(),
+            parent_revision: None,
+            profile: "sample".into(),
+            profile_sha256: None,
+            job_id: None,
+            job_generation: None,
+            cue_count: 4,
+            text_bytes: lines
+                .iter()
+                .flat_map(|(text, _)| text.bytes())
+                .map(|_| 1_u64)
+                .sum(),
+            created_ms: FIXED_CLOCK_UTC_S * 1000,
+            amount_usd: "0.000000".into(),
+            wording: "unverified".into(),
+        },
+        cues,
+        coverages: Vec::new(),
+        next_after_ordinal: None,
+        stale_translation_of: None,
+        stale_language_of: None,
+    });
+    m.reader.translation = Some(TranslationPage {
+        transcript_id: "evening-report".into(),
+        transcript_revision: 1,
+        revision: 1,
+        job_id: "tr-1".into(),
+        profile: "sample".into(),
+        profile_sha256: "b".repeat(64),
+        target: "en".into(),
+        cue_count: 4,
+        translated_count: 4,
+        amount_usd: "0.000000".into(),
+        created_ms: FIXED_CLOCK_UTC_S * 1000,
+        pairs,
+        next_after_ordinal: None,
+        stale: Some(false),
+    });
+}
+
 fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::DesktopModel> {
     matches!(
         file,
-        "desktop-home.png" | "desktop-news.png" | "desktop-dvr.png"
+        "desktop-home.png"
+            | "desktop-news.png"
+            | "desktop-dvr.png"
+            | "desktop-reader.png"
+            | "desktop-outlets.png"
     )
     .then(|| {
         let mut model =
             sigy_desktop::state::DesktopModel::new("preview".into(), "Local library".into(), mode);
         model.connection = ConnectionState::Disconnected("Library not created".into());
         model.library_presence = sigy_desktop::state::LibraryPresence::Missing;
+        if file == "desktop-reader.png" {
+            reader_preview(&mut model);
+        }
+        if file == "desktop-outlets.png" {
+            news_preview(&mut model);
+            model.display.toggle(&egui::Context::default());
+        }
         if file == "desktop-news.png" {
             news_preview(&mut model);
         }
@@ -310,12 +422,14 @@ fn run_capture() -> TestResult<String> {
         Ok("grove") => (ThemeMode::Dark, "desktop-grove.png"),
         Ok("home") => (ThemeMode::Dark, "desktop-home.png"),
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
+        Ok("reader") => (ThemeMode::Dark, "desktop-reader.png"),
+        Ok("outlets") => (ThemeMode::Dark, "desktop-outlets.png"),
         Ok("news") => (ThemeMode::Dark, "desktop-news.png"),
         Ok("dvr") => (ThemeMode::Dark, "desktop-dvr.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }
