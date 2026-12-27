@@ -199,7 +199,7 @@ async fn transfer(
     let send = async {
         let mut writer = pipe.accept(signal).await?;
         while let Some(chunk) = receiver.recv().await {
-            writer.write_all(&chunk).await?;
+            write_encoded(&mut writer, &chunk).await?;
         }
         // LocalStream closes here without a detached native flush owner.
         Ok(())
@@ -211,6 +211,19 @@ async fn transfer(
             result.map_err(|_| Error::Analysis("deadline"))?
         }
     }
+}
+
+// A bounded excerpt can close its pipe before the final encoded chunks arrive.
+// Keep delivery failure separate from a file error even if the reader joined
+// first. The client still needs independent proof of complete decoding.
+async fn write_encoded(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    chunk: &[u8],
+) -> Result<()> {
+    writer
+        .write_all(chunk)
+        .await
+        .map_err(|_| Error::Analysis("retained-pipe-failed"))
 }
 
 fn validate(spec: &RetainedReadSpec) -> Result<()> {

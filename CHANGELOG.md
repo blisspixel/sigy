@@ -7,6 +7,7 @@
 Source-only development checkpoint. Back up the stopped library before upgrading. Update the CLI, service and desktop together for IPC v74, then restart the service. The catalog stays at v68.
 
 - Play the exact saved citation from Watch or a linked World Desk finding. Confirm the recording and cue times before the service checks retained audio.
+- Fix an intermittent failure when a short excerpt finished decoding before the service finished writing the rest of the recording. The reader receipt still records interrupted delivery. File and checksum errors still fail playback.
 - Restore playback with `sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG` without changing the library's quota, retention period or free-space reserve.
 - Try **Layers** in World Desk to show land or shaded land on the globe and flat map. These experimental views use bundled Natural Earth polygons. Schematic remains the default.
 - Exercise the saved pair through a correction, replay, backup and clean restore. Check tag names and changelog headings before staging release files.

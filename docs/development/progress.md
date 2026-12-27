@@ -4,6 +4,10 @@ Updated: 2026-12-27. Status: active implementation toward the first complete rel
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-27 Early close during excerpt replay
+
+An installed Windows build of [da1ea72](https://github.com/blisspixel/sigy/commit/da1ea725b37c933cbbfe59e86d2dd67877cb8bd6) exposed a timing-dependent failure in the [Spanish calibration](../../research/experiments/local-asr/spanish-recovery.md). Replaying group 264 from 1,060,000 to 6,120,000 microseconds produced 1,943,040 bytes at the null sink on all 50 attempts with unique reader IDs. Twenty-two attempts also reported `retained-read-failed`. The writer used a generic I/O error for a closed pipe when the file worker had already finished. The shared retained reader now classifies that write at the pipe boundary. File errors still take precedence. The deterministic regression closes a one-byte pipe after its first byte and checks delivery failure, file failure and checksum mismatch independently. See [Decision 0154](../decisions/0154-citation-replay-and-restore.md).
+
 ## 2026-12-27 Replay, recovery and the offline map
 
 [Decision 0154](../decisions/0154-citation-replay-and-restore.md) connects Watch and World Desk to the existing protected finding reader. The expanded native fixture passed on Windows. It rejected a one-sided term, retained the revision through correction, decoded the saved interval, returned a receipt on repetition, verified the backup and replayed after restore. A restored library refused playback until the operator set the decoder. The new IPC v74 operation kept the 1 GB quota. Storage tests also exercise byte values that cannot be expressed in whole CLI units. The catalog stays at v68.

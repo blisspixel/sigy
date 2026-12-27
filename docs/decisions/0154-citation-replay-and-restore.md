@@ -16,4 +16,6 @@ IPC v74 adds `DvrOperation::SetDecoder`. The CLI accepts `sigy dvr set-decoder A
 
 ## Verification boundary
 
+A decoder can finish an excerpt before the [protected reader](0083-protected-retained-readers.md) sends the rest of the file. A failed write to its local output pipe has the same `retained-pipe-failed` classification as a closed delivery queue. The transport receipt remains failed. The command requires a separate completed decoder report, successful output and proven closure. A file I/O error, checksum mismatch or unknown reader failure still fails the command. The service joins the file owner before issuing a receipt. The reader's error takes precedence over a simultaneous delivery error.
+
 The [operator checklist](../development/review-journey.md) separates the loopback test, which uses an actual decoder and synthetic words, from hearing the right passage on a device. Storage tests also cover invalid paths and policy values that cannot round-trip through whole gigabytes or MiB. Keep a stopped backup before upgrading. Restart the service with matching clients.
