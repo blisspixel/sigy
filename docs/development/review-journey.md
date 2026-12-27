@@ -2,6 +2,8 @@
 
 Use this checklist to collect evidence for [the release handoff](current.md). It is a proposed manual test. It records no completed run. Use a disposable library, permitted material and a known audio output. Keep private URLs, speech and device identifiers out of public logs.
 
+The automated check `nairobi_dispatch_and_recorded_cue_keep_separate_provenance_after_restart` in `cargo verify-media` uses a fresh library, a loopback feed, WAV audio and a stand-in transcript. It checks inferred versus declared location and exact cue identity after restart. Live coverage, recognition quality, device playback and GUI accessibility still need the manual checks below.
+
 ## Record the setup
 
 | Field | Value to record |

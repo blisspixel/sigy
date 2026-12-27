@@ -367,11 +367,18 @@ fn reader_preview(m: &mut sigy_desktop::state::DesktopModel) {
     });
 }
 
+mod example {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/support/comparison.rs"
+    ));
+}
 fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::DesktopModel> {
     matches!(
         file,
         "desktop-home.png"
             | "desktop-news.png"
+            | "desktop-compare.png"
             | "desktop-dvr.png"
             | "desktop-reader.png"
             | "desktop-outlets.png"
@@ -387,6 +394,16 @@ fn preview_model(file: &str, mode: ThemeMode) -> Option<sigy_desktop::state::Des
         if file == "desktop-outlets.png" {
             news_preview(&mut model);
             model.display.toggle(&egui::Context::default());
+        }
+        if file == "desktop-compare.png" {
+            news_preview(&mut model);
+            model.status_banner =
+                Some("Offline example   /   Fictional articles and recordings".into());
+            let report = example::report(FIXED_CLOCK_UTC_S);
+            let c = &mut model.signals.comparison;
+            c.open = true;
+            c.term.clone_from(&report.term);
+            c.results = sigy_desktop::signals::compare::Results::Ready(Arc::new(report));
         }
         if file == "desktop-news.png" {
             news_preview(&mut model);
@@ -424,12 +441,13 @@ fn run_capture() -> TestResult<String> {
         Ok("light") => (ThemeMode::Light, "desktop-light.png"),
         Ok("reader") => (ThemeMode::Dark, "desktop-reader.png"),
         Ok("outlets") => (ThemeMode::Dark, "desktop-outlets.png"),
+        Ok("compare") => (ThemeMode::Dark, "desktop-compare.png"),
         Ok("news") => (ThemeMode::Dark, "desktop-news.png"),
         Ok("dvr") => (ThemeMode::Dark, "desktop-dvr.png"),
         Ok("dark") | Err(std::env::VarError::NotPresent) => (ThemeMode::Dark, "desktop-dark.png"),
         _ => {
             return Err(
-                "SIGY_DESKTOP_CAPTURE must be reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
+                "SIGY_DESKTOP_CAPTURE must be compare, reader, outlets, news, dvr, orbit, display, home, light, dark, carmine, sienna or grove"
                     .into(),
             );
         }

@@ -119,26 +119,31 @@ fn named_term_recall_scores_tps_fns_fps_and_abstentions() -> Result<(), String> 
                     id: "t-fr-cafe".into(),
                     config: Some("fr_fr".into()),
                     term: "CAFÉ".into(),
+                    negative_control: false,
                 },
                 TermEntry {
                     id: "t-fr-falsepos".into(),
                     config: Some("fr_fr".into()),
                     term: "monde".into(),
+                    negative_control: true,
                 },
                 TermEntry {
                     id: "t-ar".into(),
                     config: Some("ar_eg".into()),
                     term: "أخبار".into(),
+                    negative_control: false,
                 },
                 TermEntry {
                     id: "t-hi".into(),
                     config: Some("hi_in".into()),
                     term: "नमस्ते".into(),
+                    negative_control: false,
                 },
                 TermEntry {
                     id: "t-zh".into(),
                     config: Some("cmn_hans_cn".into()),
                     term: "東京".into(),
+                    negative_control: false,
                 },
             ],
         },
@@ -162,6 +167,13 @@ fn named_term_recall_scores_tps_fns_fps_and_abstentions() -> Result<(), String> 
     assert_eq!(report.total.true_positives, 15);
     assert_eq!(report.total.false_negatives, 1);
     assert_eq!(report.total.false_positives, 1);
+    assert_eq!(report.total.negative_control_pairs, 4);
+    assert_eq!(report.total.negative_control_hits, 1);
+    assert_eq!(report.by_language["fr_fr"].negative_control_hits, 1);
+    assert_eq!(report.by_language["ar_eg"].negative_control_pairs, 0);
+    assert_eq!(report.by_language["fr_fr"].terms_with_reference_hits, 1);
+    assert_eq!(report.by_language["fr_fr"].macro_term_recall, Some(0.75));
+    assert_eq!(report.by_language["en_us"].macro_term_recall, None);
     assert!(report.total.recall_ci.is_some());
     assert!(report.total.precision_ci.is_some());
     assert_eq!(source_bundle_digest().len(), 64);
@@ -197,11 +209,20 @@ fn paired_term_compare_tracks_mcnemar_discordant_hits_and_positive_delta() -> Re
             schema_version: 1,
             manifest_sha256: MANIFEST_SHA256.into(),
             partition,
-            terms: vec![TermEntry {
-                id: "en-speech".into(),
-                config: Some("en_us".into()),
-                term: "SYNTHETIC".into(),
-            }],
+            terms: vec![
+                TermEntry {
+                    id: "en-speech".into(),
+                    config: Some("en_us".into()),
+                    term: "SYNTHETIC".into(),
+                    negative_control: false,
+                },
+                TermEntry {
+                    id: "en-control".into(),
+                    config: Some("en_us".into()),
+                    term: "target".into(),
+                    negative_control: true,
+                },
+            ],
         },
     )?;
 
@@ -220,6 +241,14 @@ fn paired_term_compare_tracks_mcnemar_discordant_hits_and_positive_delta() -> Re
         123,
     )?;
     assert_eq!(report.total.reference_hits, 4);
+    assert_eq!(report.total.evaluated_pairs, 8);
+    assert_eq!(report.total.evaluated_clips, 4);
+    assert_eq!(report.total.clips_with_reference_hits, 4);
+    assert_eq!(report.total.negative_control_pairs, 4);
+    assert_eq!(report.total.negative_control_hits_a, 3);
+    assert_eq!(report.total.negative_control_hits_b, 0);
+    assert_eq!(report.by_language["fr_fr"].evaluated_clips, 0);
+    assert_eq!(report.by_language["en_us"].negative_control_hits_a, 3);
     assert_eq!(report.total.true_positives_a, 1);
     assert_eq!(report.total.true_positives_b, 4);
     assert_eq!(report.total.a_only_hits, 0);
@@ -236,6 +265,91 @@ fn paired_term_compare_tracks_mcnemar_discordant_hits_and_positive_delta() -> Re
             .total
             .paired_recall_ci
             .is_some_and(|ci| ci.lower > 0.0 && ci.upper <= 1.0)
+    );
+    Ok(())
+}
+
+#[test]
+fn overlapping_literal_scopes_cannot_inflate_support() -> Result<(), String> {
+    let entry: TermEntry = serde_json::from_str(r#"{"id":"a","term":"CAFÉ","config":"fr_fr"}"#)
+        .map_err(|err| err.to_string())?;
+    assert!(!entry.negative_control);
+    let check = |term: &str, config: Option<&str>| {
+        validate_terms(
+            Partition::Calibration,
+            TermSet {
+                schema_version: 1,
+                manifest_sha256: MANIFEST_SHA256.into(),
+                partition: Partition::Calibration,
+                terms: vec![
+                    entry.clone(),
+                    TermEntry {
+                        id: "b".into(),
+                        config: config.map(str::to_owned),
+                        term: term.into(),
+                        negative_control: true,
+                    },
+                ],
+            },
+        )
+    };
+    assert!(check("café", None).is_err());
+    assert!(check("café", Some("fr_fr")).is_err());
+    assert!(check("café", Some("es_419")).is_ok());
+    assert!(check("cafe\u{301}", None).is_ok());
+    assert!(check("  ", None).is_err());
+    Ok(())
+}
+
+#[test]
+fn both_paths_reject_control_present_in_reference() -> Result<(), String> {
+    let partition = Partition::Calibration;
+    let (sel, refs, cands) = base_fixtures(partition, &[])?;
+    let val = validate(&sel, partition, refs, cands)?;
+    let terms = validate_terms(
+        partition,
+        TermSet {
+            schema_version: 1,
+            manifest_sha256: MANIFEST_SHA256.into(),
+            partition,
+            terms: vec![TermEntry {
+                id: "control".into(),
+                config: None,
+                term: "PARIS".into(),
+                negative_control: true,
+            }],
+        },
+    )?;
+    assert!(
+        score_terms(
+            &sel,
+            partition,
+            &val,
+            &terms,
+            TermScoreDigests {
+                references: sha256(b"refs"),
+                candidates: sha256(b"cands"),
+                terms: sha256(b"terms"),
+            }
+        )
+        .is_err_and(|e| e.contains("negative control"))
+    );
+    assert!(
+        compare_terms(
+            &sel,
+            partition,
+            &val,
+            &val,
+            &terms,
+            TermCompareDigests {
+                references: sha256(b"refs"),
+                first_candidate: sha256(b"a"),
+                second_candidate: sha256(b"b"),
+                terms: sha256(b"terms"),
+            },
+            123
+        )
+        .is_err_and(|e| e.contains("negative control"))
     );
     Ok(())
 }

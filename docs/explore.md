@@ -37,6 +37,18 @@ The desktop samples up to 32 recently observed items across all outlets before f
 
 Press **F10** in [News](images/desktop-outlets.png) to tour mapped outlets and see a saved headline when available. In Radio the tour follows the current station page. Service events describe local activity. A pin does not establish where a reported event happened.
 
+## Compare mentions
+
+Choose **Compare** in World Desk. Enter a name or phrase, pick a window from six hours to seven days and press **Compare mentions**. For example, try `radio festival` in a library containing these fictional sources.
+
+![Two Nairobi articles and one repeated story beside two recorded passages with the search phrase highlighted](images/desktop-compare.png)
+
+- **Check the scope.** A selected city also sets the country filter. News can match declared coverage or an inferred place from `news geotag`. Recordings need a matching directory country. The city name must also appear in station metadata, speech or a stored translation. Try **Worldwide** to include unaffiliated recordings. With only a region selected the search covers the world.
+- **Check the wording.** Compare searches locally, including saved translations. A translated excerpt shows its target language and revision. **Open Reader** opens the source transcript revision. **Play original** asks before playing the exact interval and can fail if the recording has expired.
+- **Check the source.** Expand **Source details** to copy an article reference. Repeated articles share a group number. Neither separate groups nor multiple recordings establish independent agreement. A comparison is a snapshot. Run it again to include new material.
+
+Each side checks up to 1,000 recent candidates before filtering and returns up to 100 matches. News uses publication time when available and fetch time otherwise. Recordings use the capture start time. The search is case insensitive and literal. Try other spellings if a name is missing.
+
 ## Compare what you hear
 
 1. Choose **Radio** and set a distance from Nairobi. The radius applies to cached station coordinates. Use **Fetch stations** to request a directory page if needed. [Play or record a station](usage.md#find-a-station) after configuring FFmpeg.

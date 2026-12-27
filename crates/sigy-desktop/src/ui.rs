@@ -182,6 +182,8 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
         return;
     }
     let has_focus = ctx.memory(|mem| mem.focused().is_some());
+    let map_visible = model.tab == WorkspaceTab::WorldDesk && !model.signals.comparison.open;
+    let radio_visible = map_visible && !model.signals.news;
     let switched = ctx.input(|input| {
         if input.modifiers.ctrl
             || input.modifiers.alt
@@ -206,42 +208,30 @@ fn handle_shortcuts(model: &mut DesktopModel, ctx: &egui::Context) {
             return Some(WorkspaceTab::SystemStatus);
         } else if input.key_pressed(Key::T) {
             model.theme_mode = model.theme_mode.next();
-        } else if input.key_pressed(Key::M) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::M) && map_visible {
             model.camera.flat_map = !model.camera.flat_map;
         } else if input.key_pressed(Key::R) {
             model.queue_refresh_all();
-        } else if input.key_pressed(Key::ArrowLeft) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::ArrowLeft) && map_visible {
             model.camera.pan(-15.0, 0.0);
-        } else if input.key_pressed(Key::ArrowRight) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::ArrowRight) && map_visible {
             model.camera.pan(15.0, 0.0);
-        } else if input.key_pressed(Key::ArrowUp) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::ArrowUp) && map_visible {
             model.camera.pan(0.0, 10.0);
-        } else if input.key_pressed(Key::ArrowDown) && model.tab == WorkspaceTab::WorldDesk {
+        } else if input.key_pressed(Key::ArrowDown) && map_visible {
             model.camera.pan(0.0, -10.0);
         } else if (input.key_pressed(Key::J) || input.key_pressed(Key::K))
-            && model.tab == WorkspaceTab::WorldDesk
-            && !model.signals.news
+            && radio_visible
             && !model.stations_loading()
             && !model.show_help
             && model.pending_confirmation.is_none()
         {
             model.step_station(input.key_pressed(Key::J));
-        } else if input.key_pressed(Key::F)
-            && !model.signals.news
-            && model.tab == WorkspaceTab::WorldDesk
-        {
+        } else if input.key_pressed(Key::F) && radio_visible {
             model.toggle_selected_favorite();
-        } else if input.key_pressed(Key::PageDown)
-            && model.tab == WorkspaceTab::WorldDesk
-            && !model.signals.news
-            && !model.stations_loading()
-        {
+        } else if input.key_pressed(Key::PageDown) && radio_visible && !model.stations_loading() {
             model.next_station_page();
-        } else if input.key_pressed(Key::PageUp)
-            && model.tab == WorkspaceTab::WorldDesk
-            && !model.signals.news
-            && !model.stations_loading()
-        {
+        } else if input.key_pressed(Key::PageUp) && radio_visible && !model.stations_loading() {
             model.prev_station_page();
         } else if input.key_pressed(Key::Space) && model.tab == WorkspaceTab::RadioDvr && !has_focus
         {
@@ -574,6 +564,10 @@ fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
         .show(ui, |ui| {
             ScrollArea::vertical().id_salt("directory").show(ui, |ui| {
                 crate::signals::location(model, ui, palette);
+                if model.signals.comparison.open {
+                    crate::signals::compare::controls(model, ui, palette);
+                    return;
+                }
                 if model.signals.news {
                     crate::signals::sidebar(model, ui, palette);
                     return;
@@ -606,9 +600,13 @@ fn render_world_desk(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPal
         }))
         .show(ui, |ui| {
             ScrollArea::vertical()
-                .id_salt("map_and_inspector")
+                .id_salt(("map_and_inspector", model.signals.comparison.open))
                 .show(ui, |ui| {
-                    render_world_map_center(model, ui, palette);
+                    if model.signals.comparison.open {
+                        crate::signals::compare::panel(model, ui, palette);
+                    } else {
+                        render_world_map_center(model, ui, palette);
+                    }
                 });
         });
 }

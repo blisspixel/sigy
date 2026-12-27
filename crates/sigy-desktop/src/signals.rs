@@ -11,8 +11,10 @@ use sigy_service::{
     sources::{HttpSource, NetworkScope},
 };
 
+pub mod compare;
 #[derive(Debug, Clone, Default)]
 pub struct Signals {
+    pub comparison: compare::Comparison,
     pub search: String,
     pub news: bool,
     pub region: Option<regions::Region>,
@@ -246,8 +248,17 @@ pub(crate) fn location(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
     ui.add_space(7.0);
     ui.horizontal_wrapped(|ui| {
         let count = m.outlets().count();
-        ui.selectable_value(&mut m.signals.news, true, format!("News   {count}"))
-            .on_hover_text("Saved outlets covering this area");
+        if ui
+            .selectable_label(
+                m.signals.news && !m.signals.comparison.open,
+                format!("News   {count}"),
+            )
+            .on_hover_text("Saved outlets covering this area")
+            .clicked()
+        {
+            m.signals.news = true;
+            m.signals.comparison.open = false;
+        }
         ui.add_enabled_ui(m.signals.region.is_none(), |ui| {
             let label = m
                 .station_page
@@ -257,11 +268,23 @@ pub(crate) fn location(m: &mut DesktopModel, ui: &mut Ui, p: &DesktopPalette) {
                     || "Radio".to_string(),
                     |page| format!("Radio   {}", page.entries.len()),
                 );
-            ui.selectable_value(&mut m.signals.news, false, label)
-                .on_hover_text("Stations on the current filtered page");
+            if ui
+                .selectable_label(!m.signals.news && !m.signals.comparison.open, label)
+                .on_hover_text("Stations on the current filtered page")
+                .clicked()
+            {
+                m.signals.news = false;
+                m.signals.comparison.open = false;
+            }
         });
+        if ui
+            .selectable_label(m.signals.comparison.open, "Compare")
+            .clicked()
+        {
+            m.signals.comparison.open = true;
+        }
     });
-    if m.signals.news {
+    if m.signals.news && !m.signals.comparison.open {
         ui.label(RichText::new("Saved outlets and articles").color(p.text_muted));
     }
 }

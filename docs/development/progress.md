@@ -4,6 +4,14 @@ Updated: 2026-12-26. Status: active implementation toward the first complete rel
 
 Start with the [first release handoff](current.md) for current status. This file preserves the dated implementation record. The detailed narrative from 2026-09-20 to 2026-09-24, including every earlier verification run, pilot and fault note, is preserved in [September 2026 history](progress-history-2026-09.md). Decision records hold each operation's contract. Research records hold dated external evidence.
 
+## 2026-12-26 Comparing articles and recorded passages
+
+[PR 110](https://github.com/blisspixel/sigy/pull/110) established the [Reader and headline baseline](current.md#what-passed) at [6a8a028](https://github.com/blisspixel/sigy/commit/6a8a02842a97a76d9771f7118c32be964eeeefef).
+
+World Desk now [compares mentions](../explore.md#compare-mentions) through the existing local news query. The service reads annotations for candidate revisions, centers excerpts on the match and checks each translation separately. Strict clients reject unknown fields. IPC v72 carries the target and revision of a translated excerpt. Upgrade the CLI, service and desktop together and restart the service. The catalog stays at v67.
+
+The [restart fixture](review-journey.md) checks a Nairobi story from a French outlet against a locally recorded cue. It uses a stand-in transcript. A read-only comparison still lacks a durable dual-source citation. The [quote review](../../research/experiments/language-scorer/quote-review.md) and [monitor recall](../../research/term-recall/README.md) checks use synthetic examples. Listener disagreement, missed names and false alarms on real speech remain open questions.
+
 ## 2026-12-26 Place discovery and original audio review
 
 [PR 109](https://github.com/blisspixel/sigy/pull/109) landed at [90c5740](https://github.com/blisspixel/sigy/commit/90c574060b5d2795b12944f46c74f667622598be). World Desk connects the existing news service, station directory and transcript archive. The offline index covers 257 countries and territories, with city data in 244. Reader and Radio DVR share the sibling player. Reader exports one page of source cues for [external review](../caption-review.md).

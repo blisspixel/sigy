@@ -318,6 +318,21 @@ async fn register_local_news(app: &mut DesktopApp, cli: &SigyClient) -> TestResu
     let sources = cli.news_list_sources().await?.sources;
     assert_eq!(sources[0].id, "city-news");
     assert_eq!(sources[0].last_refresh_ms, None);
+    app.model_mut().signals.library.outlets.clear();
+    app.model_mut().queue_refresh_all();
+    pump_until("saved-outlets", app, |a| {
+        a.model().signals.library.outlets.len() == 1
+    })
+    .await?;
+    app.model_mut().signals.comparison.term = "festival".into();
+    app.model_mut().compare_sources();
+    pump_until("local-comparison", app, |a| {
+        matches!(
+            a.model().signals.comparison.results,
+            sigy_desktop::signals::compare::Results::Ready(_)
+        )
+    })
+    .await?;
     Ok(())
 }
 

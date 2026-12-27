@@ -602,6 +602,12 @@ fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestRe
         },
         300,
     )?;
+    let report = store.corroborate_cross_source("spillway", None, None, 24, 1000)?;
+    assert_eq!(
+        report.news_matches[0].translation_target.as_deref(),
+        Some("en")
+    );
+    assert_eq!(report.news_matches[0].translation_revision, Some(1));
     store.create_monitor(
         "mon-tr",
         &MonitorSpec {

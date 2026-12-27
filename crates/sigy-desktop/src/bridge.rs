@@ -311,7 +311,9 @@ async fn execute_command(
             )
             .await;
         }
-        DesktopCommand::LoadNews | DesktopCommand::ChangeNews(_) => {
+        DesktopCommand::CompareSources(_)
+        | DesktopCommand::LoadNews
+        | DesktopCommand::ChangeNews(_) => {
             news_command(client, command, event_tx, notify).await;
         }
         DesktopCommand::SearchStations { .. }
@@ -388,6 +390,27 @@ async fn news_command(
     notify: &Arc<dyn Fn() + Send + Sync>,
 ) {
     use crate::signals::Change;
+    if let DesktopCommand::CompareSources(q) = command {
+        let result = client
+            .news_corroborate(&q.term, q.city.as_deref(), q.country.as_deref(), q.hours)
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|s| {
+                s.corroboration
+                    .map(Box::new)
+                    .ok_or_else(|| "Missing comparison".to_owned())
+            });
+        emit(
+            tx,
+            notify,
+            BackendEvent::Compared {
+                generation: q.generation,
+                result,
+            },
+        )
+        .await;
+        return;
+    }
     if let DesktopCommand::ChangeNews(change) = command {
         let result = match change {
             Change::Add(spec) => client.news_add_source(*spec).await.map(|_| true),
@@ -611,7 +634,6 @@ async fn execute_watch_command(
 ) {
     match command {
         DesktopCommand::RefreshMonitorsAndClaims => {
-            news_command(client, DesktopCommand::LoadNews, event_tx, notify).await;
             refresh_monitors_and_claims(client, event_tx, notify).await;
         }
         DesktopCommand::InspectMonitor { id, from_ms, to_ms } => {
@@ -855,6 +877,7 @@ async fn refresh_all(
         }
         Err(err) => emit(event_tx, notify, BackendEvent::Error(err.to_string())).await,
     }
+    news_command(client, DesktopCommand::LoadNews, event_tx, notify).await;
     refresh_monitors_and_claims(client, event_tx, notify).await;
     refresh_tasks_and_schedules(client, event_tx, notify).await;
     refresh_changes(client, event_tx, notify).await;

@@ -3,6 +3,7 @@ mod judge_records;
 mod judge_scoring;
 mod metrics;
 mod paired;
+mod quote_review;
 mod records;
 mod scoring;
 mod selection;
@@ -32,7 +33,7 @@ use selection::{Partition, Selection, is_sha256, sha256};
 
 const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: usize = 512;
-const USAGE: &str = "usage: scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 [--seed SEED]\n       scorer-probe term-recall MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 TERMS TERMS_SHA256\n       scorer-probe term-compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 TERMS TERMS_SHA256 [--seed SEED]\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
+const USAGE: &str = "usage: scorer-probe quote-review STUDY STUDY_SHA256\n       scorer-probe selection MANIFEST calibration|holdout\n       scorer-probe score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 [--seed SEED]\n       scorer-probe term-recall MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 TERMS TERMS_SHA256\n       scorer-probe term-compare MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES_A CANDIDATES_A_SHA256 CANDIDATES_B CANDIDATES_B_SHA256 TERMS TERMS_SHA256 [--seed SEED]\n       scorer-probe mt-score MANIFEST calibration|holdout REFERENCES REFERENCES_SHA256 CANDIDATES CANDIDATES_SHA256 [--seed SEED]\n       scorer-probe judge-inputs MANIFEST CONTROLS CONTROLS_SHA256\n       scorer-probe judge-score MANIFEST CONTROLS CONTROLS_SHA256 JUDGMENTS JUDGMENTS_SHA256\nAll files are local JSON. Selection mappings and score output are evaluator-only.";
 
 fn main() -> ExitCode {
     match run() {
@@ -46,6 +47,15 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, study, digest] = arguments.as_slice()
+        && command == "quote-review"
+    {
+        let digest = digest.to_str().ok_or("study digest is not UTF-8")?;
+        return output(&quote_review::score(&read_pinned(
+            Path::new(study),
+            digest,
+        )?)?);
+    }
     if arguments
         .first()
         .is_some_and(|command| command == "judge-inputs" || command == "judge-score")

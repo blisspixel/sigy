@@ -170,6 +170,7 @@ pub enum ConnectionState {
 /// Asynchronous commands emitted by the UI and executed on the Tokio `SigyClient` bridge.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DesktopCommand {
+    CompareSources(crate::signals::compare::Query),
     LoadNews,
     ChangeNews(crate::signals::Change),
     RefreshAll {
@@ -292,6 +293,10 @@ pub enum DesktopCommand {
 /// Asynchronous events returned by the Tokio `SigyClient` bridge to the UI thread.
 #[derive(Debug, Clone)]
 pub enum BackendEvent {
+    Compared {
+        generation: u64,
+        result: std::result::Result<Box<sigy_client::CrossSourceCorroborationReport>, String>,
+    },
     NewsLoaded(std::result::Result<crate::signals::Library, String>),
     NewsChanged(bool),
     WorkspaceLoaded(Box<WorkspaceSummary>),
@@ -983,6 +988,10 @@ impl DesktopModel {
             self.active_listen = None;
         }
         match command {
+            DesktopCommand::CompareSources(query) => self.signals.comparison.finish(
+                query.generation,
+                Err("Queue busy. Retry the comparison.".into()),
+            ),
             DesktopCommand::RefreshAll { generation, .. }
             | DesktopCommand::SearchStations { generation, .. } => {
                 self.fail_station_load(
@@ -1223,6 +1232,7 @@ impl DesktopModel {
 
     /// Select an offline country filter and update dependent offline place matches.
     pub fn select_country(&mut self, country: Option<Country>) {
+        self.signals.comparison.reset();
         self.signals.region = None;
         self.signals.outlet = None;
         self.selected_country = country;
@@ -1236,6 +1246,7 @@ impl DesktopModel {
         if let Some(chosen) = &place {
             self.camera.focus(chosen.longitude, chosen.latitude);
         }
+        self.signals.comparison.reset();
         self.signals.region = None;
         self.signals.outlet = None;
         self.selected_place = place;
@@ -1373,6 +1384,9 @@ impl DesktopModel {
     /// Apply one asynchronous [`BackendEvent`] to the desktop model cleanly.
     pub fn apply_event(&mut self, event: BackendEvent) {
         match event {
+            BackendEvent::Compared { generation, result } => {
+                self.signals.comparison.finish(generation, result);
+            }
             BackendEvent::NewsLoaded(result) => match result {
                 Ok(library) => {
                     self.signals.library = library;

@@ -37,6 +37,18 @@ pub struct TermEntry {
     #[serde(default)]
     pub config: Option<String>,
     pub term: String,
+    #[serde(default)]
+    pub negative_control: bool,
+}
+
+impl TermEntry {
+    fn reference_hit(&self, text: &str) -> Result<bool, String> {
+        let hit = term_matches(&self.term, text);
+        if hit && self.negative_control {
+            return Err("negative control matches an in-scope reference".into());
+        }
+        Ok(hit)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -62,15 +74,16 @@ pub fn validate_terms(partition: Partition, term_set: TermSet) -> Result<Validat
         return Err("term-set must contain between 1 and 512 terms".into());
     }
     let mut seen_ids = BTreeSet::new();
+    let mut seen_literals = BTreeSet::new();
     for entry in &term_set.terms {
-        if entry.id.is_empty()
+        if entry.id.trim().is_empty()
             || entry.id.len() > 128
             || entry.id.chars().any(char::is_control)
             || !seen_ids.insert(entry.id.as_str())
         {
             return Err("invalid or duplicate term entry id".into());
         }
-        if entry.term.is_empty()
+        if entry.term.trim().is_empty()
             || entry.term.len() > MAX_TERM_BYTES
             || entry.term.chars().any(char::is_control)
         {
@@ -80,6 +93,13 @@ pub fn validate_terms(partition: Partition, term_set: TermSet) -> Result<Validat
             && !CONFIGS.contains(&config.as_str())
         {
             return Err("term config does not match any frozen screening config".into());
+        }
+        for config in CONFIGS {
+            if entry.config.as_deref().is_none_or(|cfg| cfg == config)
+                && !seen_literals.insert((config, entry.term.to_lowercase()))
+            {
+                return Err("duplicate named term in overlapping language scopes".into());
+            }
         }
     }
     Ok(ValidatedTerms {
@@ -96,6 +116,8 @@ fn to_f64(value: usize) -> Result<f64, String> {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct TermAggregate {
     pub evaluated_pairs: usize,
+    pub negative_control_pairs: usize,
+    pub negative_control_hits: usize,
     pub reference_hits: usize,
     pub candidate_hits: usize,
     pub true_positives: usize,
@@ -144,7 +166,7 @@ pub struct TermScoreDigests {
 /// Evaluate literal named-term recall and precision across validated clips.
 ///
 /// # Errors
-/// Fails closed if evaluated counts overflow exact 32-bit bounds.
+/// Rejects contaminated controls, missing inputs or counts outside exact 32-bit bounds.
 pub fn score_terms(
     selection: &Selection,
     partition: Partition,
@@ -159,9 +181,11 @@ pub fn score_terms(
         .collect();
     let mut by_term = Vec::with_capacity(terms.terms.len());
     let mut term_recalls = Vec::new();
+    let mut language_recalls: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
 
     for entry in &terms.terms {
         let mut term_acc = CountsAcc::default();
+        let mut term_by_language: BTreeMap<&str, CountsAcc> = BTreeMap::new();
         for (clip_id, reference) in &validated.references {
             let asset = selection.by_id.get(clip_id).ok_or("missing clip asset")?;
             if let Some(cfg) = &entry.config
@@ -173,15 +197,27 @@ pub fn score_terms(
                 .candidates
                 .get(clip_id)
                 .ok_or("missing validated candidate")?;
-            let ref_hit = term_matches(&entry.term, &reference.text);
+            let ref_hit = entry.reference_hit(&reference.text)?;
             let cand_hit = candidate
                 .outcome
                 .text()
                 .is_some_and(|text| term_matches(&entry.term, text));
-            term_acc.observe(ref_hit, cand_hit);
-            total_acc.observe(ref_hit, cand_hit);
+            term_acc.observe(entry, ref_hit, cand_hit);
+            total_acc.observe(entry, ref_hit, cand_hit);
             if let Some(lang_acc) = by_lang_acc.get_mut(&asset.config) {
-                lang_acc.observe(ref_hit, cand_hit);
+                lang_acc.observe(entry, ref_hit, cand_hit);
+            }
+            term_by_language
+                .entry(&asset.config)
+                .or_default()
+                .observe(entry, ref_hit, cand_hit);
+        }
+        for (config, single) in term_by_language {
+            if single.ref_hits() > 0 {
+                language_recalls
+                    .entry(config)
+                    .or_default()
+                    .push(to_f64(single.tp)? / to_f64(single.ref_hits())?);
             }
         }
         let mut agg = term_acc.finish()?;
@@ -205,34 +241,7 @@ pub fn score_terms(
 
     let mut by_language = BTreeMap::new();
     for (config, acc) in by_lang_acc {
-        let mut lang_recalls = Vec::new();
-        for entry in &terms.terms {
-            if let Some(cfg) = &entry.config
-                && cfg != &config
-            {
-                continue;
-            }
-            let mut single = CountsAcc::default();
-            for (clip_id, reference) in &validated.references {
-                let asset = selection.by_id.get(clip_id).ok_or("missing clip asset")?;
-                if asset.config != config {
-                    continue;
-                }
-                let cand = validated
-                    .candidates
-                    .get(clip_id)
-                    .ok_or("missing candidate")?;
-                single.observe(
-                    term_matches(&entry.term, &reference.text),
-                    cand.outcome
-                        .text()
-                        .is_some_and(|text| term_matches(&entry.term, text)),
-                );
-            }
-            if single.ref_hits() > 0 {
-                lang_recalls.push(to_f64(single.tp)? / to_f64(single.ref_hits())?);
-            }
-        }
+        let lang_recalls = language_recalls.remove(config.as_str()).unwrap_or_default();
         let mut lang_agg = acc.finish()?;
         lang_agg.terms_with_reference_hits = lang_recalls.len();
         lang_agg.macro_term_recall = mean_opt(&lang_recalls)?;
@@ -261,6 +270,11 @@ pub fn score_terms(
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PairedTermSummary {
     pub evaluated_pairs: usize,
+    pub evaluated_clips: usize,
+    pub clips_with_reference_hits: usize,
+    pub negative_control_pairs: usize,
+    pub negative_control_hits_a: usize,
+    pub negative_control_hits_b: usize,
     pub reference_hits: usize,
     pub true_positives_a: usize,
     pub true_positives_b: usize,
@@ -307,7 +321,7 @@ pub struct TermCompareDigests {
 /// Compare two validated ASR candidate outputs on identical clip sets for named-term recall.
 ///
 /// # Errors
-/// Fails closed if clip sets or reference texts disagree between candidate A and candidate B.
+/// Rejects contaminated controls or mismatched clip sets and reference texts.
 pub fn compare_terms(
     selection: &Selection,
     partition: Partition,
@@ -378,7 +392,7 @@ fn paired_clip_pair_fn(
         .candidates
         .get(clip_id)
         .ok_or("missing candidate B")?;
-    let ref_hit = term_matches(&entry.term, &reference.text);
+    let ref_hit = entry.reference_hit(&reference.text)?;
     let a_hit = cand_a
         .outcome
         .text()
@@ -398,16 +412,7 @@ fn paired_subset_summary(
     config_filter: Option<&str>,
     seed: u64,
 ) -> Result<PairedTermSummary, String> {
-    let mut evaluated_pairs = 0_usize;
-    let mut reference_hits = 0_usize;
-    let mut tp_a = 0_usize;
-    let mut tp_b = 0_usize;
-    let mut fp_a = 0_usize;
-    let mut fp_b = 0_usize;
-    let mut a_only = 0_usize;
-    let mut b_only = 0_usize;
-    let mut both_hit = 0_usize;
-    let mut both_missed = 0_usize;
+    let mut report = PairedTermSummary::default();
     let mut clip_fn_triples = Vec::new();
 
     for (clip_id, reference) in &first.references {
@@ -418,6 +423,7 @@ fn paired_subset_summary(
         let mut clip_fn_a = 0_usize;
         let mut clip_fn_b = 0_usize;
         let mut clip_ref = 0_usize;
+        let before = report.evaluated_pairs;
         for entry in &terms.terms {
             if let Some(cfg) = &entry.config
                 && asset.config != *cfg
@@ -426,68 +432,64 @@ fn paired_subset_summary(
             }
             let (ref_hit, a_hit, b_hit) =
                 paired_clip_pair_fn(entry, reference, first, second, clip_id)?;
-            evaluated_pairs += 1;
+            report.evaluated_pairs += 1;
             if ref_hit {
-                reference_hits += 1;
+                report.reference_hits += 1;
                 clip_ref += 1;
-                tp_a += usize::from(a_hit);
-                tp_b += usize::from(b_hit);
+                report.true_positives_a += usize::from(a_hit);
+                report.true_positives_b += usize::from(b_hit);
                 clip_fn_a += usize::from(!a_hit);
                 clip_fn_b += usize::from(!b_hit);
                 match (a_hit, b_hit) {
-                    (true, true) => both_hit += 1,
-                    (true, false) => a_only += 1,
-                    (false, true) => b_only += 1,
-                    (false, false) => both_missed += 1,
+                    (true, true) => report.both_hit += 1,
+                    (true, false) => report.a_only_hits += 1,
+                    (false, true) => report.b_only_hits += 1,
+                    (false, false) => report.both_missed += 1,
                 }
             } else {
-                fp_a += usize::from(a_hit);
-                fp_b += usize::from(b_hit);
+                report.false_positives_a += usize::from(a_hit);
+                report.false_positives_b += usize::from(b_hit);
+                if entry.negative_control {
+                    report.negative_control_pairs += 1;
+                    report.negative_control_hits_a += usize::from(a_hit);
+                    report.negative_control_hits_b += usize::from(b_hit);
+                }
             }
         }
-        clip_fn_triples.push((clip_fn_a, clip_fn_b, clip_ref));
+        if report.evaluated_pairs > before {
+            clip_fn_triples.push((clip_fn_a, clip_fn_b, clip_ref));
+        }
     }
 
-    let recall_a = (reference_hits > 0)
-        .then(|| Ok::<f64, String>(to_f64(tp_a)? / to_f64(reference_hits)?))
-        .transpose()?;
-    let recall_b = (reference_hits > 0)
-        .then(|| Ok::<f64, String>(to_f64(tp_b)? / to_f64(reference_hits)?))
-        .transpose()?;
-    let recall_delta = match (recall_a, recall_b) {
-        (Some(a), Some(b)) => Some(b - a),
-        _ => None,
-    };
-    let paired_recall_ci = bootstrap_paired_diff(&clip_fn_triples, DEFAULT_BOOTSTRAP_SAMPLES, seed)
-        .map(|ci| BootstrapInterval {
-            lower: -ci.upper,
-            upper: -ci.lower,
-            confidence_level: ci.confidence_level,
-            samples: ci.samples,
-            seed: ci.seed,
+    report.evaluated_clips = clip_fn_triples.len();
+    report.clips_with_reference_hits = clip_fn_triples.iter().filter(|t| t.2 > 0).count();
+    if report.reference_hits > 0 {
+        let denominator = to_f64(report.reference_hits)?;
+        let a = to_f64(report.true_positives_a)? / denominator;
+        let b = to_f64(report.true_positives_b)? / denominator;
+        report.recall_a = Some(a);
+        report.recall_b = Some(b);
+        report.recall_delta = Some(b - a);
+    }
+    report.paired_recall_ci =
+        bootstrap_paired_diff(&clip_fn_triples, DEFAULT_BOOTSTRAP_SAMPLES, seed).map(|ci| {
+            BootstrapInterval {
+                lower: -ci.upper,
+                upper: -ci.lower,
+                confidence_level: ci.confidence_level,
+                samples: ci.samples,
+                seed: ci.seed,
+            }
         });
 
-    Ok(PairedTermSummary {
-        evaluated_pairs,
-        reference_hits,
-        true_positives_a: tp_a,
-        true_positives_b: tp_b,
-        false_positives_a: fp_a,
-        false_positives_b: fp_b,
-        recall_a,
-        recall_b,
-        recall_delta,
-        paired_recall_ci,
-        a_only_hits: a_only,
-        b_only_hits: b_only,
-        both_hit,
-        both_missed,
-    })
+    Ok(report)
 }
 
 #[derive(Default)]
 struct CountsAcc {
     pairs: usize,
+    negative_control_pairs: usize,
+    negative_control_hits: usize,
     tp: usize,
     fn_count: usize,
     fp: usize,
@@ -495,8 +497,12 @@ struct CountsAcc {
 }
 
 impl CountsAcc {
-    fn observe(&mut self, ref_hit: bool, cand_hit: bool) {
+    fn observe(&mut self, entry: &TermEntry, ref_hit: bool, cand_hit: bool) {
         self.pairs += 1;
+        if entry.negative_control {
+            self.negative_control_pairs += 1;
+            self.negative_control_hits += usize::from(cand_hit);
+        }
         match (ref_hit, cand_hit) {
             (true, true) => self.tp += 1,
             (true, false) => self.fn_count += 1,
@@ -516,6 +522,8 @@ impl CountsAcc {
         let _ = to_f64(reference_hits.max(candidate_hits))?;
         Ok(TermAggregate {
             evaluated_pairs: self.pairs,
+            negative_control_pairs: self.negative_control_pairs,
+            negative_control_hits: self.negative_control_hits,
             reference_hits,
             candidate_hits,
             true_positives: self.tp,

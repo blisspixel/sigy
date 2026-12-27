@@ -313,7 +313,7 @@ pub fn score_with_seed(
 
 #[must_use]
 pub fn source_bundle_digest() -> String {
-    let files: [(&str, &[u8]); 23] = [
+    let files: [(&str, &[u8]); 27] = [
         ("Cargo.toml", include_bytes!("../Cargo.toml")),
         ("Cargo.lock", include_bytes!("../Cargo.lock")),
         ("build.rs", include_bytes!("../build.rs")),
@@ -326,6 +326,19 @@ pub fn source_bundle_digest() -> String {
         ("src/intervals.rs", include_bytes!("intervals.rs")),
         ("src/metrics.rs", include_bytes!("metrics.rs")),
         ("src/paired.rs", include_bytes!("paired.rs")),
+        ("src/quote_review.rs", include_bytes!("quote_review.rs")),
+        (
+            "src/quote_review/replay.rs",
+            include_bytes!("quote_review/replay.rs"),
+        ),
+        (
+            "src/quote_review/tests.rs",
+            include_bytes!("quote_review/tests.rs"),
+        ),
+        (
+            "quote-review.synthetic.json",
+            include_bytes!("../quote-review.synthetic.json"),
+        ),
         ("src/records.rs", include_bytes!("records.rs")),
         ("src/scoring.rs", include_bytes!("scoring.rs")),
         ("src/selection.rs", include_bytes!("selection.rs")),

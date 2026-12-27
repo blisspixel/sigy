@@ -1,7 +1,7 @@
-# Offline FLEURS scorer prototype
+# Offline language scoring experiments
 
-Reviewed 2026-09-30. This standalone Rust 1.98.1 research package is outside the
-product workspace and has `publish = false`. It scores local text artifacts only.
+This standalone [Rust research package](rust-toolchain.toml) is outside the
+product workspace and has `publish = false`. It scores local JSON artifacts only.
 It does not acquire audio, extract corpus text, run models, make paid calls, or
 contain a network client. It now scores translation artifacts and declared
 critical-error judge controls as well as recognition text. The
@@ -9,9 +9,15 @@ critical-error judge controls as well as recognition text. The
 checks the translation implementation against existing real outputs; it does
 not qualify language quality or a semantic judge.
 
+## Quote replay study (#104)
+
+The [offline quote review protocol](quote-review.md) describes how to score
+listener labels against ranked, random and chronological replay. The command
+takes a separate pinned study file. Only synthetic examples have been tested.
+
 ## Frozen selection and input identity
 
-The scorer accepts only the exact bytes of the canonical
+The FLEURS commands accept only the exact bytes of the canonical
 [`../language-corpus/fleurs-screening-manifest.json`](../language-corpus/fleurs-screening-manifest.json), SHA-256
 `487632ee83967f868afa6313d54f544a32cb07075d3b446701b05af870389fd9`.
 The dataset is `google/fleurs` at revision
@@ -443,3 +449,5 @@ Abstained, failed, and unsupported candidate outcomes count as false negatives
 on matching references rather than dropping from denominators. Synthetic tests
 verify multilingual comparator behavior; real-audio keyword-boosting evaluation
 with native `sherpa-onnx` runs remains separate (#87).
+
+See [Negative controls and sample support](../../term-recall/README.md).

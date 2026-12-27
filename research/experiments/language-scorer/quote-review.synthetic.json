@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "profile_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "listeners": ["a", "b"],
+  "seed": 7,
+  "budget_per_mille": 100,
+  "padding_ms": 2000,
+  "shift_ms": 500,
+  "recordings": [{
+    "audio_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "language": "sw",
+    "partition": "holdout",
+    "material": "synthetic",
+    "duration_ms": 30000,
+    "gaps": [],
+    "labels": [
+      {"span": [12000, 15000], "ratings": ["unsupported", "unsupported"]},
+      {"span": [17000, 18000], "ratings": ["uncertain", "unsupported"]}
+    ],
+    "quotes": [
+      {"span": [12000, 15000], "signal": "changed", "extra_inference_ms": 500},
+      {"span": [17000, 18000], "signal": "stable", "extra_inference_ms": 300},
+      {"span": [21000, 22000], "signal": "outside_only", "extra_inference_ms": 120},
+      {"span": [0, 2000], "signal": "incomplete", "extra_inference_ms": 0}
+    ]
+  }]
+}

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.0-dev.20261226.5 (2026-12-26)
+
+Source-only development checkpoint. No binaries, models or stage exit.
+
+- Update the CLI, service and desktop together and restart the service. IPC v72 carries translation provenance. The catalog stays at v67.
+- World Desk loads saved news on connection. Compare highlights a phrase in articles and speech, labels repeated material and offers confirmed replay.
+- Local comparisons preserve late matches and identify translated excerpts by target and revision. Speech phrases cannot span separate translations.
+- Added a fresh-library restart fixture and offline evaluation tools for quote review and monitor recall. Human review and held-out measurements remain pending.
+
 ## 0.1.0-dev.20261226.4 (2026-12-26)
 
 Source-only development checkpoint. No binaries, models or stage exit.

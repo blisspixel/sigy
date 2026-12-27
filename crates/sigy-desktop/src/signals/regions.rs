@@ -162,6 +162,7 @@ fn countries_for(region: Option<Region>) -> impl Iterator<Item = &'static countr
 
 pub(super) fn choose_region(m: &mut DesktopModel, r: Region) {
     m.clear_station_filters();
+    m.signals.comparison.reset();
     m.signals.region = Some(r);
     m.signals.news = true;
     m.signals.search.clear();

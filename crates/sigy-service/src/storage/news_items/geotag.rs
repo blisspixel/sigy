@@ -1,6 +1,6 @@
 //! Offline multi-script news text geotagging and cross-source corroboration (#13 Phase 2).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
@@ -432,56 +432,23 @@ struct GeoTagRow {
     matched_text: String,
 }
 
-fn load_geo_map(conn: &Connection) -> Result<BTreeMap<(String, String, i64), Vec<GeoTagRow>>> {
-    let mut stmt = conn.prepare(
-        "SELECT source_id, item_id, item_revision, place_id, place_name, country_code, matched_text
-         FROM news_item_geo_inferences
-         ORDER BY confidence_milli DESC, place_id ASC",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            GeoTagRow {
-                place_id: row.get(3)?,
-                place_name: row.get(4)?,
-                country_code: row.get(5)?,
-                matched_text: row.get(6)?,
-            },
-        ))
+// Only read annotations for a candidate revision in the requested window.
+// Both tables have primary keys beginning with the three bound columns.
+fn item_tags(
+    stmt: &mut rusqlite::Statement<'_>,
+    source: &str,
+    item: &str,
+    revision: i64,
+) -> Result<Vec<GeoTagRow>> {
+    let rows = stmt.query_map(params![source, item, revision], |row| {
+        Ok(GeoTagRow {
+            place_id: row.get(0)?,
+            place_name: row.get(1)?,
+            country_code: row.get(2)?,
+            matched_text: row.get(3)?,
+        })
     })?;
-    let mut map: BTreeMap<(String, String, i64), Vec<GeoTagRow>> = BTreeMap::new();
-    for row in rows {
-        let (sid, iid, rev, tag) = row?;
-        map.entry((sid, iid, rev)).or_default().push(tag);
-    }
-    Ok(map)
-}
-
-fn load_news_translation_texts(
-    conn: &Connection,
-) -> Result<BTreeMap<(String, String, i64), Vec<String>>> {
-    let mut stmt = conn.prepare(
-        "SELECT source_id, item_id, item_revision,
-                COALESCE(translated_title, '') || ' ' || COALESCE(translated_summary, '') || ' ' || COALESCE(translated_body, '')
-         FROM news_item_translations
-         WHERE state = 'translated'",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, String>(3)?,
-        ))
-    })?;
-    let mut map: BTreeMap<(String, String, i64), Vec<String>> = BTreeMap::new();
-    for row in rows {
-        let (sid, iid, rev, txt) = row?;
-        map.entry((sid, iid, rev)).or_default().push(txt);
-    }
-    Ok(map)
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn query_corroborating_news(
@@ -492,8 +459,18 @@ fn query_corroborating_news(
     window_start: i64,
     window_end: i64,
 ) -> Result<Vec<NewsCorroborationRef>> {
-    let geo_map = load_geo_map(conn)?;
-    let trans_map = load_news_translation_texts(conn)?;
+    let mut geo = conn.prepare(
+        "SELECT place_id, place_name, country_code, matched_text FROM news_item_geo_inferences
+     WHERE source_id=?1 AND item_id=?2 AND item_revision=?3
+     ORDER BY confidence_milli DESC, place_id ASC",
+    )?;
+    let mut translations = conn.prepare(
+        "SELECT COALESCE(translated_title, '') || ' ' || COALESCE(translated_summary, '') ||
+                ' ' || COALESCE(translated_body, ''), target, revision
+         FROM news_item_translations
+         WHERE source_id=?1 AND item_id=?2 AND item_revision=?3 AND state='translated'
+         ORDER BY target, revision DESC",
+    )?;
     let mut stmt = conn.prepare(
         "SELECT s.id, s.name, i.item_id, r.revision, r.repetition_group, s.country_code,
                 r.city, COALESCE(r.published_ms, r.fetched_ms) AS obs_ms,
@@ -522,46 +499,35 @@ fn query_corroborating_news(
     let mut out = Vec::new();
     for row in rows {
         let (sid, sname, iid, rev, rep_group, src_cc, city, obs_ms, base_text) = row?;
-        let key = (sid.clone(), iid.clone(), rev);
-        let tags = geo_map.get(&key);
-        if let Some(cc) = country_filter {
-            let tag_cc = tags.is_some_and(|list| list.iter().any(|t| t.country_code == cc));
-            if src_cc != cc && !tag_cc {
-                continue;
-            }
-        }
-        let mut matched_place: Option<String> = None;
-        let mut matched_country = src_cc.clone();
-        let mut geo_origin = NewsGeoOrigin::SourceDeclared;
-        if let Some(pf) = place_filter {
-            if let Some(hit) = tags.and_then(|list| {
-                list.iter().find(|t| {
-                    country_filter.is_none_or(|cc| t.country_code == cc)
-                        && (t.place_id == pf
-                            || term_matches(pf, &t.place_name)
-                            || term_matches(pf, &t.matched_text))
+        let tags = item_tags(&mut geo, &sid, &iid, rev)?;
+        let inferred = tags.into_iter().find(|t| {
+            country_filter.is_none_or(|cc| t.country_code == cc)
+                && place_filter.is_none_or(|pf| {
+                    t.place_id == pf
+                        || term_matches(pf, &t.place_name)
+                        || term_matches(pf, &t.matched_text)
                 })
-            }) {
-                matched_place = Some(hit.place_id.clone());
-                matched_country.clone_from(&hit.country_code);
-                geo_origin = NewsGeoOrigin::TextInferred;
-            } else if country_filter.is_none_or(|cc| src_cc == cc)
-                && city.as_deref().is_some_and(|c| term_matches(pf, c))
-            {
-                matched_place = None;
-            } else {
-                continue;
-            }
-        } else if let Some(first_tag) = tags.and_then(|list| {
-            list.iter()
-                .find(|t| country_filter.is_none_or(|cc| t.country_code == cc))
-        }) {
-            matched_place = Some(first_tag.place_id.clone());
-            matched_country.clone_from(&first_tag.country_code);
-            geo_origin = NewsGeoOrigin::TextInferred;
-        }
-        let matched_text = find_matching_excerpt(term, &base_text, trans_map.get(&key));
-        let Some(excerpt) = matched_text else {
+        });
+        let (matched_place, matched_country, geo_origin) = if let Some(tag) = inferred {
+            (
+                Some(tag.place_id),
+                tag.country_code,
+                NewsGeoOrigin::TextInferred,
+            )
+        } else if country_filter.is_none_or(|cc| cc == src_cc)
+            && place_filter.is_none_or(|pf| city.as_deref().is_some_and(|c| term_matches(pf, c)))
+        {
+            (None, src_cc, NewsGeoOrigin::SourceDeclared)
+        } else {
+            continue;
+        };
+        let Some(hit) = matching_passage(
+            term,
+            &base_text,
+            None,
+            translations.query(params![sid, iid, rev])?,
+        )?
+        else {
             continue;
         };
         out.push(NewsCorroborationRef {
@@ -574,7 +540,9 @@ fn query_corroborating_news(
             place_id: matched_place,
             geo_origin,
             observed_ms: obs_ms,
-            matched_excerpt: excerpt,
+            matched_excerpt: hit.excerpt,
+            translation_target: hit.target,
+            translation_revision: hit.revision,
         });
         if out.len() >= MAX_CORROBORATE_REFS {
             break;
@@ -583,22 +551,39 @@ fn query_corroborating_news(
     Ok(out)
 }
 
-fn find_matching_excerpt(
+struct Passage {
+    excerpt: String,
+    target: Option<String>,
+    revision: Option<i64>,
+}
+
+// Keep each translation separate. Concatenation invents phrases at revision
+// boundaries and loses the target and revision that supplied the words.
+fn matching_passage(
     term: &str,
-    base_text: &str,
-    translations: Option<&Vec<String>>,
-) -> Option<String> {
-    if term_matches(term, base_text) {
-        return Some(clip_excerpt(base_text, 240));
-    }
-    if let Some(list) = translations {
-        for tr in list {
-            if term_matches(term, tr) {
-                return Some(clip_excerpt(tr, 240));
-            }
+    original: &str,
+    place: Option<&str>,
+    mut rows: rusqlite::Rows<'_>,
+) -> Result<Option<Passage>> {
+    let mut in_scope = place.is_none_or(|pf| term_matches(pf, original));
+    let mut hit = term_matches(term, original).then(|| Passage {
+        excerpt: clip_excerpt(original, term),
+        target: None,
+        revision: None,
+    });
+    while hit.is_none() || !in_scope {
+        let Some(row) = rows.next()? else { break };
+        let text: String = row.get(0)?;
+        in_scope |= place.is_some_and(|pf| term_matches(pf, &text));
+        if hit.is_none() && term_matches(term, &text) {
+            hit = Some(Passage {
+                excerpt: clip_excerpt(&text, term),
+                target: Some(row.get(1)?),
+                revision: Some(row.get(2)?),
+            });
         }
     }
-    None
+    Ok(if in_scope { hit } else { None })
 }
 
 fn query_corroborating_audio(
@@ -609,13 +594,18 @@ fn query_corroborating_audio(
     window_start: i64,
     window_end: i64,
 ) -> Result<Vec<AudioCorroborationRef>> {
+    let mut translations = conn.prepare(
+        "SELECT tc.english, tr.target, tc.revision
+         FROM translation_cues tc JOIN translations tr
+           ON tr.transcript_id=tc.transcript_id AND tr.transcript_revision=tc.transcript_revision
+           AND tr.revision=tc.revision
+         WHERE tc.transcript_id=?1 AND tc.transcript_revision=?2 AND tc.ordinal=?3
+           AND tc.state='translated'
+         ORDER BY tc.revision DESC",
+    )?;
     let mut stmt = conn.prepare(
         "SELECT cj.id, cj.source_revision, sr.name, t.id, t.revision, c.ordinal,
-                c.start_us, c.end_us, ds.country, cj.starts_ms, c.script,
-                (SELECT GROUP_CONCAT(COALESCE(tc.english, ''), ' ')
-                 FROM translation_cues tc
-                 WHERE tc.transcript_id = t.id AND tc.transcript_revision = t.revision
-                   AND tc.ordinal = c.ordinal AND tc.state = 'translated')
+                c.start_us, c.end_us, ds.country, cj.starts_ms, c.script
          FROM transcripts t
          JOIN transcript_cues c ON c.transcript_id = t.id AND c.revision = t.revision
          JOIN capture_jobs cj ON cj.id = t.recording_id
@@ -641,25 +631,12 @@ fn query_corroborating_audio(
             row.get::<_, Option<String>>(8)?,
             row.get::<_, i64>(9)?,
             row.get::<_, String>(10)?,
-            row.get::<_, Option<String>>(11)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (
-            rec_id,
-            srev,
-            sname,
-            tid,
-            trev,
-            ord,
-            start_us,
-            end_us,
-            ds_country,
-            obs_ms,
-            script,
-            eng,
-        ) = row?;
+        let (rec_id, srev, sname, tid, trev, ord, start_us, end_us, ds_country, obs_ms, script) =
+            row?;
         let station_cc = ds_country
             .as_deref()
             .and_then(|c| countries::resolve(c).ok());
@@ -668,22 +645,16 @@ fn query_corroborating_audio(
         {
             continue;
         }
-        if let Some(pf) = place_filter
-            && !term_matches(pf, &sname)
-            && !ds_country.as_deref().is_some_and(|c| term_matches(pf, c))
-            && !term_matches(pf, &script)
-            && !eng.as_deref().is_some_and(|e| term_matches(pf, e))
-        {
-            continue;
-        }
-        let matched = if term_matches(term, &script) {
-            Some(clip_excerpt(&script, 240))
-        } else {
-            eng.as_deref()
-                .filter(|e| term_matches(term, e))
-                .map(|e| clip_excerpt(e, 240))
-        };
-        let Some(excerpt) = matched else {
+        let place = place_filter.filter(|pf| {
+            !term_matches(pf, &sname) && !ds_country.as_deref().is_some_and(|c| term_matches(pf, c))
+        });
+        let Some(hit) = matching_passage(
+            term,
+            &script,
+            place,
+            translations.query(params![tid, trev, ord])?,
+        )?
+        else {
             continue;
         };
         out.push(AudioCorroborationRef {
@@ -697,7 +668,9 @@ fn query_corroborating_audio(
             end_us,
             country_code: station_cc,
             observed_ms: obs_ms,
-            matched_excerpt: excerpt,
+            matched_excerpt: hit.excerpt,
+            translation_target: hit.target,
+            translation_revision: hit.revision,
         });
         if out.len() >= MAX_CORROBORATE_REFS {
             break;
@@ -706,11 +679,60 @@ fn query_corroborating_audio(
     Ok(out)
 }
 
-fn clip_excerpt(raw: &str, max_chars: usize) -> String {
-    raw.split_whitespace()
+// Map the lowercase match back to original characters. A Unicode lowercase
+// mapping can expand, so offsets in the folded string are not source offsets.
+fn clip_excerpt(raw: &str, term: &str) -> String {
+    const WIDTH: usize = 240;
+    let offset = raw
+        .to_lowercase()
+        .find(&term.to_lowercase())
+        .unwrap_or_default();
+    let mut bytes = 0;
+    let before = raw
+        .chars()
+        .take_while(|c| {
+            if bytes >= offset {
+                return false;
+            }
+            bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            true
+        })
+        .count();
+    let start = before.saturating_sub((WIDTH.saturating_sub(term.chars().count()) / 2).min(80));
+    raw.chars()
+        .skip(start)
+        .take(WIDTH)
+        .collect::<String>()
+        .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
-        .chars()
-        .take(max_chars)
-        .collect()
+}
+
+#[cfg(test)]
+mod excerpt_tests {
+    use super::*;
+    #[test]
+    fn translations_cannot_create_a_phrase_between_versions() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        let mut stmt = db.prepare(
+            "SELECT 'Nairobi radio', 'en', 3 UNION ALL SELECT 'festival programme', 'en', 2",
+        )?;
+        assert!(matching_passage("radio festival", "original", None, stmt.query([])?)?.is_none());
+        let found = matching_passage("radio", "original", Some("Nairobi"), stmt.query([])?)?;
+        assert_eq!(
+            found.map(|p| (p.excerpt, p.target, p.revision)),
+            Some(("Nairobi radio".into(), Some("en".into()), Some(3)))
+        );
+        Ok(())
+    }
+    #[test]
+    fn late_matches_survive_clipping_and_case_expansion() {
+        let text = format!("{}東京 Nairobi {}", "İ".repeat(400), "reported".repeat(90));
+        let shown = clip_excerpt(&text, "nairobi");
+        assert!(shown.contains("東京 Nairobi"));
+        assert!(shown.chars().count() <= 240);
+        assert_eq!(clip_excerpt("  Short\n story ", "short"), "Short story");
+        let long = "a".repeat(200);
+        assert!(clip_excerpt(&format!("{}{}", "x".repeat(500), long), &long).contains(&long));
+    }
 }

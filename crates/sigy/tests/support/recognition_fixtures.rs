@@ -1,6 +1,9 @@
 //! Native recognition through the real service, decoder and process containment,
 //! with a fault-injecting stand-in recognizer. No real model or external network is used.
 
+#[path = "recognition_fixtures/place_evidence.rs"]
+mod place_evidence;
+
 use super::{RunningChild, TestResult, invoke, success};
 use std::{
     io::{Read, Write},

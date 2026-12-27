@@ -40,6 +40,11 @@ pub struct NewsCorroborationRef {
     pub geo_origin: NewsGeoOrigin,
     pub observed_ms: i64,
     pub matched_excerpt: String,
+    /// Present only when the excerpt comes from a stored translation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_revision: Option<i64>,
 }
 
 /// Matched radio or podcast passage reference in a cross-source corroboration report.
@@ -58,6 +63,11 @@ pub struct AudioCorroborationRef {
     pub country_code: Option<String>,
     pub observed_ms: i64,
     pub matched_excerpt: String,
+    /// Present only when the excerpt comes from a stored translation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translation_revision: Option<i64>,
 }
 
 /// Read-only cross-source corroboration proposal keeping independence unknown and syndicated copies collapsed.
