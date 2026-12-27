@@ -443,16 +443,7 @@ impl Store {
         if !(1..=36500).contains(&retention_days) {
             return Err(Error::InvalidInput("retention days"));
         }
-        let path = std::path::Path::new(decoder);
-        if !path.is_absolute()
-            || !path.is_file()
-            || decoder.len() > 4096
-            || decoder.chars().any(char::is_control)
-        {
-            return Err(Error::InvalidInput(
-                "absolute path to an installed FFmpeg executable",
-            ));
-        }
+        Self::validate_decoder(decoder)?;
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -469,15 +460,39 @@ impl Store {
         Ok(())
     }
 
+    fn validate_decoder(decoder: &str) -> Result<()> {
+        let path = std::path::Path::new(decoder);
+        if decoder.len() > 4096
+            || decoder.chars().any(char::is_control)
+            || !path.is_absolute()
+            || !path.is_file()
+        {
+            return Err(Error::InvalidInput(
+                "absolute path to an installed FFmpeg executable",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Authorize a machine-local binary without reading or rewriting storage limits.
+    pub(crate) fn set_dvr_decoder(&mut self, decoder: &str) -> Result<()> {
+        Self::validate_decoder(decoder)?;
+        self.write_decoder(Some(decoder))
+    }
+
     /// Clears the machine-local decoder executable configuration. Used during restore
     /// so imported backups cannot execute machine-local paths without local reauthorization.
     pub(crate) fn clear_dvr_decoder(&mut self) -> Result<()> {
+        self.write_decoder(None)
+    }
+
+    fn write_decoder(&mut self, decoder: Option<&str>) -> Result<()> {
         let tx = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
-            "UPDATE dvr_policy SET decoder = NULL WHERE singleton = 1",
-            [],
+            "UPDATE dvr_policy SET decoder = ?1 WHERE singleton = 1",
+            [decoder],
         )?;
         tx.commit()?;
         Ok(())

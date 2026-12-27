@@ -87,9 +87,16 @@ sigy --data-dir PATH_TO_LIBRARY service stop
 sigy --data-dir PATH_TO_LIBRARY library backup NEW_BACKUP_DIRECTORY
 sigy library verify-backup BACKUP_DIRECTORY
 sigy library restore BACKUP_DIRECTORY --into NEW_LIBRARY_DIRECTORY
+sigy --data-dir NEW_LIBRARY_DIRECTORY dvr status
+sigy --data-dir NEW_LIBRARY_DIRECTORY dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG
+sigy --data-dir NEW_LIBRARY_DIRECTORY doctor
 ```
 
+Restore clears the saved executable path because the destination may be a different machine. Inspect the restored policy, then choose a trusted local FFmpeg file with **set-decoder**. This changes only the executable path. The quota, retention period, free-space reserve and existing charges stay intact. The command checks for a file. It does not download or start FFmpeg. Use **configure** only when setting the whole policy, since omitted limits take their defaults.
+
 A backup copies the catalog and every retained recording into a new directory with a manifest of sizes and SHA-256 hashes. Stop the service first; a backup refuses a library the service holds. `verify-backup` checks every file against the manifest. `restore` verifies the backup, builds the new library beside the destination, checks that every recording the catalog needs is present, and only then moves it into place, so a failed restore leaves nothing behind. On its next start, the service applies each job's recovery rules. Tracked native withdrawal without committed completion remains cancelling and holds its protected resources and new native claims; it is not treated as proven interrupted cleanup. Backups are not encrypted and hashes are not signatures; store them somewhere you trust. See [backup and restore](decisions/0045-library-backup-and-restore.md).
+
+After starting the restored service, compare a saved finding with the original library. Use `sigy --data-dir NEW_LIBRARY_DIRECTORY listen finding MONITOR FINDING --request restore-check --destination null` to check decoding silently. A reused request ID returns its old receipt. Use a fresh ID for a new listen.
 
 ## Service
 
@@ -805,7 +812,7 @@ sigy --data-dir PATH_TO_LIBRARY changes --since EPOCH:SEQ --allow-truncated --js
 For a cached direct-audio station, use a UUID from `radio search`:
 
 ```text
-sigy dvr configure --decoder ABSOLUTE_PATH_TO_FFMPEG
+sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG
 sigy doctor
 sigy play STATION_UUID
 sigy stop

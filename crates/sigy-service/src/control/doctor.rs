@@ -303,7 +303,7 @@ fn decoder(path: Option<&String>) -> DoctorCheck {
             "decoder",
             DoctorState::Attention,
             "no FFmpeg decoder is configured. Recording and playback need one.".into(),
-            Some("sigy dvr configure --decoder PATH_TO_FFMPEG".into()),
+            Some("sigy dvr set-decoder PATH_TO_FFMPEG".into()),
         );
     };
     if decoder_is_file(path) {
@@ -318,7 +318,7 @@ fn decoder(path: Option<&String>) -> DoctorCheck {
             "decoder",
             DoctorState::Blocked,
             "the configured decoder is not a file".into(),
-            Some("sigy dvr configure --decoder PATH_TO_FFMPEG".into()),
+            Some("sigy dvr set-decoder PATH_TO_FFMPEG".into()),
         )
     }
 }

@@ -197,6 +197,13 @@ impl LivePlayer {
                     .map_err(|e| e.to_string())?;
                 command.args(["source", id, "--revision", source_revision]);
             }
+            DesktopCommand::PlayFinding {
+                monitor, finding, ..
+            } => {
+                let request = sigy_service::recordings::new_retained_request_id()
+                    .map_err(|e| e.to_string())?;
+                command.args(["finding", monitor, finding, "--request", &request]);
+            }
             DesktopCommand::PlayExcerpt {
                 recording_id,
                 start_us,
@@ -357,6 +364,7 @@ async fn execute_command(
             execute_lifecycle_and_refresh_command(client, command, event_tx, notify).await;
         }
         ref request @ (DesktopCommand::StartStationListen { ref listen_id, .. }
+        | DesktopCommand::PlayFinding { ref listen_id, .. }
         | DesktopCommand::PlayExcerpt { ref listen_id, .. }) => {
             match LivePlayer::start(client, request, listen_id, player.is_some()).await {
                 Ok(active) => *player = Some(active),

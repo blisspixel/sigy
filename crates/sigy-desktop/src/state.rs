@@ -85,6 +85,13 @@ pub enum PendingAction {
         station_id: String,
         station_name: String,
     },
+    PlayFinding {
+        monitor: String,
+        finding: String,
+        recording_id: String,
+        start_us: u64,
+        end_us: u64,
+    },
     PlayExcerpt {
         recording_id: String,
         start_us: u64,
@@ -105,6 +112,21 @@ pub enum PendingAction {
 }
 
 impl PendingAction {
+    /// Freeze the inspected citation before opening the confirmation dialog.
+    #[must_use]
+    pub fn replay_finding(cue: &FindingPage) -> Option<Self> {
+        let (start_us, end_us) = (cue.start_us?, cue.end_us?);
+        (cue.original == sigy_client::FindingOriginal::Retained && start_us < end_us).then(|| {
+            Self::PlayFinding {
+                monitor: cue.monitor_id.clone(),
+                finding: cue.id.clone(),
+                recording_id: cue.recording_id.clone(),
+                start_us,
+                end_us,
+            }
+        })
+    }
+
     /// Plain-language confirmation sentence explaining the exact action before dispatch.
     #[must_use]
     pub fn summary(&self, data_dir: &str) -> String {
@@ -124,6 +146,17 @@ impl PendingAction {
                     "Open a network stream for {station_name} and play on the system audio device."
                 )
             }
+            Self::PlayFinding {
+                monitor,
+                finding,
+                recording_id,
+                start_us,
+                end_us,
+            } => format!(
+                "Play finding {monitor} / {finding} on the system device? Check {recording_id} from {} to {} against the saved citation. Unavailable audio will not play.",
+                crate::timeline::exact_timestamp(*start_us),
+                crate::timeline::exact_timestamp(*end_us)
+            ),
             Self::PlayExcerpt {
                 recording_id,
                 start_us,
@@ -271,6 +304,11 @@ pub enum DesktopCommand {
         recording_id: String,
         start_us: u64,
         end_us: u64,
+    },
+    PlayFinding {
+        listen_id: String,
+        monitor: String,
+        finding: String,
     },
     StartStationListen {
         station_id: String,
@@ -747,6 +785,26 @@ impl DesktopModel {
         self.pending_confirmation = None;
     }
 
+    fn queue_excerpt(&mut self, recording_id: String, start_us: u64, end_us: u64, seq: u32) {
+        if self.active_listen.is_some() || start_us >= end_us {
+            return;
+        }
+        let listen_id = format!("{}-clip-{seq}", self.client_id);
+        self.active_listen = Some((
+            listen_id.clone(),
+            format!(
+                "{recording_id}   /   {}",
+                crate::timeline::timestamp(start_us)
+            ),
+        ));
+        self.pending_commands.push(DesktopCommand::PlayExcerpt {
+            listen_id,
+            recording_id,
+            start_us,
+            end_us,
+        });
+    }
+
     /// Confirm and enqueue the staged action onto `pending_commands`.
     pub fn confirm_pending_action(&mut self) {
         let Some(action) = self.pending_confirmation.take() else {
@@ -792,29 +850,29 @@ impl DesktopModel {
                         station_id,
                     });
             }
-            PendingAction::PlayExcerpt {
-                recording_id,
+            PendingAction::PlayFinding {
+                monitor,
+                finding,
                 start_us,
                 end_us,
+                ..
             } => {
                 if self.active_listen.is_some() || start_us >= end_us {
                     return;
                 }
-                let listen_id = format!("{}-clip-{seq}", self.client_id);
-                self.active_listen = Some((
-                    listen_id.clone(),
-                    format!(
-                        "{recording_id}   /   {}",
-                        crate::timeline::timestamp(start_us)
-                    ),
-                ));
-                self.pending_commands.push(DesktopCommand::PlayExcerpt {
+                let listen_id = format!("{}-cue-{seq}", self.client_id);
+                self.active_listen = Some((listen_id.clone(), format!("{monitor} / {finding}")));
+                self.pending_commands.push(DesktopCommand::PlayFinding {
                     listen_id,
-                    recording_id,
-                    start_us,
-                    end_us,
+                    monitor,
+                    finding,
                 });
             }
+            PendingAction::PlayExcerpt {
+                recording_id,
+                start_us,
+                end_us,
+            } => self.queue_excerpt(recording_id, start_us, end_us, seq),
             PendingAction::StopListen { listen_id } => {
                 self.pending_commands
                     .push(DesktopCommand::StopListen { listen_id });
@@ -988,7 +1046,9 @@ impl DesktopModel {
     pub fn note_unsent_command(&mut self, command: &DesktopCommand) {
         if matches!(
             command,
-            DesktopCommand::PlayExcerpt { .. } | DesktopCommand::StartStationListen { .. }
+            DesktopCommand::PlayExcerpt { .. }
+                | DesktopCommand::PlayFinding { .. }
+                | DesktopCommand::StartStationListen { .. }
         ) {
             self.active_listen = None;
         }

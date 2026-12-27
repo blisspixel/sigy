@@ -89,8 +89,9 @@ fn offline_mistakes_explain_what_happened_and_what_to_run() -> TestResult {
         ),
         (
             &["listen", "file", "evening", "--destination", "null"],
-            "`sigy dvr configure --decoder ABSOLUTE_PATH_TO_FFMPEG`",
+            "`sigy dvr set-decoder ABSOLUTE_PATH_TO_FFMPEG`",
         ),
+        (&["dvr", "set-decoder", "ffmpeg"], "pass an absolute path"),
     ] {
         let (succeeded, stdout, stderr) = run(&library, arguments)?;
         assert!(!succeeded, "{arguments:?}: {stdout}");
@@ -125,7 +126,7 @@ fn offline_mistakes_explain_what_happened_and_what_to_run() -> TestResult {
     // A long library path wraps the next command. The continuation indent is 16 spaces.
     let commands = doctor.replace("\n                ", " ");
     assert!(
-        commands.contains("dvr configure --decoder PATH_TO_FFMPEG"),
+        commands.contains("dvr set-decoder PATH_TO_FFMPEG"),
         "{doctor}"
     );
     assert!(commands.contains("radio search --fetch"), "{doctor}");

@@ -474,6 +474,62 @@ mod tests {
         output.textures_delta.clear();
     }
     #[test]
+    fn replay_freezes_the_inspected_finding_and_respects_stop_and_cancel()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut model = DesktopModel::new("test".into(), "library".into(), ThemeMode::Dark);
+        let mut cue = finding(100_000).audio.ok_or("fixture cue")?;
+        cue.stale_transcript = Some(true);
+        let action = PendingAction::replay_finding(&cue).ok_or("retained cue")?;
+        assert!(action.summary("").contains("nairobi-arts / morning-train"));
+        assert!(action.summary("").contains("42.000000"));
+        model.request_confirmation(action.clone());
+        model.cancel_confirmation();
+        model.confirm_pending_action();
+        assert!(model.active_listen.is_none());
+        assert_eq!(model.take_commands(), Vec::<DesktopCommand>::new());
+        model.request_confirmation(action.clone());
+        cue.id = "another".into();
+        model.watch.finding = Some(cue.clone());
+        model.confirm_pending_action();
+        let commands = model.take_commands();
+        let [
+            DesktopCommand::PlayFinding {
+                monitor,
+                finding,
+                listen_id,
+            },
+        ] = commands.as_slice()
+        else {
+            return Err("expected one finding request".into());
+        };
+        assert_eq!(monitor, "nairobi-arts");
+        assert_eq!(finding, "morning-train");
+        model.request_confirmation(action);
+        model.confirm_pending_action();
+        assert_eq!(model.take_commands(), Vec::<DesktopCommand>::new());
+        model.request_confirmation(PendingAction::StopListen {
+            listen_id: listen_id.clone(),
+        });
+        model.confirm_pending_action();
+        assert_eq!(
+            model.take_commands(),
+            [DesktopCommand::StopListen {
+                listen_id: listen_id.clone()
+            }]
+        );
+        model.note_unsent_command(&commands[0]);
+        assert!(model.active_listen.is_none());
+        cue.original = sigy_client::FindingOriginal::Expired;
+        assert!(PendingAction::replay_finding(&cue).is_none());
+        cue.original = sigy_client::FindingOriginal::Retained;
+        cue.end_us = cue.start_us;
+        assert!(PendingAction::replay_finding(&cue).is_none());
+        cue.end_us = None;
+        assert!(PendingAction::replay_finding(&cue).is_none());
+        Ok(())
+    }
+
+    #[test]
     fn review_preserves_both_ids_and_waits_for_confirmation()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut m = DesktopModel::new("test".into(), "library".into(), ThemeMode::Dark);

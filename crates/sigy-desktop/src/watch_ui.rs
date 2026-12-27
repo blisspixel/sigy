@@ -7,7 +7,7 @@ use eframe::egui::{self, CentralPanel, Panel, RichText, ScrollArea, Ui};
 use sigy_client::FindingOriginal;
 
 use crate::{
-    state::{DesktopCommand, DesktopModel},
+    state::{DesktopCommand, DesktopModel, PendingAction},
     theme::DesktopPalette,
     timeline::micros_to_secs,
 };
@@ -249,7 +249,7 @@ fn render_finding_and_briefing(
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
-                        "Finding {}/{} | original: {:?}",
+                        "Finding {}/{} | audio when saved: {:?}",
                         finding.monitor_id, finding.id, finding.original
                     ))
                     .strong(),
@@ -269,6 +269,7 @@ fn render_finding_and_briefing(
             if let Some(eng) = &finding.english {
                 ui.label(RichText::new(eng).color(palette.text_muted));
             }
+            finding_player(model, ui, palette, &finding);
         });
     }
 
@@ -296,6 +297,34 @@ fn render_finding_and_briefing(
         });
     }
     jump_target
+}
+
+pub(crate) fn finding_player(
+    model: &mut DesktopModel,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+    cue: &sigy_client::FindingPage,
+) {
+    let Some(action) = PendingAction::replay_finding(cue) else {
+        ui.label("Original audio unavailable at citation time.");
+        return;
+    };
+    if let (Some(start), Some(end)) = (cue.start_us, cue.end_us) {
+        ui.label(format!(
+            "{}   to   {}",
+            crate::timeline::timestamp(start),
+            crate::timeline::timestamp(end)
+        ));
+    }
+    if ui
+        .add_enabled(
+            model.active_listen.is_none(),
+            crate::theme::primary("Play original...", palette),
+        )
+        .clicked()
+    {
+        model.request_confirmation(action);
+    }
 }
 
 fn render_claim_detail(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {
