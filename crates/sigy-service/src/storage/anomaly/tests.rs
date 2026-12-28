@@ -105,6 +105,7 @@ fn seed_reservoir_news(store: &mut Store, now_ms: i64) -> TestResult {
             robots_skipped_count: 0,
             failure: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         },
         now_ms,
     )?;
@@ -288,6 +289,7 @@ fn place_baseline_anomaly_respects_min_count_and_preserves_claims() -> TestResul
             robots_skipped_count: 0,
             failure: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         },
         now_ms,
     )?;
@@ -356,6 +358,7 @@ fn verify_steady_place_baseline(store: &mut Store, now_ms: i64, first_id: &str) 
             robots_skipped_count: 0,
             failure: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         },
         now_ms + 1,
     )?;

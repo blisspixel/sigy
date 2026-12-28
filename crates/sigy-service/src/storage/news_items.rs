@@ -1,6 +1,6 @@
 //! Bounded news outlet registrations, politeness state, and append-only item revisions (#13).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
@@ -34,8 +34,16 @@ pub(crate) fn revert_067_for_tests(connection: &Connection) -> Result<()> {
 
 const MAX_NEWS_SOURCES: i64 = 64;
 pub(crate) const MAX_ITEMS_PER_SOURCE: usize = 500;
+const MAX_SITEMAP_HISTORY_PER_SOURCE: i64 = 2_000;
 const MAX_LIST_LIMIT: u32 = 100;
 const MAX_ITEM_REV_LIST: usize = 64;
+
+/// Observed sitemap `<lastmod>` (or `<news:publication_date>`) recorded after a successful fetch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewsSitemapUrlUpdate {
+    pub url: String,
+    pub lastmod_ms: i64,
+}
 
 /// Politeness and validator context loaded before executing an async news refresh.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +54,7 @@ pub struct NewsRefreshContext {
     pub last_refresh_ms: Option<i64>,
     pub next_allowed_ms: Option<i64>,
     pub consecutive_failures: u32,
+    pub sitemap_lastmod_ms: BTreeMap<String, i64>,
 }
 
 /// Extracted feed or scraped article payload supplied by the news fetcher to [`Store::commit_news_refresh`].
@@ -83,6 +92,43 @@ pub struct NewsRefreshCommit {
     pub robots_skipped_count: u32,
     pub failure: Option<String>,
     pub reset_failures: bool,
+    pub sitemap_updates: Vec<NewsSitemapUrlUpdate>,
+}
+
+/// Apply schema v69 migration (`news_sitemap_urls`).
+///
+/// # Errors
+/// Fails closed if SQL migration execution or foreign-key checks fail.
+pub(super) fn migrate_069(transaction: &Transaction<'_>) -> Result<()> {
+    transaction.execute_batch(include_str!("069-news-sitemap-history.sql"))?;
+    let invalid: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get(0),
+    )?;
+    if invalid {
+        return Err(Error::CatalogIntegrity);
+    }
+    Ok(())
+}
+
+/// Idempotent v69 -> v68 downgrade for migration/rollback tests.
+#[cfg(test)]
+pub(crate) fn revert_069_for_tests(connection: &Connection) -> Result<()> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema
+         WHERE type = 'table' AND name = 'news_sitemap_urls')",
+        [],
+        |row| row.get(0),
+    )?;
+    if exists {
+        connection.execute_batch(
+            "DROP INDEX IF EXISTS idx_news_sitemap_urls_source_fetched;
+             DROP TABLE IF EXISTS news_sitemap_urls;
+             PRAGMA user_version = 68;",
+        )?;
+    }
+    Ok(())
 }
 
 /// Apply schema v64 migration (`news_sources`, `news_politeness`, `news_items`,
@@ -274,6 +320,7 @@ impl Store {
             )
             .optional()?
             .ok_or(Error::CatalogIntegrity)?;
+        let sitemap_lastmod_ms = load_sitemap_history(&self.connection, id)?;
         Ok(NewsRefreshContext {
             spec,
             etag,
@@ -281,6 +328,7 @@ impl Store {
             last_refresh_ms,
             next_allowed_ms,
             consecutive_failures: u32::try_from(failures).map_err(|_| Error::CatalogIntegrity)?,
+            sitemap_lastmod_ms,
         })
     }
 
@@ -294,7 +342,10 @@ impl Store {
         now_ms: i64,
     ) -> Result<NewsSourceView> {
         validate_key(&commit.source_id, "news source ID")?;
-        if now_ms < 0 || commit.items.len() > MAX_ITEMS_PER_SOURCE {
+        if now_ms < 0
+            || commit.items.len() > MAX_ITEMS_PER_SOURCE
+            || commit.sitemap_updates.len() > MAX_ITEMS_PER_SOURCE
+        {
             return Err(Error::InvalidInput("news refresh commit bounds"));
         }
         let tx = self
@@ -308,6 +359,7 @@ impl Store {
             )?;
         }
         let (extracted, deduplicated) = apply_item_commits(&tx, &spec, commit, now_ms)?;
+        apply_sitemap_updates(&tx, &commit.source_id, &commit.sitemap_updates, now_ms)?;
         update_politeness_row(&tx, commit, extracted, deduplicated, now_ms)?;
         let view = load_source_view(&tx, &commit.source_id)?;
         tx.commit()?;
@@ -793,6 +845,60 @@ fn insert_revision_row(
             clip_str(&item.summary_text, 8192),
             clip_str(&item.body_text, 131_072),
         ],
+    )?;
+    Ok(())
+}
+
+fn load_sitemap_history(conn: &Connection, source_id: &str) -> Result<BTreeMap<String, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT url, lastmod_ms
+         FROM news_sitemap_urls
+         WHERE source_id = ?1
+         ORDER BY fetched_ms DESC, url ASC
+         LIMIT ?2",
+    )?;
+    let rows = stmt
+        .query_map(params![source_id, MAX_SITEMAP_HISTORY_PER_SOURCE], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.into_iter().collect())
+}
+
+fn apply_sitemap_updates(
+    tx: &Transaction<'_>,
+    source_id: &str,
+    updates: &[NewsSitemapUrlUpdate],
+    now_ms: i64,
+) -> Result<()> {
+    if updates.is_empty() {
+        return Ok(());
+    }
+    let mut upsert = tx.prepare(
+        "INSERT INTO news_sitemap_urls(source_id, url, lastmod_ms, fetched_ms)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(source_id, url) DO UPDATE
+         SET lastmod_ms = MAX(news_sitemap_urls.lastmod_ms, excluded.lastmod_ms),
+             fetched_ms = MAX(news_sitemap_urls.fetched_ms, excluded.fetched_ms)",
+    )?;
+    for update in updates {
+        let trimmed = update.url.trim();
+        if trimmed.is_empty() || trimmed.len() > 2048 {
+            return Err(Error::InvalidInput("news sitemap url"));
+        }
+        upsert.execute(params![source_id, trimmed, update.lastmod_ms, now_ms])?;
+    }
+    drop(upsert);
+    tx.execute(
+        "DELETE FROM news_sitemap_urls
+         WHERE source_id = ?1
+           AND url NOT IN (
+               SELECT url FROM news_sitemap_urls
+               WHERE source_id = ?1
+               ORDER BY fetched_ms DESC, url ASC
+               LIMIT ?2
+           )",
+        params![source_id, MAX_SITEMAP_HISTORY_PER_SOURCE],
     )?;
     Ok(())
 }

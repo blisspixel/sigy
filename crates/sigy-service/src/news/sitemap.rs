@@ -34,6 +34,17 @@ pub struct SitemapEntry {
     pub news_title: Option<String>,
 }
 
+impl SitemapEntry {
+    /// Effective modification timestamp (`<lastmod>`, falling back to `<news:publication_date>`).
+    #[must_use]
+    pub const fn effective_lastmod_ms(&self) -> Option<i64> {
+        match self.lastmod_ms {
+            Some(ts) => Some(ts),
+            None => self.news_publication_ms,
+        }
+    }
+}
+
 /// Bounded sitemap parse output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedSitemap {
@@ -264,12 +275,7 @@ pub fn filter_new_or_updated(
     };
     entries
         .iter()
-        .filter(|entry| {
-            entry
-                .lastmod_ms
-                .or(entry.news_publication_ms)
-                .is_none_or(|ts| ts > cutoff)
-        })
+        .filter(|entry| entry.effective_lastmod_ms().is_none_or(|ts| ts > cutoff))
         .collect()
 }
 

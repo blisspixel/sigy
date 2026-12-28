@@ -1,7 +1,10 @@
 use rusqlite::Connection;
 use tempfile::tempdir;
 
-use super::{NewsItemInput, NewsRefreshCommit, revert_064_for_tests};
+use super::{
+    MAX_SITEMAP_HISTORY_PER_SOURCE, NewsItemInput, NewsRefreshCommit, NewsSitemapUrlUpdate,
+    revert_064_for_tests, revert_069_for_tests,
+};
 use crate::{
     Error,
     news::{
@@ -91,6 +94,7 @@ fn migration_revert_reopen_and_append_only_triggers() -> TestResult {
             robots_skipped_count: 0,
             failure: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         },
         1_100,
     )?;
@@ -164,6 +168,7 @@ pub(in crate::storage) fn feed_commit(
         robots_skipped_count: 0,
         failure: None,
         reset_failures: true,
+        sitemap_updates: Vec::new(),
     }
 }
 
@@ -654,5 +659,107 @@ fn publish_news_finding_canonicalizes_translation_target_and_replays() -> TestRe
     assert_eq!(first.translation_target.as_deref(), Some("en"));
     let replayed = store.publish_news_finding(&spec, 500)?;
     assert_eq!(first.id, replayed.id);
+    Ok(())
+}
+
+#[test]
+fn schema_v69_sitemap_history_rollback_retry_monotonic_and_bounded() -> TestResult {
+    let dir = tempdir()?;
+    let db_path = dir.path().join("catalog.db");
+    drop(Store::open(&db_path)?);
+    let raw = Connection::open(&db_path)?;
+    revert_069_for_tests(&raw)?;
+    revert_069_for_tests(&raw)?;
+    let downgraded: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(downgraded, 68);
+    // Force failure during index creation to verify atomic rollback from v68 to v69.
+    raw.execute_batch("CREATE TABLE idx_news_sitemap_urls_source_fetched (x INTEGER);")?;
+    assert!(Store::open(&db_path).is_err());
+    let still_68: u32 = raw.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    assert_eq!(still_68, 68);
+    raw.execute_batch("DROP TABLE idx_news_sitemap_urls_source_fetched;")?;
+    drop(raw);
+
+    let mut store = Store::open(&db_path)?;
+    let spec = sample_spec("sitemap-wire", "https://sitemap.invalid", "US", "Denver");
+    store.register_news_source(&spec, 1_000)?;
+
+    // Reject empty and oversize URLs fail-closed without mutating state.
+    let mut bad_commit = feed_commit("sitemap-wire", Vec::new(), 'a', 0);
+    bad_commit.sitemap_updates = vec![NewsSitemapUrlUpdate {
+        url: "   ".to_owned(),
+        lastmod_ms: 100,
+    }];
+    assert!(matches!(
+        store.commit_news_refresh(&bad_commit, 1_100),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(
+        store
+            .load_news_source_refresh_context("sitemap-wire")?
+            .sitemap_lastmod_ms
+            .is_empty()
+    );
+
+    // Record T1, confirm an older T0 does not regress it, then advance to T2.
+    let mut c1 = feed_commit("sitemap-wire", Vec::new(), 'b', 0);
+    c1.sitemap_updates = vec![NewsSitemapUrlUpdate {
+        url: "https://sitemap.invalid/articles/1".to_owned(),
+        lastmod_ms: 2_000,
+    }];
+    store.commit_news_refresh(&c1, 1_200)?;
+
+    let mut c_older = feed_commit("sitemap-wire", Vec::new(), 'c', 0);
+    c_older.sitemap_updates = vec![NewsSitemapUrlUpdate {
+        url: "https://sitemap.invalid/articles/1".to_owned(),
+        lastmod_ms: 1_500,
+    }];
+    store.commit_news_refresh(&c_older, 1_300)?;
+    assert_eq!(
+        store
+            .load_news_source_refresh_context("sitemap-wire")?
+            .sitemap_lastmod_ms
+            .get("https://sitemap.invalid/articles/1"),
+        Some(&2_000)
+    );
+
+    let mut c2 = feed_commit("sitemap-wire", Vec::new(), 'd', 0);
+    c2.sitemap_updates = vec![NewsSitemapUrlUpdate {
+        url: "https://sitemap.invalid/articles/1".to_owned(),
+        lastmod_ms: 3_000,
+    }];
+    store.commit_news_refresh(&c2, 1_400)?;
+    assert_eq!(
+        store
+            .load_news_source_refresh_context("sitemap-wire")?
+            .sitemap_lastmod_ms
+            .get("https://sitemap.invalid/articles/1"),
+        Some(&3_000)
+    );
+
+    // Enforce bounded per-source retention across batches.
+    for batch in 0..5_usize {
+        let updates: Vec<NewsSitemapUrlUpdate> = (0..450_usize)
+            .map(|offset| {
+                let idx = batch * 450 + offset;
+                NewsSitemapUrlUpdate {
+                    url: format!("https://sitemap.invalid/articles/bulk-{idx:04}"),
+                    lastmod_ms: 5_000 + i64::try_from(idx).unwrap_or(0),
+                }
+            })
+            .collect();
+        let mut c_bulk = feed_commit("sitemap-wire", Vec::new(), 'e', 0);
+        c_bulk.sitemap_updates = updates;
+        store.commit_news_refresh(&c_bulk, 2_000 + i64::try_from(batch).unwrap_or(0))?;
+    }
+    let ctx = store.load_news_source_refresh_context("sitemap-wire")?;
+    assert_eq!(
+        ctx.sitemap_lastmod_ms.len(),
+        usize::try_from(MAX_SITEMAP_HISTORY_PER_SOURCE)?
+    );
+    assert!(
+        ctx.sitemap_lastmod_ms
+            .contains_key("https://sitemap.invalid/articles/bulk-2249")
+    );
     Ok(())
 }

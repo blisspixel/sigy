@@ -1568,6 +1568,7 @@ fn seed_news_translation_story(directory: &Path) -> TestResult {
             robots_skipped_count: 0,
             failure: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         },
         2_000,
     )?;
