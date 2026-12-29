@@ -37,6 +37,7 @@ use crate::{Error, Result, execution::GroupAccount, storage::validate_key};
 mod chunks;
 mod cut;
 pub mod quote_stability;
+pub mod term_boost;
 pub use chunks::{AsrSegment, PlannedChunk};
 pub(crate) use chunks::{CHUNK_US, ChunkHole, ChunkSpan, MAX_CHUNKS, plan_chunks};
 pub(crate) use cut::{clamp_end, cut_window, kept_cues, owned_sample_count};
