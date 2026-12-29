@@ -1366,3 +1366,191 @@ async fn scrape_enforces_same_origin_and_robots_fails_closed_on_429() -> TestRes
     let _ = timeout(Duration::from_secs(5), task).await;
     Ok(())
 }
+
+fn seed_lastmod_routes(srv: &LoopbackNewsServer, origin: &str, a_lastmod: &str, a_body: &str) {
+    srv.set(
+        "/robots.txt",
+        "200 OK",
+        "text/plain",
+        &format!("User-agent: *\nAllow: /\nSitemap: {origin}/sitemap.xml\n"),
+    );
+    srv.set(
+        "/listing",
+        "200 OK",
+        "text/html",
+        "<html><body>No direct links</body></html>",
+    );
+    srv.set(
+        "/sitemap.xml",
+        "200 OK",
+        "application/xml",
+        &format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+             <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\
+               <url><loc>{origin}/articles/a</loc><lastmod>{a_lastmod}</lastmod></url>\
+               <url><loc>{origin}/articles/no-lastmod</loc></url>\
+               <url><loc>{origin}/articles/flaky</loc><lastmod>2026-12-20T00:00:00Z</lastmod></url>\
+             </urlset>"
+        ),
+    );
+    srv.set(
+        "/articles/a",
+        "200 OK",
+        "text/html",
+        &format!(
+            "<html><head><title>Story A</title></head><body><article><p>{a_body}</p></article></body></html>"
+        ),
+    );
+    srv.set(
+        "/articles/no-lastmod",
+        "200 OK",
+        "text/html",
+        "<html><head><title>No Lastmod</title></head><body><article><p>Fallback fetch without lastmod.</p></article></body></html>",
+    );
+}
+
+fn count_hits(srv: &LoopbackNewsServer, path: &str) -> usize {
+    srv.hits().iter().filter(|h| h.as_str() == path).count()
+}
+
+async fn run_forced_refresh(
+    dir: &Path,
+    source_id: &str,
+    prev_refresh_ms: Option<i64>,
+) -> Result<sigy_service::news::NewsSourceView, Box<dyn std::error::Error>> {
+    control::request(
+        dir,
+        Operation::News {
+            command: NewsOperation::Refresh {
+                id: source_id.to_owned(),
+                force: true,
+            },
+        },
+    )
+    .await?;
+    wait_source_condition(dir, source_id, 20, |s| {
+        s.last_refresh_ms.is_some() && s.last_refresh_ms != prev_refresh_ms
+    })
+    .await
+}
+
+async fn verify_lastmod_survives_restore(
+    srv: &LoopbackNewsServer,
+    lib_dir: &Path,
+    root: &Path,
+    prev_refresh_ms: Option<i64>,
+) -> TestResult {
+    let backup_dir = root.join("backup");
+    let restore_dir = root.join("restored");
+    let lib_closed = Library::open(lib_dir, false)?;
+    sigy_service::backup::backup(&lib_closed, &backup_dir)?;
+    drop(lib_closed);
+    sigy_service::backup::verify(&backup_dir)?;
+    sigy_service::backup::restore(&backup_dir, &restore_dir)?;
+
+    sleep(Duration::from_millis(5_100)).await;
+    let (shutdown, task) = start_service(&restore_dir).await?;
+    let _ = run_forced_refresh(&restore_dir, "lastmod-src", prev_refresh_ms).await?;
+    assert_eq!(count_hits(srv, "/articles/a"), 2);
+    assert_eq!(count_hits(srv, "/articles/flaky"), 2);
+    assert_eq!(count_hits(srv, "/articles/no-lastmod"), 4);
+
+    let _ = shutdown.send(());
+    let _ = timeout(Duration::from_secs(5), task).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn sitemap_lastmod_history_skips_unchanged_refetches_updated_and_survives_restore()
+-> TestResult {
+    let srv = LoopbackNewsServer::start().await?;
+    let origin = format!("http://127.0.0.1:{}", srv.port);
+    seed_lastmod_routes(
+        &srv,
+        &origin,
+        "2026-12-20T00:00:00Z",
+        "Initial story A revision text.",
+    );
+    srv.set(
+        "/articles/flaky",
+        "500 Internal Server Error",
+        "text/plain",
+        "",
+    );
+
+    let root = tempfile::tempdir()?;
+    let lib_dir = root.path().join("lib");
+    let (shutdown, task) = start_service(&lib_dir).await?;
+
+    let mut spec = sample_scrape_spec("lastmod-src", &origin, RedirectPolicy::Deny)?;
+    if let Some(scrape) = spec.scrape.as_mut() {
+        scrape.max_pages = 10;
+    }
+    control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::AddSource {
+                spec: Box::new(spec),
+            },
+        },
+    )
+    .await?;
+
+    // Refresh 1: /articles/a and /articles/no-lastmod succeed; /articles/flaky returns 503.
+    let r1 = run_forced_refresh(&lib_dir, "lastmod-src", None).await?;
+    assert_eq!(count_hits(&srv, "/articles/a"), 1);
+    assert_eq!(count_hits(&srv, "/articles/no-lastmod"), 1);
+    assert_eq!(count_hits(&srv, "/articles/flaky"), 1);
+
+    // Refresh 2: /articles/a skips (same lastmod), /articles/no-lastmod falls back, /articles/flaky retries.
+    sleep(Duration::from_millis(5_100)).await;
+    srv.set(
+        "/articles/flaky",
+        "200 OK",
+        "text/html",
+        "<html><head><title>Flaky</title></head><body><article><p>Recovered flaky story body.</p></article></body></html>",
+    );
+    let r2 = run_forced_refresh(&lib_dir, "lastmod-src", r1.last_refresh_ms).await?;
+    assert_eq!(count_hits(&srv, "/articles/a"), 1);
+    assert_eq!(count_hits(&srv, "/articles/no-lastmod"), 2);
+    assert_eq!(count_hits(&srv, "/articles/flaky"), 2);
+
+    // Refresh 3: bump /articles/a lastmod; /articles/a re-fetches to rev 2 while /articles/flaky skips.
+    sleep(Duration::from_millis(5_100)).await;
+    seed_lastmod_routes(
+        &srv,
+        &origin,
+        "2026-12-22T12:00:00Z",
+        "Updated story A revision two body text.",
+    );
+    let r3 = run_forced_refresh(&lib_dir, "lastmod-src", r2.last_refresh_ms).await?;
+    assert_eq!(count_hits(&srv, "/articles/a"), 2);
+    assert_eq!(count_hits(&srv, "/articles/flaky"), 2);
+
+    let items_snap = control::request(
+        &lib_dir,
+        Operation::News {
+            command: NewsOperation::ListItems {
+                source_id: Some("lastmod-src".to_owned()),
+                limit: 10,
+            },
+        },
+    )
+    .await?;
+    let expected_url = format!("{origin}/articles/a");
+    let story_a = items_snap
+        .news
+        .as_ref()
+        .and_then(|n| {
+            n.items
+                .iter()
+                .find(|item| item.canonical_url.as_deref() == Some(expected_url.as_str()))
+        })
+        .ok_or("story a missing")?;
+    assert_eq!(story_a.revision, 2);
+    assert!(story_a.body_text.contains("Updated story A revision two"));
+
+    let _ = shutdown.send(());
+    let _ = timeout(Duration::from_secs(5), task).await;
+    verify_lastmod_survives_restore(&srv, &lib_dir, root.path(), r3.last_refresh_ms).await
+}

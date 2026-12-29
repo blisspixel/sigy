@@ -67,7 +67,7 @@ pub(crate) mod withdrawals;
 pub mod workbench;
 pub mod worker_leases;
 
-pub const SCHEMA_VERSION: u32 = 68;
+pub const SCHEMA_VERSION: u32 = 69;
 const APPLICATION_ID: i64 = 1_397_311_321;
 
 #[derive(Debug)]
@@ -444,6 +444,9 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
         if invalid {
             return Err(Error::CatalogIntegrity);
         }
+    }
+    if (0..=68).contains(&version) {
+        news_items::migrate_069(transaction)?;
     } else if version != i64::from(SCHEMA_VERSION) {
         return Err(Error::FutureSchema {
             found: version,
@@ -455,6 +458,7 @@ fn migrate_from_48(transaction: &rusqlite::Transaction<'_>, version: i64) -> Res
 
 #[cfg(test)]
 fn revert_068_for_tests(connection: &Connection) -> Result<()> {
+    news_items::revert_069_for_tests(connection)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema
          WHERE type = 'table' AND name = 'monitor_news_audio_links')",

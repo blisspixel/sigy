@@ -21,7 +21,10 @@ use crate::{
         http::{AcquisitionLimits, ConditionalFetch, HttpAcquirer},
     },
     storage::{
-        news_items::{MAX_ITEMS_PER_SOURCE, NewsItemInput, NewsRefreshCommit, NewsRefreshContext},
+        news_items::{
+            MAX_ITEMS_PER_SOURCE, NewsItemInput, NewsRefreshCommit, NewsRefreshContext,
+            NewsSitemapUrlUpdate,
+        },
         now_ms,
     },
 };
@@ -43,6 +46,7 @@ struct CrawlState {
     rate_limited: bool,
     retry_after_secs: Option<u64>,
     reset_failures: bool,
+    sitemap_updates: Vec<NewsSitemapUrlUpdate>,
 }
 
 impl CrawlState {
@@ -64,6 +68,7 @@ impl CrawlState {
             rate_limited: false,
             retry_after_secs: None,
             reset_failures: true,
+            sitemap_updates: Vec::new(),
         }
     }
 
@@ -83,6 +88,7 @@ impl CrawlState {
             robots_skipped_count: self.robots_skipped_count,
             failure: self.failure,
             reset_failures: self.reset_failures,
+            sitemap_updates: self.sitemap_updates,
         }
     }
 }
@@ -166,6 +172,7 @@ impl Actor {
                     robots_skipped_count: 0,
                     failure: Some(err.to_string()),
                     reset_failures: false,
+                    sitemap_updates: Vec::new(),
                 };
                 let _ = self.library.store_mut().commit_news_refresh(&commit, now)?;
                 Ok(())
@@ -434,13 +441,18 @@ fn ingest_feed_body(
     Ok(())
 }
 
+struct ScrapeCandidate {
+    url: String,
+    sitemap_lastmod_ms: Option<i64>,
+}
+
 struct ScrapeRunner<'a> {
     acquirer: &'a HttpAcquirer,
     ctx: &'a NewsRefreshContext,
     robots: &'a RobotsPolicy,
     scrape: &'a NewsScrapePolicy,
     state: &'a mut CrawlState,
-    article_urls: Vec<String>,
+    article_candidates: Vec<ScrapeCandidate>,
     attempts: u32,
     pace_ms: u64,
 }
@@ -466,7 +478,7 @@ impl<'a> ScrapeRunner<'a> {
             ctx,
             robots,
             scrape,
-            article_urls: Vec::new(),
+            article_candidates: Vec::new(),
             attempts: state.pages_fetched,
             state,
             pace_ms,
@@ -485,15 +497,16 @@ impl<'a> ScrapeRunner<'a> {
             }
         }
         self.discover_sitemaps().await?;
-        let targets = std::mem::take(&mut self.article_urls);
-        for url in targets {
+        let targets = std::mem::take(&mut self.article_candidates);
+        for candidate in targets {
             if !self.can_fetch_more() {
                 break;
             }
-            if let Ok(parsed) = reqwest::Url::parse(&url)
+            if let Ok(parsed) = reqwest::Url::parse(&candidate.url)
                 && self.is_same_allowed_origin(&parsed)
             {
-                self.fetch_article(&parsed).await?;
+                self.fetch_article(&parsed, candidate.sitemap_lastmod_ms)
+                    .await?;
             }
         }
         Ok(())
@@ -553,7 +566,8 @@ impl<'a> ScrapeRunner<'a> {
         let remaining = self.scrape.max_pages.saturating_sub(self.attempts);
         !self.state.rate_limited
             && remaining > 1
-            && usize::try_from(remaining - 1).is_ok_and(|slots| slots >= self.article_urls.len())
+            && usize::try_from(remaining - 1)
+                .is_ok_and(|slots| slots >= self.article_candidates.len())
     }
 
     fn can_fetch_more(&self) -> bool {
@@ -567,21 +581,65 @@ impl<'a> ScrapeRunner<'a> {
         self.attempts = self.attempts.saturating_add(1);
     }
 
-    fn push_candidate_url(&mut self, url: String) {
-        let Ok(parsed) = reqwest::Url::parse(&url) else {
+    fn normalize_candidate_url(&self, raw: &str) -> Option<String> {
+        let mut parsed = reqwest::Url::parse(raw).ok()?;
+        parsed.set_fragment(None);
+        if !self.is_same_allowed_origin(&parsed) {
+            return None;
+        }
+        let normalized = parsed.to_string();
+        if let Some(prefix) = &self.scrape.article_url_prefix
+            && !normalized.starts_with(prefix)
+        {
+            return None;
+        }
+        Some(normalized)
+    }
+
+    fn push_candidate_url(&mut self, url: &str) {
+        let Some(normalized) = self.normalize_candidate_url(url) else {
             return;
         };
-        if !self.is_same_allowed_origin(&parsed) {
+        if !self
+            .article_candidates
+            .iter()
+            .any(|candidate| candidate.url == normalized)
+        {
+            self.article_candidates.push(ScrapeCandidate {
+                url: normalized,
+                sitemap_lastmod_ms: None,
+            });
+        }
+    }
+
+    fn push_sitemap_candidate(&mut self, url: &str, sitemap_lastmod_ms: Option<i64>) {
+        let Some(normalized) = self.normalize_candidate_url(url) else {
+            return;
+        };
+        if let Some(existing) = self
+            .article_candidates
+            .iter_mut()
+            .find(|candidate| candidate.url == normalized)
+        {
+            existing.sitemap_lastmod_ms = match (existing.sitemap_lastmod_ms, sitemap_lastmod_ms) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                (a, b) => a.or(b),
+            };
             return;
         }
-        if let Some(prefix) = &self.scrape.article_url_prefix
-            && !url.starts_with(prefix)
+        if let Some(lastmod) = sitemap_lastmod_ms
+            && self
+                .ctx
+                .sitemap_lastmod_ms
+                .get(&normalized)
+                .is_some_and(|prev| lastmod <= *prev)
         {
             return;
         }
-        if !self.article_urls.contains(&url) {
-            self.article_urls.push(url);
-        }
+        self.article_candidates.push(ScrapeCandidate {
+            url: normalized,
+            sitemap_lastmod_ms,
+        });
     }
 
     async fn collect_sitemap(&mut self, url: &reqwest::Url) -> Result<Vec<String>> {
@@ -620,7 +678,8 @@ impl<'a> ScrapeRunner<'a> {
                         return Ok(parsed.sub_sitemaps);
                     }
                     for entry in parsed.urls {
-                        self.push_candidate_url(entry.url);
+                        let lastmod = entry.effective_lastmod_ms();
+                        self.push_sitemap_candidate(&entry.url, lastmod);
                     }
                 }
             }
@@ -678,7 +737,7 @@ impl<'a> ScrapeRunner<'a> {
                     self.scrape.article_url_prefix.as_deref(),
                     usize::try_from(self.scrape.max_pages).unwrap_or(50),
                 ) {
-                    self.push_candidate_url(link);
+                    self.push_candidate_url(&link);
                 }
             }
             ConditionalFetch::RateLimited {
@@ -697,7 +756,11 @@ impl<'a> ScrapeRunner<'a> {
         Ok(())
     }
 
-    async fn fetch_article(&mut self, url: &reqwest::Url) -> Result<()> {
+    async fn fetch_article(
+        &mut self,
+        url: &reqwest::Url,
+        sitemap_lastmod_ms: Option<i64>,
+    ) -> Result<()> {
         if !self.is_same_allowed_origin(url) {
             return Ok(());
         }
@@ -723,7 +786,9 @@ impl<'a> ScrapeRunner<'a> {
                 self.state.retry_after_secs = retry_after_secs;
                 self.state.failure = Some(format!("article rate limited (HTTP {status})"));
             }
-            ConditionalFetch::NotModified { .. } => {}
+            ConditionalFetch::NotModified { .. } => {
+                self.record_sitemap_lastmod(url, sitemap_lastmod_ms);
+            }
             ConditionalFetch::HttpStatus { status } => {
                 self.state.failure = Some(format!("article HTTP {status}"));
             }
@@ -732,10 +797,24 @@ impl<'a> ScrapeRunner<'a> {
                 bytes,
                 ..
             } => {
-                self.record_article_response(url, x_robots_tag.as_deref(), &bytes);
+                if self.record_article_response(url, x_robots_tag.as_deref(), &bytes) {
+                    self.record_sitemap_lastmod(url, sitemap_lastmod_ms);
+                }
             }
         }
         Ok(())
+    }
+
+    fn record_sitemap_lastmod(&mut self, url: &reqwest::Url, sitemap_lastmod_ms: Option<i64>) {
+        let Some(lastmod_ms) = sitemap_lastmod_ms else {
+            return;
+        };
+        if self.state.sitemap_updates.len() < MAX_ITEMS_PER_SOURCE {
+            self.state.sitemap_updates.push(NewsSitemapUrlUpdate {
+                url: url.as_str().to_owned(),
+                lastmod_ms,
+            });
+        }
     }
 
     fn record_article_response(
@@ -743,13 +822,13 @@ impl<'a> ScrapeRunner<'a> {
         url: &reqwest::Url,
         x_robots_tag: Option<&str>,
         bytes: &[u8],
-    ) {
+    ) -> bool {
         self.state.pages_fetched = self.state.pages_fetched.saturating_add(1);
         let html = String::from_utf8_lossy(bytes);
         let extracted = extract_article(&html, Some(url));
         if robots_forbids_storage(x_robots_tag, extracted.meta_robots.as_deref()) {
             self.state.robots_skipped_count = self.state.robots_skipped_count.saturating_add(1);
-            return;
+            return false;
         }
         match extracted.extraction_state {
             NewsExtractionState::Partial => {
@@ -785,6 +864,7 @@ impl<'a> ScrapeRunner<'a> {
                 body_text: extracted.text,
             },
         );
+        true
     }
 }
 
