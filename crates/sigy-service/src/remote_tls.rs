@@ -1,9 +1,25 @@
-//! Opt-in PQ-hybrid mutual TLS (`X25519MLKEM768` + TLS 1.3) configuration for remote control.
+//! Opt-in PQ-hybrid mutual TLS (`X25519MLKEM768` + TLS 1.3) configuration for remote control,
+//! with separate peer-authentication policy and offline qualification helpers.
+
+mod policy;
+mod x509_inspect;
 
 use std::{
     fmt, fs,
     path::{Path, PathBuf},
     sync::Arc,
+};
+
+pub use policy::{
+    CapabilityStatus, KeyExchangePolicy, OfflinePeerAuthInput, PeerAuthError, PeerAuthProfile,
+    PeerAuthQualificationReceipt, PeerAuthRole, ProofOfPossessionInput, ProviderCapabilities,
+    RemoteTlsPolicy, build_client_config_with_policy, build_crypto_provider_for_policy,
+    build_server_config_with_policy, provider_capabilities, qualify_peer_auth_offline,
+};
+pub use x509_inspect::{
+    CertSignatureFamily, DerInspectError, InspectedCertificate, PeerAuthPosture, PeerAuthSummary,
+    classify_oid, inspect_certificate_der, inspect_peer_chain_summary, normalize_serial_hex,
+    summarize_chain,
 };
 
 use serde::{Deserialize, Serialize};
@@ -69,6 +85,9 @@ impl fmt::Debug for RemoteTlsClientConfig {
 }
 
 /// Observable TLS handshake summary inspected immediately after mTLS negotiation.
+///
+/// Key-exchange posture (`protocol_version`, `key_exchange_group`, `pq_hybrid`) is tracked
+/// separately from peer certificate authentication posture (`peer_auth`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NegotiatedTlsInfo {
@@ -77,6 +96,8 @@ pub struct NegotiatedTlsInfo {
     pub pq_hybrid: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alpn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_auth: Option<PeerAuthSummary>,
 }
 
 /// Construct the `aws-lc-rs` crypto provider verifying RFC 10024 `X25519MLKEM768` availability.
@@ -136,6 +157,19 @@ pub fn build_server_acceptor(cfg: &RemoteTlsServerConfig) -> Result<TlsAcceptor>
     Ok(TlsAcceptor::from(Arc::new(build_server_config(cfg)?)))
 }
 
+/// Wrap [`build_server_config_with_policy`] into a `tokio_rustls::TlsAcceptor`.
+///
+/// # Errors
+/// Propagates typed [`PeerAuthError`] policy or configuration failures.
+pub fn build_server_acceptor_with_policy(
+    cfg: &RemoteTlsServerConfig,
+    policy: &RemoteTlsPolicy,
+) -> std::result::Result<TlsAcceptor, PeerAuthError> {
+    Ok(TlsAcceptor::from(Arc::new(
+        build_server_config_with_policy(cfg, policy)?,
+    )))
+}
+
 /// Build a TLS 1.3-only `ClientConfig` authenticating both the server CA and client identity.
 ///
 /// # Errors
@@ -163,7 +197,21 @@ pub fn build_client_connector(cfg: &RemoteTlsClientConfig) -> Result<TlsConnecto
     Ok(TlsConnector::from(Arc::new(build_client_config(cfg)?)))
 }
 
-/// Inspect negotiated TLS protocol version, key exchange group, PQ hybrid state, and ALPN.
+/// Wrap [`build_client_config_with_policy`] into a `tokio_rustls::TlsConnector`.
+///
+/// # Errors
+/// Propagates typed [`PeerAuthError`] policy or configuration failures.
+pub fn build_client_connector_with_policy(
+    cfg: &RemoteTlsClientConfig,
+    policy: &RemoteTlsPolicy,
+) -> std::result::Result<TlsConnector, PeerAuthError> {
+    Ok(TlsConnector::from(Arc::new(
+        build_client_config_with_policy(cfg, policy)?,
+    )))
+}
+
+/// Inspect negotiated TLS protocol version, key exchange group, PQ hybrid state, ALPN,
+/// and separately classified peer certificate authentication summary.
 #[must_use]
 pub fn inspect_connection(state: &CommonState) -> NegotiatedTlsInfo {
     let protocol_version = match state.protocol_version() {
@@ -173,18 +221,29 @@ pub fn inspect_connection(state: &CommonState) -> NegotiatedTlsInfo {
         None => "unknown".to_owned(),
     };
     let group = state.negotiated_key_exchange_group();
-    let pq_hybrid = group.is_some_and(|kx| kx.name() == NamedGroup::X25519MLKEM768);
+    let pq_hybrid = group.is_some_and(|kx| {
+        matches!(
+            kx.name(),
+            NamedGroup::X25519MLKEM768
+                | NamedGroup::secp256r1MLKEM768
+                | NamedGroup::secp384r1MLKEM1024
+        )
+    });
     let key_exchange_group =
         group.map_or_else(|| "unknown".to_owned(), |kx| format!("{:?}", kx.name()));
     let alpn = state
         .alpn_protocol()
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .map(ToOwned::to_owned);
+    let peer_auth = state
+        .peer_certificates()
+        .and_then(|chain| inspect_peer_chain_summary(chain, !state.is_handshaking()));
     NegotiatedTlsInfo {
         protocol_version,
         key_exchange_group,
         pq_hybrid,
         alpn,
+        peer_auth,
     }
 }
 
@@ -414,5 +473,146 @@ mod tests {
                 "accepted malformed base64: {malformed}"
             );
         }
+    }
+
+    #[test]
+    fn provider_capabilities_and_cnsa_kex_policy_report_honestly() -> TestResult {
+        let caps = provider_capabilities();
+        assert!(caps.tls13_only_enforced);
+        assert!(caps.x25519_mlkem768.is_supported());
+        assert!(caps.secp384r1_mlkem1024.is_supported());
+        assert!(caps.ml_dsa_44.is_supported());
+        assert!(caps.ml_dsa_65.is_supported());
+        assert!(caps.ml_dsa_87.is_supported());
+        assert!(!caps.rfc10073_composite.is_supported());
+        assert!(!caps.slh_dsa_x509.is_supported());
+        assert!(caps.crl_revocation.is_supported());
+        assert!(!caps.fips_validated_module);
+
+        let cnsa_provider =
+            build_crypto_provider_for_policy(KeyExchangePolicy::StrictSecP384r1MlKem1024)?;
+        assert_eq!(cnsa_provider.kx_groups.len(), 1);
+        assert_eq!(
+            cnsa_provider.kx_groups[0].name(),
+            NamedGroup::secp384r1MLKEM1024
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inspect_fixtures_identifies_classical_ecdsa_separately_from_kex() -> TestResult {
+        let ca = inspect_certificate_der(include_bytes!("../tests/fixtures/mtls/ca-cert.der"))?;
+        let srv =
+            inspect_certificate_der(include_bytes!("../tests/fixtures/mtls/server-cert.der"))?;
+        let cli =
+            inspect_certificate_der(include_bytes!("../tests/fixtures/mtls/client-cert.der"))?;
+        for cert in [&ca, &srv, &cli] {
+            assert_eq!(
+                cert.signature_family,
+                CertSignatureFamily::ClassicalEcdsaSha256
+            );
+            assert_eq!(cert.signature_oid, "1.2.840.10045.4.3.2");
+            assert_eq!(cert.spki_family, CertSignatureFamily::ClassicalEcPublicKey);
+            assert_eq!(cert.spki_curve_oid.as_deref(), Some("1.2.840.10045.3.1.7"));
+            assert!(cert.not_after_unix > cert.not_before_unix);
+            assert_ne!(cert.serial_hex, "");
+        }
+        let summary = summarize_chain(&[srv], true).ok_or("missing summary")?;
+        assert_eq!(summary.posture, PeerAuthPosture::ClassicalOnly);
+        assert!(summary.proof_of_possession_verified);
+        Ok(())
+    }
+
+    #[test]
+    fn normalize_serial_and_oid_classification_cover_pq_and_composite_arcs() -> TestResult {
+        assert_eq!(normalize_serial_hex("0x00:0a:bc")?, "0ABC");
+        assert_eq!(normalize_serial_hex("00:00")?, "00");
+        assert!(normalize_serial_hex("abc").is_err());
+        assert!(normalize_serial_hex("zzzz").is_err());
+
+        assert_eq!(
+            classify_oid("2.16.840.1.101.3.4.3.17"),
+            CertSignatureFamily::MlDsa44
+        );
+        assert_eq!(
+            classify_oid("2.16.840.1.101.3.4.3.18"),
+            CertSignatureFamily::MlDsa65
+        );
+        assert_eq!(
+            classify_oid("2.16.840.1.101.3.4.3.19"),
+            CertSignatureFamily::MlDsa87
+        );
+        assert_eq!(
+            classify_oid("1.3.6.1.5.5.7.6.49"),
+            CertSignatureFamily::Rfc10073Composite
+        );
+        assert_eq!(
+            classify_oid("1.3.6.1.5.5.7.6.45"),
+            CertSignatureFamily::Rfc10073Composite
+        );
+        assert_eq!(
+            classify_oid("2.16.840.1.101.3.4.3.20"),
+            CertSignatureFamily::SlhDsa
+        );
+        assert_eq!(classify_oid("1.3.9999.1"), CertSignatureFamily::Unknown);
+        Ok(())
+    }
+
+    #[test]
+    fn rfc10073_composite_profile_fails_closed_on_pinned_provider() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let ca = dir.path().join("ca.der");
+        let srv_cert = dir.path().join("srv.der");
+        let srv_key = dir.path().join("srv-key.der");
+        fs::write(&ca, include_bytes!("../tests/fixtures/mtls/ca-cert.der"))?;
+        fs::write(
+            &srv_cert,
+            include_bytes!("../tests/fixtures/mtls/server-cert.der"),
+        )?;
+        fs::write(
+            &srv_key,
+            include_bytes!("../tests/fixtures/mtls/server-key.der"),
+        )?;
+
+        let server_cfg = RemoteTlsServerConfig {
+            cert_chain_path: srv_cert,
+            private_key_path: srv_key,
+            client_ca_path: ca,
+            require_pq_hybrid: true,
+        };
+        let composite_policy = RemoteTlsPolicy {
+            key_exchange: KeyExchangePolicy::StrictX25519MlKem768,
+            peer_auth: PeerAuthProfile::Rfc10073CompositeRequired,
+            revoked_serials: Vec::new(),
+            crl_paths: Vec::new(),
+        };
+        let err = build_server_config_with_policy(&server_cfg, &composite_policy)
+            .err()
+            .ok_or("composite profile should fail closed")?;
+        assert!(matches!(
+            err,
+            PeerAuthError::UnsupportedProviderAlgorithm {
+                family: CertSignatureFamily::Rfc10073Composite,
+                ..
+            }
+        ));
+
+        let pq_policy = RemoteTlsPolicy {
+            key_exchange: KeyExchangePolicy::StrictX25519MlKem768,
+            peer_auth: PeerAuthProfile::PqAuthRequired,
+            revoked_serials: Vec::new(),
+            crl_paths: Vec::new(),
+        };
+        let classical_err = build_server_config_with_policy(&server_cfg, &pq_policy)
+            .err()
+            .ok_or("classical server cert should be refused under PqAuthRequired")?;
+        assert!(matches!(
+            classical_err,
+            PeerAuthError::ClassicalAuthRefused {
+                profile: PeerAuthProfile::PqAuthRequired,
+                ..
+            }
+        ));
+        Ok(())
     }
 }
