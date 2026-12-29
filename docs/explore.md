@@ -18,7 +18,7 @@ If a town is absent, type the local name and choose **Search this text in transc
 
 ### Change the map
 
-Choose **Globe** or **Map**, then open **Layers**. **Schematic** is the starting view. **Land** fills coastlines, while **Shaded land** varies the tint with approximate daylight. Switching layers keeps your station selection. The [globe](images/desktop-atlas.png) and [flat map](images/desktop-map.png) use bundled geography. Small islands can be missing at this scale. A station marker is an approximate directory location. Neither daylight nor the marker predicts reception.
+Choose **Globe** or **Map**, then open **Layers**. **Schematic** is the starting view. **Land** fills coastlines, while **Shaded land** varies the tint with approximate daylight and a subtle sunlit limb. Switching layers keeps your station selection and exact marker coordinates. The **Layers** menu shows the bundled basemap source (`Natural Earth 1:110m v5.1.2`, public domain, static offline geography, never live imagery or tracking), the UTC instant used for approximate daylight, mapped record counts, and explicit **Fresh**, **Stale**, or **Unknown** observation status. Radio stations render as dots, source-declared news outlets as filled squares, and text-inferred coverage as outlined squares; hover any marker to inspect its origin and freshness. The [globe](images/desktop-atlas.png) and [flat map](images/desktop-map.png) use bundled geography. Small islands can be missing at this scale, and pins are never shifted to meet generalized coastlines. A station marker is an approximate directory location. Neither daylight nor the marker predicts reception.
 
 ## Add a local news source
 

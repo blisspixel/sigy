@@ -1,6 +1,6 @@
 //! Place-first exploration of the local library. Network work stays opt-in.
 use crate::{
-    globe::MapStationPin,
+    globe::{MapStationPin, PinSource, classify_freshness},
     state::{DesktopCommand, DesktopModel, PendingAction, WorkspaceTab},
     theme::DesktopPalette,
 };
@@ -36,6 +36,7 @@ pub struct Outlet {
     pub name: String,
     pub origin: String,
     pub area: NewsCoverageArea,
+    pub last_refresh_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +215,10 @@ impl DesktopModel {
         }
         self.outlets()
             .filter_map(|o| {
+                let source = match o.area.geo_origin {
+                    NewsGeoOrigin::SourceDeclared => PinSource::NewsDeclared,
+                    NewsGeoOrigin::TextInferred => PinSource::NewsInferred,
+                };
                 Some(MapStationPin {
                     id: o.id.clone(),
                     name: o.name.clone(),
@@ -221,9 +226,30 @@ impl DesktopModel {
                     lat: f64::from(o.area.lat_e5?) / 100_000.0,
                     selected: self.signals.outlet.as_ref() == Some(&o.id),
                     favorite: false,
+                    source,
+                    freshness: classify_freshness(o.last_refresh_ms, self.utc_unix_seconds),
                 })
             })
             .collect()
+    }
+
+    /// Most recent observed timestamp in milliseconds across active World Desk records, if any.
+    #[must_use]
+    pub fn latest_world_observed_ms(&self) -> Option<i64> {
+        if self.signals.news {
+            self.outlets()
+                .filter_map(|o| o.last_refresh_ms)
+                .filter(|&ms| ms > 0)
+                .max()
+        } else {
+            self.station_page
+                .as_ref()?
+                .entries
+                .iter()
+                .map(|station| station.observed_ms)
+                .filter(|&ms| ms > 0)
+                .max()
+        }
     }
     fn choose_country(&mut self, c: countries::Country) {
         if let Ok(page) = places::page("", &c.code, "en", None)
@@ -445,6 +471,7 @@ pub(crate) async fn load(client: &sigy_client::SigyClient) -> sigy_client::Resul
             name: s.name,
             origin: s.origin,
             area: s.coverage,
+            last_refresh_ms: s.last_refresh_ms,
         })
         .collect();
     let items = client
@@ -512,6 +539,7 @@ mod tests {
                 name: name.into(),
                 area,
                 origin: spec.origin.clone(),
+                last_refresh_ms: None,
             });
             library.items.push(Story {
                 source: name.into(),

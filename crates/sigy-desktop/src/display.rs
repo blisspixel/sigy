@@ -1,6 +1,8 @@
 //! Read-only station wall and isolated, visibly synthetic route simulation.
 use crate::{
-    globe::{self, GlobeCamera, GlobeViewport, MapStationPin, ProjectedPin},
+    globe::{
+        self, GlobeCamera, GlobeViewport, MapStationPin, PinFreshness, PinSource, ProjectedPin,
+    },
     state::{ConnectionState, DesktopModel},
     theme::{DesktopPalette, ThemeMode, f64_to_f32},
 };
@@ -215,6 +217,8 @@ fn simulation_pins() -> Vec<MapStationPin> {
             lat,
             selected: false,
             favorite: false,
+            source: PinSource::RadioDirectory,
+            freshness: PinFreshness::Fresh,
         })
         .collect()
 }

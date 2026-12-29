@@ -681,27 +681,22 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
             .map_or(0, |page| page.entries.len())
     };
 
+    let provenance = crate::globe::LayerProvenance::summarize(
+        model.camera.surface,
+        model.utc_unix_seconds,
+        model.signals.news,
+        &pins,
+        total,
+        model.latest_world_observed_ms(),
+    );
+
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("World Desk").size(28.0).strong());
         ui.add_space(8.0);
         ui.selectable_value(&mut model.camera.flat_map, false, "Globe");
         ui.selectable_value(&mut model.camera.flat_map, true, "Map");
         ui.menu_button("Layers", |ui| {
-            use crate::globe::Surface;
-            for (style, label) in [
-                (Surface::Schematic, "Schematic"),
-                (Surface::Land, "Land"),
-                (Surface::Shaded, "Shaded land"),
-            ] {
-                if ui
-                    .selectable_value(&mut model.camera.surface, style, label)
-                    .clicked()
-                {
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.label("Offline geography. Daylight is approximate.");
+            render_layers_menu(model, ui, palette, &provenance);
         });
         ui.menu_button("Rotate view", |ui| {
             for (label, lon, lat) in [
@@ -717,18 +712,17 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
             }
         });
     });
-    let utc = model.utc_unix_seconds.rem_euclid(86400);
     ui.label(
         RichText::new(format!(
-            "{:02}:{:02} UTC     /     {} of {total} mapped     /     {}",
-            utc / 3600,
-            (utc / 60) % 60,
+            "{}     /     {} of {total} mapped     /     {}     /     {}",
+            provenance.utc_label,
             pins.len(),
             if model.signals.news {
                 "Declared outlet coverage"
             } else {
                 "Approximate station locations"
-            }
+            },
+            provenance.freshness.short_label(),
         ))
         .size(13.0)
         .color(palette.text_muted),
@@ -754,6 +748,78 @@ fn render_world_map_center(model: &mut DesktopModel, ui: &mut Ui, palette: &Desk
     } else {
         render_selected_station(model, ui, palette);
     }
+}
+
+fn render_layers_menu(
+    model: &mut DesktopModel,
+    ui: &mut Ui,
+    palette: &DesktopPalette,
+    provenance: &crate::globe::LayerProvenance,
+) {
+    use crate::globe::{PinFreshness, Surface};
+    ui.set_max_width(300.0);
+    for (style, label) in [
+        (Surface::Schematic, "Schematic"),
+        (Surface::Land, "Land"),
+        (Surface::Shaded, "Shaded land"),
+    ] {
+        if ui
+            .selectable_value(&mut model.camera.surface, style, label)
+            .clicked()
+        {
+            ui.close();
+        }
+    }
+    ui.separator();
+    ui.label(
+        RichText::new(format!("Basemap: {}", provenance.basemap_source))
+            .size(12.0)
+            .color(palette.text_primary),
+    );
+    ui.label(
+        RichText::new(provenance.basemap_status)
+            .size(11.5)
+            .color(palette.text_muted),
+    );
+    ui.label(
+        RichText::new(format!(
+            "Daylight ({}): {}",
+            provenance.utc_label, provenance.terminator_note
+        ))
+        .size(11.5)
+        .color(palette.text_muted),
+    );
+    ui.separator();
+    ui.label(
+        RichText::new(format!(
+            "Records: {} of {} mapped ({})",
+            provenance.mapped_count, provenance.total_count, provenance.feed_source
+        ))
+        .size(12.0)
+        .color(palette.text_primary),
+    );
+    let freshness_color = match provenance.freshness {
+        PinFreshness::Fresh => palette.ok,
+        PinFreshness::Stale => palette.warn,
+        PinFreshness::Unknown => palette.text_muted,
+    };
+    ui.label(
+        RichText::new(format!(
+            "Status: {}   /   {}",
+            provenance.freshness.short_label(),
+            provenance.observed_label
+        ))
+        .size(12.0)
+        .color(freshness_color),
+    );
+    ui.label(
+        RichText::new(format!(
+            "Mapped breakdown: {} fresh, {} stale, {} unknown",
+            provenance.fresh_count, provenance.stale_count, provenance.unknown_count
+        ))
+        .size(11.5)
+        .color(palette.text_muted),
+    );
 }
 
 fn render_selected_station(model: &mut DesktopModel, ui: &mut Ui, palette: &DesktopPalette) {

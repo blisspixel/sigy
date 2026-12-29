@@ -33,7 +33,26 @@ On Windows 11 x64, Ryzen 9 5950X, concurrent builds, unoptimized Rust test profi
 | Land | 96.104 | 17.913 | 20.856 |
 | Shaded land | 101.117 | 17.808 | 21.397 |
 
-The [native capture matrix](../docs/development/interface-images.md#native-desktop-workstation) produced 15 frames on one display. Five presets used 1, 1.5 and 2 pixels per point. The compact high-contrast view wraps recording actions. The fixed-camera fixtures check coast samples, polar clipping, date-line texture continuity, far-side selection, dense pin projection and hit testing. Before changing the default, measure end-to-end presentation and idle work with large catalogs on actual displays. Compare timed identification errors for unfamiliar coasts and small islands, including misses caused by generalization. Collect keyboard and screen reader results separately.
+The [native capture matrix](../docs/development/interface-images.md#native-desktop-workstation) produced 15 frames on one display. Five presets used 1, 1.5 and 2 pixels per point. The compact high-contrast view wraps recording actions. The fixed-camera fixtures check coast samples, polar clipping (including exact `+-90` pole finite-UV clipping), date-line texture continuity, tiny omitted oceanic islands (Bermuda and Saint Helena pins stay at exact geometric coordinates), far-side selection, dense pin projection and hit testing, WCAG `>= 3.0:1` pin contrast over both day and night land fills across Light, Dark, High-Contrast Light and High-Contrast Dark palettes, consistent smooth twilight shading across land fills and coastlines, subtle sunlit atmospheric limb shading on `Shaded land`, explicit `Fresh`/`Stale`/`Unknown` and independent radio/outlet provenance in the Layers menu, and zero idle rebuilds across repeated frames (`CacheStats` confirms 1 texture upload, 1 mesh build, and 100% cache hits on idle frames).
+
+Release-profile (`cargo test --locked --release -p sigy-desktop --lib measure_world_desk -- --ignored --nocapture --test-threads=1`) offline CPU timings on Windows 11 x64 for the 512-station synthetic catalog fixture (720 by 540 point canvas; cached globe mesh 374,624 bytes, cached flat-map land+water mesh 1,436,440 bytes; first frame cold, 100 subsequent frames nearest-rank median and p95):
+
+| View and scale | Treatment | Cold, ms | Median, ms | p95, ms |
+| --- | --- | ---: | ---: | ---: |
+| Globe 100% | Schematic | 13.461 | 7.301 | 8.522 |
+| Globe 100% | Land | 9.939 | 4.603 | 4.936 |
+| Globe 100% | Shaded land | 10.356 | 4.589 | 4.849 |
+| Globe 200% | Schematic | 5.564 | 11.874 | 19.202 |
+| Globe 200% | Land | 15.561 | 7.192 | 10.281 |
+| Globe 200% | Shaded land | 21.286 | 6.573 | 12.451 |
+| Flat map 100% | Schematic | 7.663 | 5.986 | 10.381 |
+| Flat map 100% | Land | 29.330 | 7.602 | 12.303 |
+| Flat map 100% | Shaded land | 17.513 | 6.678 | 9.143 |
+| Flat map 200% | Schematic | 8.356 | 5.161 | 6.616 |
+| Flat map 200% | Land | 21.416 | 7.041 | 11.175 |
+| Flat map 200% | Shaded land | 18.848 | 6.140 | 8.327 |
+
+Before changing the default from `Schematic`, still measure end-to-end GPU presentation latency on real displays, compare timed human identification errors for unfamiliar coasts and small islands (including misses caused by 1:110m generalization), and collect keyboard and physical assistive-technology screen-reader results separately.
 
 ## Remaining release decisions
 
