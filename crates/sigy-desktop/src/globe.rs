@@ -16,7 +16,10 @@ use sigy_core::geo::{
 use crate::theme::{DesktopPalette, f64_to_f32};
 
 mod atlas;
-pub use atlas::Surface;
+pub use atlas::{
+    BASEMAP_RGBA_BYTES, BASEMAP_RLE_BYTES, BASEMAP_SOURCE, CacheStats, FRESHNESS_WINDOW_MS,
+    LayerProvenance, PinFreshness, PinSource, Surface, cache_stats, classify_freshness,
+};
 
 const COASTLINE_RAW: &str = include_str!("../../sigy/assets/ne_110m_coastline.txt");
 
@@ -89,7 +92,7 @@ impl GlobeCamera {
     }
 }
 
-/// One cached directory station plotted on the World Listening Desk globe.
+/// One cached directory station or saved outlet plotted on the World Listening Desk globe.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapStationPin {
     pub id: String,
@@ -98,6 +101,8 @@ pub struct MapStationPin {
     pub lat: f64,
     pub selected: bool,
     pub favorite: bool,
+    pub source: PinSource,
+    pub freshness: PinFreshness,
 }
 
 /// Projected 2D screen-space station marker produced by [`project_pins`].
@@ -108,6 +113,8 @@ pub struct ProjectedPin {
     pub pos: Pos2,
     pub selected: bool,
     pub favorite: bool,
+    pub source: PinSource,
+    pub freshness: PinFreshness,
 }
 
 /// Pure geometric layout bounds for rendering either the orthographic disc or flat map.
@@ -176,6 +183,8 @@ pub fn project_pins(
                 pos,
                 selected: pin.selected,
                 favorite: pin.favorite,
+                source: pin.source,
+                freshness: pin.freshness,
             });
         }
     }
@@ -240,7 +249,12 @@ pub fn show_globe(
         && let Some(id) = hit_test_pin(&projected, pointer, 12.0)
         && let Some(pin) = projected.iter().find(|pin| pin.id == id)
     {
-        response.clone().on_hover_text(&pin.name);
+        response.clone().on_hover_text(format!(
+            "{}\n{}   /   {}",
+            pin.name,
+            pin.source.label(),
+            pin.freshness.label()
+        ));
     }
 
     if !camera.flat_map
@@ -254,34 +268,7 @@ pub fn show_globe(
     {
         paint_callout(&painter, viewport, pin, palette);
     }
-    for (offset, name, selected, favorite) in [
-        (16.0, if news { "Outlet" } else { "Station" }, false, false),
-        (101.0, "Favorite", false, true),
-        (if news { 104.0 } else { 198.0 }, "Selected", true, false),
-    ] {
-        if news && favorite {
-            continue;
-        }
-        let pos = pos2(rect.min.x + offset, rect.max.y - 16.0);
-        paint_station_pin(
-            &painter,
-            &ProjectedPin {
-                id: String::new(),
-                name: String::new(),
-                pos,
-                selected,
-                favorite,
-            },
-            palette,
-        );
-        painter.text(
-            pos + egui::vec2(if selected { 20.0 } else { 12.0 }, 0.0),
-            egui::Align2::LEFT_CENTER,
-            name,
-            egui::FontId::proportional(13.0),
-            palette.text_muted,
-        );
-    }
+    paint_pin_legend(&painter, rect, palette, news);
     if response
         .hover_pos()
         .is_some_and(|pos| pos.y > rect.bottom() - 30.0)
@@ -299,6 +286,59 @@ pub fn show_globe(
         return hit_test_pin(&projected, pointer, 12.0).map(str::to_owned);
     }
     None
+}
+
+fn paint_pin_legend(painter: &egui::Painter, rect: Rect, palette: &DesktopPalette, news: bool) {
+    for (offset, name, selected, favorite, source) in [
+        (
+            16.0,
+            if news { "Outlet" } else { "Station" },
+            false,
+            false,
+            if news {
+                PinSource::NewsDeclared
+            } else {
+                PinSource::RadioDirectory
+            },
+        ),
+        (101.0, "Favorite", false, true, PinSource::RadioDirectory),
+        (
+            if news { 104.0 } else { 198.0 },
+            "Selected",
+            true,
+            false,
+            if news {
+                PinSource::NewsDeclared
+            } else {
+                PinSource::RadioDirectory
+            },
+        ),
+    ] {
+        if news && favorite {
+            continue;
+        }
+        let pos = pos2(rect.min.x + offset, rect.max.y - 16.0);
+        paint_station_pin(
+            painter,
+            &ProjectedPin {
+                id: String::new(),
+                name: String::new(),
+                pos,
+                selected,
+                favorite,
+                source,
+                freshness: PinFreshness::Fresh,
+            },
+            palette,
+        );
+        painter.text(
+            pos + egui::vec2(if selected { 20.0 } else { 12.0 }, 0.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(13.0),
+            palette.text_muted,
+        );
+    }
 }
 
 fn paint_callout(
@@ -403,8 +443,45 @@ fn paint_station_pin(painter: &egui::Painter, pin: &ProjectedPin, palette: &Desk
         ));
         painter.circle_filled(pin.pos, 2.2, palette.accent);
     } else {
-        painter.circle_stroke(pin.pos, 5.0, Stroke::new(2.0, palette.globe_ocean_night));
-        painter.circle_filled(pin.pos, 4.5, palette.globe_pin);
+        match pin.source {
+            PinSource::RadioDirectory => {
+                painter.circle_stroke(pin.pos, 5.0, Stroke::new(2.0, palette.globe_ocean_night));
+                painter.circle_filled(pin.pos, 4.5, palette.globe_pin);
+            }
+            PinSource::NewsDeclared => {
+                let box_rect = Rect::from_center_size(pin.pos, Vec2::splat(8.5));
+                painter.rect_filled(box_rect, 1.5, palette.globe_pin);
+                painter.rect_stroke(
+                    box_rect,
+                    1.5,
+                    Stroke::new(1.5, palette.globe_ocean_night),
+                    egui::StrokeKind::Outside,
+                );
+            }
+            PinSource::NewsInferred => {
+                let box_rect = Rect::from_center_size(pin.pos, Vec2::splat(8.5));
+                painter.rect_filled(box_rect, 1.5, palette.card_bg);
+                painter.rect_stroke(
+                    box_rect,
+                    1.5,
+                    Stroke::new(1.8, palette.globe_pin),
+                    egui::StrokeKind::Outside,
+                );
+            }
+        }
+        match pin.freshness {
+            PinFreshness::Fresh => {}
+            PinFreshness::Stale => {
+                painter.circle_stroke(pin.pos, 7.6, Stroke::new(1.2, palette.warn));
+            }
+            PinFreshness::Unknown => {
+                painter.circle_stroke(
+                    pin.pos,
+                    7.6,
+                    Stroke::new(1.0, palette.text_muted.gamma_multiply(0.85)),
+                );
+            }
+        }
     }
 }
 
@@ -413,6 +490,7 @@ fn paint_sphere(
     painter: &egui::Painter,
     viewport: GlobeViewport,
     ortho: Orthographic,
+    surface: Surface,
     solar: Option<SolarPosition>,
     palette: &DesktopPalette,
 ) {
@@ -424,22 +502,23 @@ fn paint_sphere(
         for step in 0..STEPS {
             let angle = std::f64::consts::TAU * f64::from(step) / f64::from(STEPS);
             let (x, y) = (radius * angle.cos(), radius * angle.sin());
-            let daylight = solar
-                .and_then(|sun| {
-                    ortho
-                        .inverse(sigy_core::geo::MapPoint {
-                            x: x * 0.99999,
-                            y: y * 0.99999,
-                        })
-                        .map(|coord| ((99.0 - sun.zenith_deg(coord)) / 18.0).clamp(0.0, 1.0))
+            let daylight = ortho
+                .inverse(sigy_core::geo::MapPoint {
+                    x: x * 0.99999,
+                    y: y * 0.99999,
                 })
-                .unwrap_or(1.0);
+                .map_or(1.0, |coord| f64::from(atlas::daylight_factor(solar, coord)));
             let ocean = palette
                 .globe_ocean_night
                 .lerp_to_gamma(palette.globe_ocean_day, crate::theme::f64_to_f32(daylight));
+            let limb_weight = if surface == Surface::Shaded && !palette.high_contrast {
+                (0.25 + 0.75 * daylight) * 0.24 * radius.powi(10)
+            } else {
+                0.22 * radius.powi(12)
+            };
             let color = ocean.lerp_to_gamma(
                 palette.globe_coast_day,
-                crate::theme::f64_to_f32(0.22 * radius.powi(12)),
+                crate::theme::f64_to_f32(limb_weight),
             );
             mesh.colored_vertex(viewport.ortho_pos(x, y), color);
             if ring > 0 {
@@ -516,7 +595,7 @@ pub(crate) fn paint_orthographic_globe(
             ),
         );
     }
-    paint_sphere(painter, viewport, ortho, solar, palette);
+    paint_sphere(painter, viewport, ortho, camera.surface, solar, palette);
     if camera.surface != Surface::Schematic {
         atlas::paint(painter, viewport, camera, solar, palette);
     } else if viewport.radius >= 125.0 {
@@ -555,12 +634,7 @@ pub(crate) fn paint_orthographic_globe(
     // Natural Earth 1:110m coastlines shaded by geometric day/night.
     for poly in coastlines() {
         for pair in poly.windows(2) {
-            let night = solar.is_some_and(|sun| sun.daylight(pair[0]) == Daylight::Night);
-            let color = if night {
-                palette.globe_coast_night
-            } else {
-                palette.globe_coast_day
-            };
+            let color = coastline_color(camera.surface, solar, pair[0], pair[1], palette);
             paint_ortho_arc(
                 painter,
                 viewport,
@@ -572,11 +646,42 @@ pub(crate) fn paint_orthographic_globe(
         }
     }
 
+    if camera.surface == Surface::Shaded && !palette.high_contrast {
+        painter.circle_stroke(
+            viewport.center,
+            viewport.radius + 1.2,
+            Stroke::new(1.5, palette.globe_coast_day.gamma_multiply(0.18)),
+        );
+    }
     painter.circle_stroke(
         viewport.center,
         viewport.radius,
         Stroke::new(1.4, palette.border),
     );
+}
+
+fn coastline_color(
+    surface: Surface,
+    solar: Option<SolarPosition>,
+    start: LonLat,
+    end: LonLat,
+    palette: &DesktopPalette,
+) -> egui::Color32 {
+    if surface == Surface::Schematic {
+        let night = solar.is_some_and(|sun| sun.daylight(start) == Daylight::Night);
+        return if night {
+            palette.globe_coast_night
+        } else {
+            palette.globe_coast_day
+        };
+    }
+    let light = f32::midpoint(
+        atlas::daylight_factor(solar, start),
+        atlas::daylight_factor(solar, end),
+    );
+    palette
+        .globe_coast_night
+        .lerp_to_gamma(palette.globe_coast_day, light)
 }
 
 fn paint_ortho_arc(
@@ -642,12 +747,7 @@ fn paint_flat_map(
 
     for poly in coastlines() {
         for pair in poly.windows(2) {
-            let night = solar.is_some_and(|sun| sun.daylight(pair[0]) == Daylight::Night);
-            let color = if night {
-                palette.globe_coast_night
-            } else {
-                palette.globe_coast_day
-            };
+            let color = coastline_color(camera.surface, solar, pair[0], pair[1], palette);
             let stroke = Stroke::new(1.1, color);
             match equirectangular_segment(pair[0], pair[1]) {
                 MapSegment::Whole([start, end]) => {
@@ -730,6 +830,8 @@ mod tests {
                 lat: 0.0,
                 selected: true,
                 favorite: false,
+                source: PinSource::RadioDirectory,
+                freshness: PinFreshness::Fresh,
             },
             MapStationPin {
                 id: "back".into(),
@@ -738,6 +840,8 @@ mod tests {
                 lat: 0.0,
                 selected: false,
                 favorite: true,
+                source: PinSource::RadioDirectory,
+                freshness: PinFreshness::Stale,
             },
         ];
         // On orthographic globe centered at (0, 0), antipode at 180 deg is hidden.

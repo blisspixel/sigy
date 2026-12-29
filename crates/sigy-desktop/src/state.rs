@@ -30,7 +30,7 @@ use sigy_service::{
 };
 
 use crate::{
-    globe::{GlobeCamera, MapStationPin},
+    globe::{GlobeCamera, MapStationPin, PinSource, classify_freshness},
     theme::ThemeMode,
 };
 
@@ -1339,6 +1339,11 @@ impl DesktopModel {
                     lat,
                     selected: self.selected_station_id.as_deref() == Some(station.id.as_str()),
                     favorite: page.favorite_ids.contains(&station.id),
+                    source: PinSource::RadioDirectory,
+                    freshness: classify_freshness(
+                        (station.observed_ms > 0).then_some(station.observed_ms),
+                        self.utc_unix_seconds,
+                    ),
                 })
             })
             .collect()

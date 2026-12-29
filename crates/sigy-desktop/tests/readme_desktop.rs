@@ -251,6 +251,7 @@ fn news_preview(m: &mut sigy_desktop::state::DesktopModel) {
                     radius_km: None,
                     geo_origin: sigy_client::NewsGeoOrigin::SourceDeclared,
                 },
+                last_refresh_ms: Some((FIXED_CLOCK_UTC_S - age * 60) * 1000),
             });
             m.signals.library.items.push(Story {
                 source: name.into(),
